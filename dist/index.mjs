@@ -295214,7 +295214,7 @@ async function _connectQr(sessKey, chatId, userId) {
   }
   const authDir = getAuthDir(sessKey);
   try {
-    const { useMultiFileAuthState: useMultiFileAuthState2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+    const { useMultiFileAuthState: useMultiFileAuthState2 } = installedBaileys;
     _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
     const _vq = await _getWaVersion();
@@ -295308,7 +295308,7 @@ async function _connectQr(sessKey, chatId, userId) {
       if (connection === "close") { try {
         // [SOCKET-LIFECYCLE] cleanup لا يعتمد على أن close سيصل لاحقاً.
         _teardownSock(sock);
-        const { DisconnectReason: DR } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+        const { DisconnectReason: DR } = installedBaileys;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
         logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "QR connection closed");
@@ -295703,7 +295703,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
     if (isFirstTime) {
       try { if (fs6.existsSync(sd.authDir)) fs6.renameSync(sd.authDir, sd.authDir + ".stale-" + Date.now()); } catch { try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {} }
     }
-    const { useMultiFileAuthState: umfa2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+    const { useMultiFileAuthState: umfa2 } = installedBaileys;
     fs6.mkdirSync(sd.authDir, { recursive: true });
     const { state: authState2, saveCreds: saveCreds2 } = await umfa2(sd.authDir);
     const tmpSock = makeBaileysSocket(authState2);
@@ -296083,7 +296083,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
   }
   const authDir = getAuthDir(sessKey);
   try {
-    const { useMultiFileAuthState: useMultiFileAuthState2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+    const { useMultiFileAuthState: useMultiFileAuthState2 } = installedBaileys;
     _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     let { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
     // [PAIRING-CLEAN] بقايا محاولة فاشلة (creds.json ناقص) تمنع إكمال المصافحة
@@ -296189,7 +296189,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
       if (connection === "close") {
         // [SOCKET-LIFECYCLE] cleanup لا يعتمد على أن close سيصل لاحقاً.
         try { _teardownSock(sock); } catch { }
-        const { DisconnectReason: DR } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+        const { DisconnectReason: DR } = installedBaileys;
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
         logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "Pairing connection closed");
@@ -297156,7 +297156,7 @@ function registerMessageHandler(sock, userId) {
       // [MEDIA-DL v8.21.4] نفس دالة التنزيل التي يستخدمها /copy في هذا البِلد تماماً
       getDownloadMediaMessage: async () => {
         try {
-          const mod = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+          const mod = installedBaileys;
           return mod?.downloadMediaMessage || null;
         } catch { return null; }
       },
@@ -297554,7 +297554,7 @@ function registerMessageHandler(sock, userId) {
               const _statusNumber = _mmMod.resolveMyMsgsSocketNumber(_statusUser, sock);
               const _myS2 = _statusNumber ? _mmMod.getMyMsgsSettingsForNumber(_statusUser, _statusNumber) : {};
               if (_myS2.statusAutoSave && _statusNumber) {
-                const { downloadMediaMessage: _dlM2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                const { downloadMediaMessage: _dlM2 } = installedBaileys;
                 const _mediaBuf = await _dlM2(msg, "buffer", {}, { reuploadRequest: sock.updateMediaMessage });
                 const _mt = msg.message.imageMessage ? "image" : msg.message.videoMessage ? "video" : "audio";
                 const _numShort = _sJid.split("@")[0];
@@ -297994,7 +297994,7 @@ function registerMessageHandler(sock, userId) {
             for (const vm of voMsgs) {
               const meta = getViewOnceMeta(vm);
               try {
-                const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
                 const buffer = await downloadMediaMessage2(
                   vm,
                   "buffer",
@@ -298449,7 +298449,7 @@ ${nameLine}${statusLine}`;
                 },
                 message: quotedStt
               };
-              const { downloadMediaMessage: downloadMediaMessageStt } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: downloadMediaMessageStt } = installedBaileys;
               let rawBuf;
               try {
                 rawBuf = await _withTimeoutPatchVA(
@@ -298661,7 +298661,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
                 return;
               }
               await activeSock.sendMessage(jid, { text: `⏳ جاري إرسال ${_mediaSb.length} حالة...` });
-              const { downloadMediaMessage: _dlAll } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: _dlAll } = installedBaileys;
               let _sent = 0, _failed = 0;
               for (const _e of _mediaSb.slice(-30)) { // آخر 30 حداً أقصى
                 try {
@@ -298727,7 +298727,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
               return null;
             };
             var findMediaMsg = findMediaMsg2;
-            const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+            const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
             const m = msg.message;
             const ctxInfo = m?.extendedTextMessage?.contextInfo || m?.imageMessage?.contextInfo || m?.videoMessage?.contextInfo || m?.audioMessage?.contextInfo || m?.documentMessage?.contextInfo || m?.stickerMessage?.contextInfo || m?.viewOnceMessage?.message?.imageMessage?.contextInfo || m?.viewOnceMessage?.message?.videoMessage?.contextInfo || m?.viewOnceMessageV2?.message?.imageMessage?.contextInfo || m?.viewOnceMessageV2?.message?.videoMessage?.contextInfo || m?.ephemeralMessage?.message?.imageMessage?.contextInfo || m?.ephemeralMessage?.message?.videoMessage?.contextInfo || m?.statusMentionMessage?.message?.imageMessage?.contextInfo || m?.statusMentionMessage?.message?.videoMessage?.contextInfo || m?.statusMentionMessage?.message?.extendedTextMessage?.contextInfo;
             _dbg.rawMessageKeys = m ? Object.keys(m) : [];
@@ -298913,7 +298913,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
               _dbg.mentionBufferMatches = _mentionEntries.length;
               let _sentFromBuf = false;
               if (_mentionEntries.length > 0) {
-                const { downloadMediaMessage: _dlBuf } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                const { downloadMediaMessage: _dlBuf } = installedBaileys;
                 for (const _me of _mentionEntries) {
                   try {
                     const _fakeMsg = { key: _me.msgKey, message: _me.msgContent };
@@ -299086,7 +299086,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
             if(!image){await activeSock.sendMessage(jid,{text:`✂️ رد على صورة عادية بالأمر ${myS.removeBgCmd || "/قص"} أو أرسل صورة مع الأمر في وصفها. تُعالج الصورة محلياً بنموذج Kitlibre؛ أول استخدام ينزّل ملفات النموذج.`});return;}
             const len=Number(image.message.imageMessage.fileLength||0);if(len>10*1024*1024)throw Error('الصورة أكبر من 10 ميجابايت');
             await activeSock.sendMessage(jid,{text:'✂️ جارٍ إزالة الخلفية عبر خدمة Poof الخارجية…'});
-            const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));
+            const {downloadMediaMessage}=await Promise.resolve().then(()=>(installedBaileys));
             const buffer=await downloadMediaMessage(image,'buffer',{}, {logger:baileysLogger,reuploadRequest:activeSock.updateMediaMessage});
             const result=await tools.removeBackground(buffer);
             await activeSock.sendMessage(jid,{document:result,mimetype:'image/png',fileName:'no-background.png',caption:'✂️ الصورة بصيغة PNG للمحافظة على الخلفية الشفافة.'},{quoted:msg});
@@ -299494,7 +299494,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           }
           const _dlMedia = async (m) => {
             try {
-              const { downloadMediaMessage: _dlm } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: _dlm } = installedBaileys;
               return await _dlm(m, "buffer", {}, { logger: baileysLogger, reuploadRequest: activeSock.updateMediaMessage });
             } catch { return null; }
           };
@@ -300028,7 +300028,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               // [NUMBER-INFO] إرسال صورة البروفايل إن وُجدت — دليل بصري على الاسم
               if (_report?.ok && _report.whatsapp?.photo) {
                 try {
-                  const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                  const { downloadMediaMessage } = installedBaileys;
                   const _ppUrl = await _sockForNi.profilePictureUrl?.(`${_report.number}@s.whatsapp.net`, "image");
                   if (_ppUrl) {
                     const _ppRes = await fetch(_ppUrl);
@@ -300492,7 +300492,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             }
           } else {
             try {
-              const { downloadMediaMessage: stkDM } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: stkDM } = installedBaileys;
               const stkMsgForDl = { key: { remoteJid: jid, fromMe: false, id: stkCtx?.quotedMessageId || stkCtx?.stanzaId || "" }, message: stkQuoted };
               const stkBuf = await stkDM(stkMsgForDl, "buffer", {}, { logger: baileysLogger, reuploadRequest: activeSock.updateMediaMessage });
               if (!stkBuf || stkBuf.length < 100) throw new Error("empty");
@@ -300628,25 +300628,25 @@ ${from}
 \u{1F464} ${senderName}`;
           try {
             if (msg.message?.imageMessage) {
-              const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
               const buf = await downloadMediaMessage2(msg, "buffer", {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
               const cap = `${header}${msg.message.imageMessage.caption ? `
 
 ${msg.message.imageMessage.caption}` : ""}`;
               await botRef.sendPhoto(tgId, buf, { caption: cap, parse_mode: "Markdown" });
             } else if (msg.message?.videoMessage) {
-              const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
               const buf = await downloadMediaMessage2(msg, "buffer", {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
               const cap = `${header}${msg.message.videoMessage.caption ? `
 
 ${msg.message.videoMessage.caption}` : ""}`;
               await botRef.sendVideo(tgId, buf, { caption: cap, parse_mode: "Markdown" });
             } else if (msg.message?.audioMessage) {
-              const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
               const buf = await downloadMediaMessage2(msg, "buffer", {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
               await botRef.sendAudio(tgId, buf, { caption: header });
             } else if (msg.message?.documentMessage) {
-              const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              const { downloadMediaMessage: downloadMediaMessage2 } = installedBaileys;
               const buf = await downloadMediaMessage2(msg, "buffer", {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
               const fname = msg.message.documentMessage.fileName || "\u0645\u0644\u0641";
               await botRef.sendDocument(tgId, buf, { caption: `${header}
@@ -305333,7 +305333,7 @@ var init_status = __esm({
       "🩷 وردي": 15277708,
       "🩵 سماوي": 48340
     };
-    _statusMod.setDeps({ BG_COLORS, getUser, saveUser, inMemoryDB, getContacts, getBot:()=>botRef, downloadStatus:async(msg,sock)=>{const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));return downloadMediaMessage(msg,'buffer',{}, {reuploadRequest:sock.updateMediaMessage});}, cancelKeyboard, setState, getState, clearState });
+    _statusMod.setDeps({ BG_COLORS, getUser, saveUser, inMemoryDB, getContacts, getBot:()=>botRef, downloadStatus:async(msg,sock)=>{const {downloadMediaMessage}=await Promise.resolve().then(()=>(installedBaileys));return downloadMediaMessage(msg,'buffer',{}, {reuploadRequest:sock.updateMediaMessage});}, cancelKeyboard, setState, getState, clearState });
   }
 })
 // src/bot/handlers/messages.ts
@@ -335112,7 +335112,7 @@ try {
     if (!sock) throw Error('لا يوجد رقم واتساب متصل الآن. اربط رقماً أولاً.');
     const download = async (message) => {
       try {
-        const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+        const { downloadMediaMessage } = installedBaileys;
         return await downloadMediaMessage(message, 'buffer', {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
       } catch { return null; }
     };

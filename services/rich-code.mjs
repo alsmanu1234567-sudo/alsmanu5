@@ -3,7 +3,7 @@
 // مربّع الكود الحقيقي في واتساب (نفس شكل Meta AI في الصورة التي أرسلها
 // المستخدم): زر «عرض الرمز» + نافذة بزر «نسخ».
 //
-// الطريقة (متحقَّق منها في مكتبة Baileys 7.0.0-rc14 المثبَّتة عندك):
+// الطريقة (متحقَّق منها في مكتبة Baileys 7.2.1 المثبَّتة):
 //   proto.Message.AIRichResponseMessage
 //     submessages[].codeMetadata.codeLanguage = "python"
 //     submessages[].codeMetadata.codeBlocks[] = { codeContent, highlightType }

@@ -320,7 +320,25 @@ async function main() {
   } catch (error) {
     wrn(`تعذّر التحقق من ffmpeg: ${error.message}`);
   }
-  ensureBundleUsesInstalledBaileys();
+
+// ═══ [v8.98.17] حارس النسخة الواحدة ═══
+// يمنع أي رجوع للكتلة المضمّنة rc13 عند استخدام واجهات Baileys العامة.
+// الكتلة تبقى في الملف لأن حزماً مشتركة (ws, file-type, music-metadata,
+// whatsapp-rust-bridge…) متشابكة معها على مدى 158 ألف سطر — قصّها يكسرها.
+// لكن **لا سطر يستدعيها** بعد الآن: المولّد يستورد من installedBaileys.
+function assertSingleBaileysRuntime() {
+  const bundlePath = join(BASE_DIR, "dist", "index.mjs");
+  const bundle = readFileSync(bundlePath, "utf8");
+  const marker = "init_lib6(),";
+  const hits = bundle.split(marker).length - 1;
+  if (hits > 0) {
+    throw new Error(`[SINGLE-BAILEYS] ❌ ${hits} استدعاءً للكتلة القديمة rc13 — الإقلاع مرفوض`);
+  }
+  ok("[SINGLE-BAILEYS] ✅ لا استدعاءً واحداً للكتلة المضمّنة — كل المسارات على installedBaileys");
+}
+
+ensureBundleUsesInstalledBaileys();
+assertSingleBaileysRuntime();
   // [PAIRING-LIFECYCLE] الباندل المولّد قد يعود من نسخة قديمة؛ نطبّق حارس
   // pairing الرسمي هنا قبل تشغيله، ونترك dist قابلاً لإعادة البناء دون فقد الإصلاح.
   try {
