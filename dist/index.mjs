@@ -334988,7 +334988,7 @@ app.use(import_express4.default.urlencoded({ extended: true }));
 app.use("/api", routes_default);
 app.use("/bot/api", routes_default);
 // [HEALTHZ-FIX] يمنع health-monitor من إصدار SIGTERM بسبب 404
-app.get("/healthz", (_req, res) => res.status(200).json({ ok: true, ts: Date.now() }));
+app.get("/healthz", (_req, res) => res.status(200).json({ ok: true, ts: Date.now(), baileys: globalThis.__BAILEYS_VER__ || null, build: globalThis.__BUILD_VER__ || null }));
 // [ROOT-REDIRECT v8.26.0] الرابط العام كان يُفتح على "/" فيرجع 404 ⇒ «الرابط لا يعمل».
 // الآن الجذر يحوّل مباشرة إلى واجهة الويب آب الحقيقية.
 app.get("/", (_req, res) => res.redirect(302, "/webapp"));
@@ -335345,7 +335345,19 @@ async function main() {
       try {
         const _pkg = JSON.parse(fs6.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
         logger.info({ build: _pkg.version, node: process.version }, "[BUILD] نسخة البوت");
-        try { process.stderr.write(`[BUILD] v${_pkg.version} · node ${process.version}\n`); } catch { }
+        // [v8.98.15] نُعلن نسخة Baileys في سطر البناء نفسه — إثبات لا يحتاج بحثاً
+        let _belV = "?";
+        try {
+          const _bj = JSON.parse(fs6.readFileSync(new URL("../node_modules/@whiskeysockets/baileys/package.json", import.meta.url), "utf8"));
+          _belV = String(_bj.version || "?");
+        } catch {
+          try {
+            const _bj2 = JSON.parse(fs6.readFileSync("/home/container/bol/node_modules/@whiskeysockets/baileys/package.json", "utf8"));
+            _belV = String(_bj2.version || "?");
+          } catch { }
+        }
+        try { globalThis.__BAILEYS_VER__ = _belV; globalThis.__BUILD_VER__ = String(_pkg.version || ""); } catch { }
+        try { process.stderr.write(`[BUILD] v${_pkg.version} · node ${process.version} · baileys ${_belV}\n`); } catch { }
       } catch { }
       logger.info({ port }, "Server listening");
       resolve();
