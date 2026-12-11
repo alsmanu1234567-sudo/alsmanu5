@@ -57,10 +57,17 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const _projectRoot = join(__dirname, "..");
 const _legacyDataDir = join(_projectRoot, "data");
 const _persistDir = (() => {
+  // ① المتغير الخارجي المباشر (يضعه bootstrap/index.mjs:67) — الأقوى
+  try {
+    const ext = String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim();
+    if (ext) return join(ext, "bot-data");
+  } catch {}
+  // ② الـ symlink داخل المشروع (ينشئه ensureExternalPersistDirs)
   try {
     const c = join(_projectRoot, "bot-data");
     if (existsSync(c)) return c;
   } catch {}
+  // ③ الاحتياط الأخير: data/ (يبقى في المشروع — لكن الترحيل في ①② يمنع الوصول هنا)
   return _legacyDataDir;
 })();
 if (!existsSync(_persistDir)) { try { mkdirSync(_persistDir, { recursive: true }); } catch {} }

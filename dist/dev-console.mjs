@@ -23,6 +23,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // الحل: bot-data/ (symlink إلى bol/ خارج المشروع) أولاً، ثم data/ احتياطاً.
 const _botDataDir = (() => {
   try {
+    const ext = String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim();
+    if (ext) return join(ext, "bot-data");        // [v8.98.24] الأقوى
+  } catch { }
+  try {
     const c = join(__dirname, "..", "bot-data");
     if (existsSync(c)) return c;
   } catch { }
