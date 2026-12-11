@@ -70,3 +70,5 @@ data/channel-images
 .media-tmp/
 *.bak
 data/webapp-tokens.json.*
+# [v8.98.20] ثنائي 38MB يُنزَّل تلقائياً من GitHub (dist/tunnel.mjs:154)
+data/bin/
