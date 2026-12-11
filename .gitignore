@@ -7,7 +7,9 @@ channel-images
 data-backups
 developer-media
 member-manager
-profanity
+# profanity: مجلد حقيقي (لا رابط) — نمنع *محتواه* فقط، لا المجلد
+/profanity/*
+!/profanity/.gitkeep
 site-projects
 wordlists# فتصير wa-sessions «ليس مجلداً» ويُرفض الإقلاع (عطل حقيقي في df9eae5).
 wa-sessions
@@ -86,3 +88,17 @@ data/channel-images
 data/webapp-tokens.json.*
 # [v8.98.20] ثنائي 38MB يُنزَّل تلقائياً من GitHub (dist/tunnel.mjs:154)
 data/bin/
+
+# ═══ [v8.98.28] 🔴 لا روابط رمزية في Git إطلاقاً ═══
+# أي رابط رمزي متعقَّب يُسطَّح إلى ملف نصي عند استخراج Git على السيرفر
+# ⇒ isDirectory()=false ⇒ «ليس مجلداً» ⇒ البوت لا يقلع (عطل حقيقي في 8.98.27).
+# القاعدة التالية تمنع تعقّب أي رابط بهذه الأسماء:
+wa-sessions
+bot-data
+auto-reply-media
+backups
+channel-images
+data-backups
+developer-media
+member-manager
+site-projects
