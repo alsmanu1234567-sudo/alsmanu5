@@ -815,6 +815,13 @@ export async function applyForwardRules(sock, msg) {
           _fwLog(`⚠️ رسالة بدون محتوى من:\n\`${fromJid}\``);
           continue;
         }
+        // [v8.98.21] ألبوم بلا تعليق: عناصره تصل رسائل منفصلة (videoMessage/imageMessage)
+        // حاملة نفس albumId — نتجاهل الحاوية نفسها بدل محاولة إرسالها.
+        // هذا ليس إسقاطاً: العناصر ستُعالَج كل واحدة على حِدة بعد لحظات.
+        if (_cls.kind === "album" && !_cls.text) {
+          try { console.log(`[FW-ALBUM] ⊘ حاوية ألبوم بلا نص — عناصرها ستُعالج منفصلة | ${fromJid}`); } catch {}
+          continue;
+        }
         // التفاعل (👍) ليس رسالة تُحوَّل — يتخطاه بلا ضجيج
         if (_cls.kind === "reaction") {
           _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "تفاعل" });
@@ -833,7 +840,13 @@ export async function applyForwardRules(sock, msg) {
             _built = null;
           }
         }
-        if (sent) { /* أُرسل بالتوجيه */ }
+        // ═══ [v8.98.21] تشخيص مسار الإرسال ═══
+        // كل رسالة تخرج من هنا بسطر [FW-PATH] يوضّح المسار المختار والسبب.
+        // الغرض: لا مزيد من «رسالة اختفت بلا أثر».
+        const _pathLabel = !forceResend ? "forward-مباشر"
+          : isRewritable(_cls.kind) ? `rewrite:${_cls.kind}`
+          : `relay:${_cls.kind}`;
+        if (sent) { try { console.log(`[FW-PATH] ✅ ${_pathLabel} | ${fromJid} → ${destJid}`); } catch {} }
         else if (isRewritable(_cls.kind)) {
           if (_cls.kind === "text") {
             _built = _cls.text ? { payload: { text: _cls.text } } : null;
@@ -847,16 +860,35 @@ export async function applyForwardRules(sock, msg) {
             if (!_built) {
               // [v8.86.0] فشل التنزيل لا يعني إسقاط الرسالة: نجرّب التوجيه
               // المباشر أولاً. لو رفضه واتساب نسجّل السبب ولا نصمت.
+              let _fwdWorked = false;
               try {
                 await sock.sendMessage(destJid, { forward: msg });
-                sent = true;
+                sent = true; _fwdWorked = true;
                 _fwTrack(rule.id, "sent", { from: fromJid, to: destJid, note: "تنزيل فشل ⇒ توجيه" });
               } catch (_e) {
-                _fwTrack(rule.id, "skipped", {
-                  from: fromJid, to: destJid,
-                  reason: `تعذّر تحويل ${describeKind(_cls.kind)} (تنزيل وتوجيه)`,
-                });
+                // ═══ [v8.98.21] 🎯 بديل نصي: بدل إسقاط الرسالة كلها ═══
+                // سبب شائع: رسائل القنوات (@newsletter) — واتساب يرفض
+                // forward مباشر منها، وتنزيل وسائطها قد يفشل (mediaKey/url).
+                // الرسالة لا تُسقط: نرسل ما لدينا (نص/تعليق + إشارة للنوع).
+                const _kindLabel = describeKind(_cls.kind);
+                const _fallbackText = _cls.text
+                  ? `📎 [${_kindLabel} — تعذّر نقل الوسيط]\n\n${_cls.text}`
+                  : `📎 [${_kindLabel} — تعذّر نقل الوسيط من القناة]`;
+                try {
+                  await sock.sendMessage(destJid, { text: _fallbackText });
+                  sent = true;
+                  _fwTrack(rule.id, "sent", {
+                    from: fromJid, to: destJid,
+                    note: `تنزيل+توجيه فشلا ⇒ نص بديل (${_kindLabel})`,
+                  });
+                } catch (_e2) {
+                  _fwTrack(rule.id, "skipped", {
+                    from: fromJid, to: destJid,
+                    reason: `تعذّر تحويل ${_kindLabel} (تنزيل وتوجيه ونص بديل)`,
+                  });
+                }
               }
+              // كل المسارات أُنجزت وتُتبَّعت أعلاه ⇒ لا نمرّ للتتبع المزدوج
               continue;
             }
           }
@@ -892,11 +924,13 @@ export async function applyForwardRules(sock, msg) {
         if (sent) {
           _fwLog(`✅ *تم التحويل بنجاح*\n📺 من: ${srcName}\n👥 إلى: ${dstName}`);
         } else if (skipReason) {
+          // [v8.98.21] سطر واضح في السجل الخام لتشخيص فشل القنوات
+          try { console.error(`[FW-FAIL] ❌ ${_cls.kind} | ${fromJid} → ${destJid} | ${skipReason}`); } catch {}
           _fwLog(`⏭️ *تم تخطي رسالة*\n📺 من: ${srcName}\n👥 إلى: ${dstName}\n⚠️ السبب: ${skipReason}`);
         }
       } catch (ruleErr) {
         _fwTrack(rule.id, "failed", { from: fromJid, to: destJid, error: ruleErr?.message || String(ruleErr) });
-        console.error(`[FW-ERR] فشل التحويل | من: ${fromJid} | إلى: ${destJid} | خطأ: ${ruleErr?.message || String(ruleErr)}`);
+        console.error(`[FW-ERR] فشل التحويل | من: ${fromJid} | إلى: ${destJid} | نوع: ${_clsEarly?.kind || "?"} | خطأ: ${ruleErr?.message || String(ruleErr)}`);
       }
       }  // نهاية حلقة الوجهات — كل وجهة تُرسل مستقلة
     }
@@ -915,11 +949,29 @@ async function _fwGetMedia(sock, msg) {
 }
 
 async function _downloadMedia(sock, msg) {
+  const jid = msg?.key?.remoteJid || "";
+  const isNewsletter = jid.endsWith("@newsletter");
   try {
     const { downloadMediaMessage } = await import("@whiskeysockets/baileys");
     const reuploadRequest = sock?.updateMediaMessage
       ? (m) => sock.updateMediaMessage(m)
       : undefined;
+    // ═══ [v8.98.21] 🔴 تشخيص التنزيل: نفحص الحقول قبل المحاولة ═══
+    // رسائل القنوات قد تصل بـ url فقط بلا directPath، أو بلا mediaKey
+    // إذا كان مفقوداً ⇒ downloadMediaMessage يفشل بخطأ غامض ⇒ نسجّل السبب.
+    const inner = msg?.message?.videoMessage || msg?.message?.imageMessage
+      || msg?.message?.audioMessage || msg?.message?.documentMessage
+      || msg?.message?.stickerMessage || msg?.message?.ptvMessage
+      || msg?.message?.ephemeralMessage?.message?.videoMessage
+      || msg?.message?.ephemeralMessage?.message?.imageMessage;
+    if (inner && isNewsletter) {
+      const missing = [];
+      if (!inner.mediaKey) missing.push("mediaKey");
+      if (!inner.url && !inner.directPath) missing.push("url/directPath");
+      if (missing.length) {
+        console.error(`[FW-DL] ⚠️ رسالة قناة تنقصها حقول: ${missing.join(", ")} | jid=${jid}`);
+      }
+    }
     const buf = await downloadMediaMessage(
       msg,
       "buffer",
@@ -932,9 +984,20 @@ async function _downloadMedia(sock, msg) {
         reuploadRequest,
       }
     );
-    return buf && buf.length > 0 ? buf : null;
+    const ok = buf && buf.length > 0;
+    if (!ok) {
+      console.error(`[FW-DL] 🔴 downloadMediaMessage أعاد ${buf === null ? "null" : buf === undefined ? "undefined" : "فارغ"} | jid=${jid}`);
+      return null;
+    }
+    // تكبير الرسائل الصغيرة جداً (قد تكون تالفة)
+    if (buf.length < 100 && isNewsletter) {
+      console.error(`[FW-DL] ⚠️ buffer صغير جداً (${buf.length} بايت) لرسالة قناة | jid=${jid}`);
+    }
+    return buf;
   } catch (e) {
-    console.error("[FW] _downloadMedia error:", e?.message || String(e));
+    const errMsg = e?.message || e?.output?.payload?.message || String(e);
+    const status = e?.output?.statusCode;
+    console.error(`[FW-DL] ❌ فشل تنزيل | jid=${jid} | نوع=${isNewsletter ? "قناة" : "عادي"} | status=${status || "?"} | ${errMsg}`);
     return null;
   }
 }

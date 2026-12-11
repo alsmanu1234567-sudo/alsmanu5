@@ -15,7 +15,7 @@ import { getMessageCutoff, isMessageAfterCutoff, guardMessageSocket, noteIncomin
  * الـ Lanes (مشتركة بين جميع المستخدمين — الأولوية تكفل العزل):
  *   LANE_COMMAND    priority=10 — concurrency=3 — انتظار حتى 128 لكل مستخدم
  *   LANE_NOTIFY     priority=5  — concurrency=5 — timeout=30s — سقف=200
- *   LANE_NEWSLETTER priority=1  — concurrency=2 — timeout=10s — سقف=50
+ *   LANE_NEWSLETTER priority=1  — concurrency=2 — timeout=90s — سقف=200
  *
  * Exports:
  *   setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks)
@@ -29,10 +29,17 @@ import { Queue } from "./queue.mjs";
 // ── Lanes ────────────────────────────────────────────────────────
 const LANE_COMMAND    = new Queue({ maxConcurrent: 3, maxRetries: 0, timeout: 60_000 });
 const LANE_NOTIFY     = new Queue({ maxConcurrent: 5, maxRetries: 0,                  timeout: 30_000 });
-const LANE_NEWSLETTER = new Queue({ maxConcurrent: 2, maxRetries: 0,                  timeout: 10_000 });
+// [v8.98.21] 🔴 10s كانت قصيرة جداً: تنزيل فيديو قناة يستغرق 15-40s
+// (Queue لا يقطع المهمة، لكنه يُبلّغ المستدعي بالفشل ويعتبر الخانة «زومبي»
+// فيبقى البوت يرى timeout متكرراً في الإحصاءات بينما التنزيل يعمل بالخلفية).
+// نرفعها إلى 90s (> أقصى تنزيل فيديو متوقع) مع الإبقاء على concurrency 2.
+const LANE_NEWSLETTER = new Queue({ maxConcurrent: 2, maxRetries: 0,                  timeout: 90_000 });
 
 const CAP_NOTIFY     = 200;
-const CAP_NEWSLETTER = 50;
+// [v8.98.21] سقف القنوات: 50 كان يُسقط بوستات قناة نشطة عند ازدحام
+// (concurrency 2 × تنزيل 30s = 4 رسائل/دقيقة كحد أقصى ⇒ 50 في 12 دقيقة فقط).
+// 200 تعطي هامشاً كافياً مع إبقاء العزل عن طوابير القروبات.
+const CAP_NEWSLETTER = 200;
 
 // [SOCKET-LIFECYCLE] لكل سوكت هوية مستقلة حتى نُلغي مهامه ومراقبه
 // دون مسح طوابير سوكتات أرقام أخرى للمستخدم نفسه.
@@ -345,7 +352,16 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
     }
 
     for (const msg of messages) {
-      const messageIsNewsletter = type === "append" && (msg.key?.remoteJid || "").endsWith("@newsletter");
+      // ═══ [v8.98.21] 🔴 إصلاح: رسائل القنوات المباشرة كانت تُعامل كـ notify ═══
+      // السبب الجذري (من كود Baileys 7.2.1 messages-recv.js:1896):
+      //   upsertMessage(msg, offline ? 'append' : 'notify')
+      // ⇒ رسالة قناة **حيّة** = 'notify' + jid @newsletter
+      // الشرط القديم (type === "append" && ...) كان false ⇒ تدخل LANE_NOTIFY
+      // بـ concurrency 5 وسقف 200 مشتركاً مع 230 قروباً ⇒ تُسقط أو تتأخر.
+      // الآن: أي رسالة من @newsletter (append أو notify) تدخل LANE_NEWSLETTER
+      // (معزولة، أولوية 1، concurrency 2، سقف 50) ⇒ لا تزاحم رسائل القروبات.
+      const _isNlJid = (msg.key?.remoteJid || "").endsWith("@newsletter");
+      const messageIsNewsletter = _isNlJid && (type === "append" || type === "notify");
       // [v8.97.6] أوامر المالك تمرّ حتى لو وسمها واتساب `append`
       const isOwnCommand = msg?.key?.fromMe === true;
       if (type === "notify" || messageIsNewsletter || isOwnCommand) {

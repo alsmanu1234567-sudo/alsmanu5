@@ -13,6 +13,10 @@
 export const REWRITE_KINDS = new Set([
   "text", "image", "video", "audio", "ptt", "voice", "sticker", "document",
   "gif", "ptv",
+  // [v8.98.21] 🔴 الألبوم: قنوات واتساب تنشر «فيديو + نص + صورة» كألبوم
+  // (albumMessage). كان يُعامَل كـrelay فقط ⇒ forward مباشر من قناة يرفضه
+  // واتساب ⇒ الرسالة تُفقد صامتة. الآن يُصنَّف كقابل لإعادة الكتابة.
+  "album",
 ]);
 
 /** أنواع تُرسل بإعادة توجيه كما هي (لا تحتاج تنزيل) */
@@ -73,7 +77,11 @@ export function classifyMessage(message) {
     || m.videoMessage?.caption
     || m.documentMessage?.caption
     || m.ptvMessage?.caption
+    // [v8.98.21] بعض إصدارات واتساب تضع تعليق الألبوم هنا
+    || m.albumMessage?.caption
     || "";
+  const _albumText = m.albumMessage?.caption || "";
+  void _albumText;
 
   // ── نص (بما فيه النص المُعاد تحريره والردود) ──
   if (m.conversation != null && m.conversation !== "") {
@@ -136,6 +144,7 @@ export function classifyMessage(message) {
     ["buttonsMessage", "buttons"],
     ["templateMessage", "template"],
     ["listMessage", "list"],
+    // [v8.98.21] الألبوم: نحمل تعليقه هنا (إن وُجد) بدل إسقاطه فارغاً
     ["albumMessage", "album"],
     ["productMessage", "product"],
     ["orderMessage", "order"],
@@ -144,7 +153,11 @@ export function classifyMessage(message) {
     ["reactionMessage", "reaction"],
   ];
   for (const [k, kind] of RELAY) {
-    if (m[k]) return { kind, text: "", media: null, viewOnce, key: k };
+    if (m[k]) {
+      // [v8.98.21] الألبوم قد يحمل تعليقاً — لا نُسقطه
+      const _t = kind === "album" ? (m[k]?.caption || "") : "";
+      return { kind, text: _t, media: null, viewOnce, key: k };
+    }
   }
 
   // ── غير معروف: لا نُسقطه ──
@@ -231,6 +244,13 @@ export function buildPayload({ kind, text, media, viewOnce }, buf) {
         : null;
     case "sticker":
       return buf ? { payload: { sticker: buf }, needsDownload: true } : null;
+    case "album":
+      // ═══ [v8.98.21] الألبوم: لا يمكن forward منه كوحدة من قناة ═══
+      // نُرسل النص/التعليق (إن وُجد) — والعناصر تُرسل بإعادة توجيه فردية
+      // من المعالج. هنا نعيد payload نصياً حتى لا تُفقد الرسالة.
+      return text
+        ? { payload: { text }, needsDownload: false }
+        : null;
     case "document":
       return buf
         ? {
