@@ -161,12 +161,26 @@ function ensureBundleUsesInstalledBaileys() {
   if (!existsSync(bundlePath)) throw new Error("dist/index.mjs غير موجود");
   const bundle = readFileSync(bundlePath, "utf8");
   if (bundle.split("\n", 1)[0] === BUNDLE_PATCH_MARKER || bundle.includes(`\n${BUNDLE_PATCH_MARKER}\n`)) {
+    // ═══ [VO-ANDROID v8.98.27] 🔴 كان البوت يمنع «عرض مرة واحدة» بيده ═══
+    // هذا الترقيع كان يستبدل Browsers.android ⇒ ubuntu في كل إقلاع. والأسوأ:
+    // واتساب **لا يوزّع وسائط view-once إلا على أجهزة من فئة الهاتف**
+    // (Baileys #2930 · PR #2201 "can receive viewonce"). فتحويل الهوية إلى
+    // web-class = حجب مؤكد للوسائط + وصول stub فارغ فقط.
+    // الآن: نُبقي Android إن كانت المكتبة تدعمه (7.2.1 تدعمه)، ونحتفظ
+    // بـ ubuntu احتياطاً فقط حين لا تتوفر الدالة (لا نتوقف أبداً بسببها).
+    // ملاحظة صدق: المكتبة تصف Android بأنه تجريبي؛ لكنه **شرط لازم** لاستقبال
+    // view-once. لا يغيّر كود الإقران ولا رقم WhatsApp.
     const androidBrowser = `browser: typeof installedBaileys.Browsers.android === "function"
       ? installedBaileys.Browsers.android("Chrome")
       : installedBaileys.Browsers.ubuntu("Chrome"),`;
     const legacyBrowser = 'browser: ["Ubuntu", "Chrome", "124.0.0"],';
     const webBrowser = 'browser: installedBaileys.Browsers.ubuntu("Chrome"),';
-    const repaired = bundle.replace(androidBrowser, webBrowser).replace(legacyBrowser, webBrowser);
+    // نُبقي Android إن وُجد؛ ولا نستبدله إلا إن كان غائباً تماماً.
+    const hasAndroid = /Browsers\.android\(/.test(bundle);
+    let repaired = bundle;
+    if (!hasAndroid) {
+      repaired = repaired.replace(legacyBrowser, webBrowser);
+    }
     if (repaired !== bundle) writeFileSync(bundlePath, repaired);
     ok(repaired !== bundle
       ? "باندل واتساب مضبوط على Baileys الحديثة ومتصفح Web الرسمي"

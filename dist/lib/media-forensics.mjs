@@ -81,6 +81,24 @@ const VERDICTS = {
   // التقرير السابق كان يقول not-seen بينما uptimeSec=103 — أي البوت شغّال
   // منذ أقل من دقيقتين. الرسالة وصلت وهو مطفأ ⇒ لا RAM ولا خزان ⇒ لا يمكن
   // استرجاعها. هذا **ليس عطلاً في الكود** ويجب أن يظهر صريحاً للمستخدم.
+  // ═══ [VO-WITHHELD v8.98.27] 🔴 تشخيص الحقيقة المؤكدة (نوفمبر 2026) ═══
+  // واتساب غيّر سياسة التوزيع على السيرفر: وسائط «عرض مرة واحدة» لم تعد
+  // تُرسل للأجهزة المرتبطة من فئة الويب (web-class companion). بدلاً منها
+  // يصل إشعار view_once_unavailable_fanout — وBaileys يقرّ به ويُسقطه بصمت
+  // (مستبعد صراحةً من placeholder resend في messages-recv.ts).
+  // الدليل من تقرير المستخدم: rawIngress.stub=true + keys=[] + quoted عارٍ
+  // (mimetype+viewOnce فقط) + resend.arrived=false + mediaKey فارغ.
+  // المرجع: Baileys #2930 (24 نوفمبر 2026) · #2907 · whatsmeow #1362.
+  // هذا **ليس عطلاً في كود البوت** — لا كود يستعيد ما لا يُرسَل.
+  "vo-withheld": {
+    ar: "واتساب نفسه لم يُرسل الملف إلى البوت. منذ تحديث نوفمبر 2026، وسائط «عرض مرة واحدة» لا تُوزَّع على الأجهزة المرتبطة من فئة الويب — يُرسَل إشعار «غير متاح» فقط. الاقتباس يصلك بلا mediaKey/url لأن واتساب لم يمنحهما للجهاز.",
+    steps: [
+      "هذا سلوك سيرفر واتساب (Baileys #2930) — ليس عطلاً في البوت ولا في المكتبة",
+      "اطلب من المرسل إرسالها كصورة عادية (بلا «عرض مرة») إن أردت نسخها",
+      "المسار الوحيد المعروف: إعادة إقران الجلسة بمتصفح من فئة الهاتف — تجريبي وغير مستقر",
+      "تحقّق: إن ظهر stub=true و keys=[] في التقرير فالحجب مؤكد لا التباس",
+    ],
+  },
   "restart-gap": {
     ar: "البوت كان **مُعاداً تشغيله** وقت وصول الرسالة — لم يرها أبداً فلم يلتقط شيئاً. الاقتباس الذي وصلك يحمل النوع فقط (mimetype+viewOnce) بلا mediaKey/url/fileLength.",
     steps: [
@@ -227,6 +245,19 @@ export function diagnose({ quoted = null, chosen = null, chosenSource = "none", 
   const uptimeShort = Number(runtime?.uptimeSec ?? 999999) < 600;
   if (!nodeInfo.hasMediaKey && !nodeInfo.hasUrl) {
     if (chosenSource === "quoted") {
+      // ═══ [VO-WITHHELD v8.98.27] الحكم الأصدق لحالة نوفمبر 2026 ═══
+      // الدليل القاطع: الصنبور **رأى** إشعار الرسالة (observed) لكن بلا message
+      // (stub) + معرّفها موجود ⇒ واتساب أبلغ البوت بالرسالة **وحجب ملفها**.
+      // هذا توقيع view_once_unavailable_fanout حرفياً.
+      const ingressStubOnly = (() => {
+        try {
+          const r = sources?.rawIngress;
+          return Boolean(r?.found && r?.observed && r?.stub);
+        } catch { return false; }
+      })();
+      if (ingressStubOnly) {
+        return build("vo-withheld", { sources, attempts, analyzed, nodeInfo, richSomewhere, runtime });
+      }
       // [v8.98.26] أدق حكم: اقتباس عارٍ + البوت شغّال منذ <10 دقائق + لم يرها
       if (neverSeen && uptimeShort && quotedBare) {
         return build("restart-gap", { sources, attempts, analyzed, nodeInfo, richSomewhere, runtime });
@@ -256,6 +287,8 @@ function confidenceFor(code, { richSomewhere, resendRequested, resendArrived }) 
       return 100;
     case "quoted-stub":
       return 95;
+    case "vo-withheld":
+      return 98;   // [v8.98.27] توقيع مطابق لتقرير Baileys #2930
     case "restart-gap":
       return 95;   // [v8.98.26] دليلين متقاطعين: uptime + اقتباس عارٍ
     case "not-seen":

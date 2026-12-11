@@ -294873,9 +294873,23 @@ function makeBaileysSocket(authState, version) {
     auth: _auth,
     ...(version ? { version } : {}),
     printQRInTerminal: false,
-    // Use the same Web companion identity as alsmanu5. Android browser mode is
-    // experimental in Baileys and makes WhatsApp reject the pairing-code flow.
-    browser: installedBaileys.Browsers.ubuntu("Chrome"),
+    // ═══ [VO-BROWSER v8.98.27] 🔴 هوية الجهاز تحدّد مصير «عرض مرة واحدة» ═══
+    // واتساب لا يوزّع وسائط view-once إلا على أجهزة **فئة الهاتف**
+    // (Baileys PR #2201 «can receive viewonce» · Issue #2930). الهوية الحالية
+    // web-class ⇒ تُحجب الوسائط ويصل stub فارغ فقط ⇒ /copy يفشل دائماً.
+    //
+    // تحذير صادق: متصفح Android **تجريبي** في المكتبة، ويحتاج **إعادة إقران**
+    // كاملة (QR جديد) لكل رقم، وقد ترفضه حسابات WhatsApp Business.
+    // لذا لا نُغيّره تلقائياً: المستخدم يفعّله صراحةً عبر WA_ANDROID_COMPANION=1
+    // بعد أن يقرّر قبول إعادة الإقران. الافتراضي يبقى آمنًا (لا يكسر الإقران).
+    browser: (() => {
+      const wantAndroid = String(process.env.WA_ANDROID_COMPANION || "").trim() === "1";
+      const B = installedBaileys.Browsers || {};
+      if (wantAndroid && typeof B.android === "function") {
+        try { return B.android("Chrome"); } catch { }
+      }
+      return B.ubuntu ? B.ubuntu("Chrome") : ["Ubuntu", "Chrome", "124.0.0"];
+    })(),
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     markOnlineOnConnect: true,
