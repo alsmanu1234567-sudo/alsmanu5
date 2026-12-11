@@ -196,16 +196,27 @@ async function _startPanel() {
   // [v8.49.3] السبب الحقيقي للفشل: كنا نمرّر PORT=5000 (منفذ البوت) للوحة
   // فتموت فوراً بـ EADDRINUSE. الآن منفذ حر خاص + التقاط سجلّها لعرض السبب.
   const freePort = (await _pickFreePort()) || 39461;
-  let out = null;
+  // ═══ [v8.98.16] 🔴 عطل «The argument 'stdio' is invalid» ═══
+  // السبب المُثبت: createWriteStream يفتح الملف لا تزامنياً ⇒ fd = null
+  // لحظة تمريره إلى spawn ⇒ Node يرفض stdio ⇒ لوحة السيرفر لا تعمل أبداً
+  // (503 على /api/overview و /api/srv/*).
+  // الحل: openSync يعيد رقم fd حقيقياً فوراً ⇒ stdio صالح.
+  let outFd = null;
   try {
     const fsMod = await import("node:fs");
-    out = fsMod.createWriteStream(_panelLogPath(), { flags: "a" });
-    out.write(`\n\n===== تشغيل اللوحة ${new Date().toISOString()} · port=${freePort} =====\n`);
-  } catch {}
+    const outPath = _panelLogPath();
+    try { fsMod.mkdirSync(outPath.replace(/\/[^/]+$/, ""), { recursive: true }); } catch {}
+    outFd = fsMod.openSync(outPath, "a");
+    try { fsMod.writeSync(outFd, `\n\n===== تشغيل اللوحة ${new Date().toISOString()} · port=${freePort} =====\n`); } catch {}
+    process.stderr.write("[SERVER-HUB] 📝 سجل اللوحة: " + outPath + " (fd=" + outFd + ")\n");
+  } catch (e) {
+    try { process.stderr.write("[SERVER-HUB] ⚠️ تعذّر فتح سجل اللوحة: " + String(e?.message || e) + " — /dev/null\n"); } catch {}
+    outFd = null;
+  }
   const child = spawn(process.execPath, [entry], {
     cwd: dir,
     detached: true,
-    stdio: ["ignore", out || "ignore", out || "ignore"],
+    stdio: ["ignore", outFd ?? "ignore", outFd ?? "ignore"],
     env: { ...process.env, PORT: String(freePort), HOST: "127.0.0.1", SERVER_CONTROL_PORT: String(freePort) },
   });
   child.unref();
