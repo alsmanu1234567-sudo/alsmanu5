@@ -207,6 +207,47 @@ export function describeKind(kind) {
 }
 
 /**
+ * [v8.98.22] يستخرج المصغّر المضمَّن في رسالة واتساب الواردة.
+ * واتساب يرسل `jpegThumbnail` مع كل صورة/فيديو — نُمرّره كما هو
+ * حتى لا تحتاج Baileys إلى sharp/jimp لتوليده من جديد.
+ * @returns {Buffer|null}
+ */
+function _thumbnailOf(media) {
+  try {
+    const th = media?.jpegThumbnail;
+    if (!th) return null;
+    if (Buffer.isBuffer(th)) return th.length ? th : null;
+    if (typeof th === "string") {
+      const b = Buffer.from(th, "base64");
+      return b.length ? b : null;
+    }
+    if (th instanceof Uint8Array) {
+      const b = Buffer.from(th);
+      return b.length ? b : null;
+    }
+    // protobufjs قد يُعيد { type: 'Buffer', data: [...] }
+    if (th?.type === "Buffer" && Array.isArray(th.data)) {
+      const b = Buffer.from(th.data);
+      return b.length ? b : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * [v8.98.22] أبعاد الوسيط — تمنع `requiresVideoMetadata` ⇒ لا ffmpeg.
+ * @returns {{width:number,height:number}|null}
+ */
+function _dimensionsOf(media) {
+  const w = Number(media?.width);
+  const h = Number(media?.height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  return { width: w, height: h };
+}
+
+/**
  * يبني وسيط الإرسال المناسب لنوع الرسالة.
  * @returns {{payload:object, needsDownload:boolean}|null}
  * null ⇒ لا يُعاد كتابته، أرسله كإعادة توجيه.
@@ -217,14 +258,49 @@ export function buildPayload({ kind, text, media, viewOnce }, buf) {
   switch (kind) {
     case "text":
       return text ? { payload: { text }, needsDownload: false } : null;
-    case "image":
-      return buf
-        ? { payload: { image: buf, caption, ...sec }, needsDownload: true }
-        : null;
-    case "video":
-      return buf
-        ? { payload: { video: buf, caption, mimetype: media?.mimetype || "video/mp4", ...sec }, needsDownload: true }
-        : null;
+    // ═══ [v8.98.22] 🔴🔴 السبب الجذري لفقدان الصور/الفيديو من القنوات ═══
+    // Baileys 7.2.1 (Utils/messages.js prepareWAMessageMedia):
+    //   requiresThumbnailComputation = (image||video) && !uploadData.jpegThumbnail
+    //   ⇒ إن لم يُمرَّر jpegThumbnail يستدعي extractImageThumb
+    //   ⇒ يحتاج sharp أو jimp — وليسا في dependencies البايلـس
+    //   ⇒ يرمي Boom('No image processing library available')
+    //   ⇒ sendMessage يفشل ⇒ الرسالة تُفقد (أو forward يُرفض من قناة).
+    //
+    // الحل الجذري: واتساب نفسه يضمّن jpegThumbnail + seconds/width/height
+    // في كل رسالة وسائط واردة. نُمرّرها كما هي ⇒ Baileys لا يحسب شيئاً
+    // ⇒ لا sharp ولا jimp ولا ffmpeg.
+    case "image": {
+      if (!buf) return null;
+      const _th = _thumbnailOf(media);
+      return {
+        payload: {
+          image: buf,
+          caption,
+          ...(media?.mimetype ? { mimetype: media.mimetype } : {}),
+          ...(_th ? { jpegThumbnail: _th } : {}),
+          ...sec,
+        },
+        needsDownload: true,
+      };
+    }
+    case "video": {
+      if (!buf) return null;
+      const _th = _thumbnailOf(media);
+      const _dims = _dimensionsOf(media);
+      return {
+        payload: {
+          video: buf,
+          caption,
+          mimetype: media?.mimetype || "video/mp4",
+          ...(_th ? { jpegThumbnail: _th } : {}),
+          // seconds/width/height تمنع requiresVideoMetadata ⇒ ffmpeg
+          ...(typeof media?.seconds === "number" ? { seconds: media.seconds } : {}),
+          ...(_dims || {}),
+          ...sec,
+        },
+        needsDownload: true,
+      };
+    }
     case "gif":
       return buf
         ? { payload: { video: buf, caption, gifPlayback: true, mimetype: media?.mimetype || "video/mp4" }, needsDownload: true }

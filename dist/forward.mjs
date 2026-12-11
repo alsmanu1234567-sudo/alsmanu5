@@ -796,9 +796,24 @@ export async function applyForwardRules(sock, msg) {
         // قبلها: الفيديو الدائري (ptv) والملصق المتحرك ونوع pttMessage كانوا
         // يمرّون رغم تفعيل الحجب لأن الحقل اسمه مختلف.
         const _clsEarly = classifyMessage(m);
-        if (rule.blockImages && (_clsEarly.kind === "image" || _clsEarly.kind === "sticker")) continue;
-        if (rule.blockVideos && (_clsEarly.kind === "video" || _clsEarly.kind === "gif" || _clsEarly.kind === "ptv")) continue;
-        if (rule.blockAudios && (_clsEarly.kind === "audio" || _clsEarly.kind === "ptt")) continue;
+        // ═══ [v8.98.22] 🔴 الفقدان الصامت الأكبر ═══
+        // هذه الفلاتر كانت `continue` **بلا أي سجل** ⇒ «الصور لا تُحوَّل»
+        // ولا شيء في السجل يخبرك أن السبب هو خيار «حذف الصور» المفعّل!
+        if (rule.blockImages && (_clsEarly.kind === "image" || _clsEarly.kind === "sticker")) {
+          console.log(`[FW-BLOCK] ⊘ صورة/ملصق — خيار «حذف الصور» مفعّل | rule=${rule.name || rule.id} | ${fromJid}`);
+          _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "«حذف الصور» مفعّل في القاعدة" });
+          continue;
+        }
+        if (rule.blockVideos && (_clsEarly.kind === "video" || _clsEarly.kind === "gif" || _clsEarly.kind === "ptv")) {
+          console.log(`[FW-BLOCK] ⊘ فيديو — خيار «حذف الفيديو» مفعّل | rule=${rule.name || rule.id} | ${fromJid}`);
+          _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "«حذف الفيديو» مفعّل في القاعدة" });
+          continue;
+        }
+        if (rule.blockAudios && (_clsEarly.kind === "audio" || _clsEarly.kind === "ptt")) {
+          console.log(`[FW-BLOCK] ⊘ صوت — خيار «حذف الصوت» مفعّل | rule=${rule.name || rule.id} | ${fromJid}`);
+          _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "«حذف الصوت» مفعّل في القاعدة" });
+          continue;
+        }
 
         // [NEWSLETTER-FIX] رسائل القنوات تُعاد كتابتها بدل forward مباشر
         const forceResend = isNewsletter || rule.noForward;
@@ -901,6 +916,11 @@ export async function applyForwardRules(sock, msg) {
           await sock.sendMessage(destJid, _built.payload);
           sent = true;
         } catch (sendErr) {
+          // ═══ [v8.98.22] 🔴 إرسال الوسيط فشل ⇒ لا نُسقط الرسالة ═══
+          // أسباب شائعة: sharp/jimp غائب (No image processing library) ·
+          // وسيط كبير جداً · mimetype مرفوض. قبل الاستسلام: جرّب
+          // (①) إعادة توجيه · (②) نصاً بديلاً.
+          try { console.log(`[FW-SEND-FAIL] ❌ ${_cls.kind} | ${sendErr?.message || sendErr}`); } catch {}
           // إعادة توجيه فشلت أو وسيط مرفوض ⇒ محاولة أخيرة بإعادة التوجيه
           if (!_built.payload.forward) {
             try {
@@ -911,6 +931,21 @@ export async function applyForwardRules(sock, msg) {
             }
           } else {
             skipReason = `فشل إرسال ${describeKind(_cls.kind)}: ${sendErr?.message || String(sendErr)}`;
+          }
+          // ═══ [v8.98.22] 🎯 الملاذ الأخير: نص بديل ═══
+          // بدل إسقاط الرسالة كلياً حين تفشل الوسائط، نُرسل التعليق
+          // وإشارة للنوع — الرسالة «تصل» ولو بلا وسيطها.
+          if (!sent) {
+            const _lbl = describeKind(_cls.kind);
+            const _fb = _cls.text
+              ? `📎 [${_lbl} — تعذّر إرفاق الوسيط]\n\n${_cls.text}`
+              : `📎 [${_lbl} — تعذّر إرفاق الوسيط من القناة]`;
+            try {
+              await sock.sendMessage(destJid, { text: _fb });
+              sent = true;
+              skipReason = null;
+              try { console.log(`[FW-FALLBACK] ✅ نص بديل أُرسل (${_lbl})`); } catch {}
+            } catch { /* يبقى skipReason */ }
           }
         }
 
@@ -945,6 +980,15 @@ let _fwDownloader = null;
 export function __setForwardDownloader(fn) { _fwDownloader = typeof fn === "function" ? fn : null; }
 async function _fwGetMedia(sock, msg) {
   if (_fwDownloader) return _fwDownloader(msg);
+  const jid = msg?.key?.remoteJid || "";
+  const isNl = jid.endsWith("@newsletter");
+  // ═══ [v8.98.22] إعادة محاولة لرسائل القنوات ═══
+  // أسباب مؤقتة شائعة: 404 (انتهاء رابط الوسائط) · 429 · انقطاع شبكة.
+  // محاولة ثانية بعد ثانية كافية لمعالجة الارتباطات المؤقتة.
+  const first = await _downloadMedia(sock, msg);
+  if (first || !isNl) return first;
+  console.log(`[FW-DL] ↩️ إعادة محاولة تنزيل (قناة) | ${jid}`);
+  await new Promise((r) => setTimeout(r, 1000));
   return _downloadMedia(sock, msg);
 }
 
