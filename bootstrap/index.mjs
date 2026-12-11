@@ -32,6 +32,29 @@ import {
 } from "./external-deps.mjs";
 
 const BASE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// ═══ [v8.98.14] إثبات النسخة الفعلية لـ Baileys عند الإقلاع ═══
+// لا تخمين: يُطبع في سجل السيرفر أي نسخة مُحمّلة فعلاً وبأي مسار.
+function reportBaileysVersion() {
+  try {
+    const declared = (() => { try { return JSON.parse(readFileSync(join(BASE_DIR, "package.json"), "utf8")).dependencies?.["@whiskeysockets/baileys"] ?? "?"; } catch { return "?"; } })();
+    const extJson = join(BASE_DIR, "..", "bol", "node_modules", "@whiskeysockets", "baileys", "package.json");
+    const intJson = join(BASE_DIR, "node_modules", "@whiskeysockets", "baileys", "package.json");
+    const readVer = (p) => { try { return JSON.parse(readFileSync(p, "utf8")).version; } catch { return null; } };
+    const extVer = readVer(extJson);
+    const intVer = readVer(intJson);
+    const loadedPath = extVer ? extJson : (intVer ? intJson : "غير مثبت");
+    const loadedVer = extVer || intVer || "غير معروف";
+    process.stderr.write("\n[BAILEYS-VERIFY] ══════════════════════════════════\n");
+    process.stderr.write("[BAILEYS-VERIFY] 📦 المطلوب  : " + declared + "\n");
+    process.stderr.write("[BAILEYS-VERIFY] 📦 المُثبَّت : " + loadedVer + "\n");
+    process.stderr.write("[BAILEYS-VERIFY] 📍 المسار   : " + loadedPath + "\n");
+    process.stderr.write("[BAILEYS-VERIFY] " + (String(loadedVer) === String(declared) ? "✅ مطابق — المكتبة الحديثة تعمل" : "⚠️ غير مطابق — أعد التثبيت") + "\n");
+    process.stderr.write("[BAILEYS-VERIFY] ══════════════════════════════════\n\n");
+  } catch (e) {
+    try { process.stderr.write("[BAILEYS-VERIFY] ⚠️ " + String(e?.message || e) + "\n"); } catch { }
+  }
+}
 // [PATH-PORTABILITY] نسجّل المجلد الذي شُغّل منه المشغّل لرصد تشغيله من مسار قديم
 const INHERITED_CWD = (() => { try { return process.cwd(); } catch { return ""; } })();
 process.env.BOT_START_CWD = INHERITED_CWD;
@@ -407,6 +430,7 @@ async function main() {
   const { startEngine } = await import("../engine/index.mjs");
   // [RAM-CAP] نقرأ حد الحاوية أولاً ونمرّره للمشغّل ليفرض سقف كومة V8 مناسب
   const limitMb = readMemoryLimitMb();
+  reportBaileysVersion();
   runner = spawnBot(BASE_DIR, {
     autoRestart: true,
     memoryLimitMb: limitMb,
