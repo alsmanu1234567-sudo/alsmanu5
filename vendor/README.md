@@ -1,17 +1,10 @@
-# Vendored Native Baileys package
+# vendor/ — مجلد بصري فقط
 
-`baileys-native-14f42c.tgz` is a prebuilt npm package made from the Baileys commit
-`14f42ced171f6f18ca23094e96249bdedbb2384f`. That commit contains the Native Bot
-(`@bot` / `msmsg`) support required by this project.
+> 🗑️ **حُذف `baileys-native-14f42c.tgz` (7.0.0-rc14) في v8.98.17**
+> لأنه لم يكن يُستخدم من أي سطر في المشروع (تحقق greps شامل)،
+> و**نسخة المكتبة الفعلية تأتي من registry.npmjs.org عبر package.json = 7.2.1**.
 
-The archive is intentionally vendored because installing the GitHub dependency
-at runtime makes npm run Baileys' TypeScript `prepare` build inside a temporary
-git dependency. Some hosts kill that nested build with `SIGKILL`. The archive
-already contains the compiled `lib/` and `WAProto/` files, so deployment only
-installs its runtime dependencies.
+لا تضع أي نسخة من Baileys هنا. النسخة الوحيدة المعتمدة:
+`package.json → dependencies["@whiskeysockets/baileys"] = "7.2.1"`
 
-The package name inside the archive is normalized to
-`@whiskeysockets/baileys` so the external dependency health check can validate
-it correctly. To update it, build the exact upstream commit, run `npm pack
---ignore-scripts`, normalize the package name, and use a new filename containing
-the new commit hash.
+وللتحقق: `grep BAILEYS-VERIFY` في سجل الإقلاع، أو افتح /healthz.
