@@ -233,6 +233,23 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
   const legacyMsg = (() => { try { return _rcStoreMod.loadMessage(userId, jid, qid)?.message || null; } catch { return null; } })();
   const legacyMedia = (() => { try { return _rcStoreMod.loadMedia(userId, jid, qid); } catch { return null; } })();
   const encryptedMedia = await _devMediaStore.get(userId, _devMediaJid(jid), qid).catch(() => null);
+  // [COPY-G-ENVELOPE v8.98.26] 🔴 كان التشخيص **لا يفحص** ظرف /copy إطلاقاً
+  // رغم أن index.mjs يحفظه لحظة الوصول (setCopyEnvelope). ⇒ يعلن not-seen
+  // بينما النسخة الكاملة موجودة في الرام. الآن الظرف مصدر مُقاس ومرشّح.
+  const copyEnvEntry = (() => {
+    try { return _voRamMod.getCopyEnvelope(jid, qid); } catch { return null; }
+  })();
+  const copyEnvFacts = (() => {
+    try {
+      if (!copyEnvEntry?.message) return { found: false, hasMediaKey: false, hasUrl: false };
+      const { node, viewOnce } = _voRamMod.copyMediaNode(copyEnvEntry.message);
+      return {
+        found: Boolean(node), hasMediaKey: Boolean(node?.mediaKey),
+        hasUrl: Boolean(node?.url || node?.directPath), viewOnce,
+        hasThumbnail: Boolean(node?.jpegThumbnail),
+      };
+    } catch { return { found: false, hasMediaKey: false, hasUrl: false }; }
+  })();
   const ingress = (() => {
     try {
       return _waTap.last.slice().reverse().find((x) => x?.jid === jid && String(x?.id) === String(qid)) || null;
@@ -247,11 +264,14 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
     ramMedia: { found: Boolean(ramMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: ramMedia?.buffer?.length || 0, at: ramMedia?.ts || 0 },
     legacyStore: { ...nodeFacts(legacyMsg), at: 0 },
     legacyMedia: { found: Boolean(legacyMedia?.length), hasMediaKey: true, hasUrl: true, bytes: legacyMedia?.length || 0, at: 0 },
+    copyEnvelope: { ...copyEnvFacts, at: copyEnvEntry?.ts || 0 },
     encryptedTemp: { found: Boolean(encryptedMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: encryptedMedia?.buffer?.length || 0, at: encryptedMedia?.meta?.createdAt || 0, encrypted: true, expiresAt: encryptedMedia?.meta?.expiresAt || 0 },
   };
 
   // ── ② اختيار أغنى نسخة ──────────────────────────────────────────────────
   const candidates = [
+    // [v8.98.26] الظرف أولاً — قد يكون الوحيد الذي يحمل المفاتيح
+    ["copyEnvelope", copyEnvEntry?.message],
     ["ramMessage", ramMsgEntry?.message],
     ["chatLog", logEntry?.raw?.message],
     ["legacyStore", legacyMsg],

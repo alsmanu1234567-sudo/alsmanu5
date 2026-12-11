@@ -77,6 +77,19 @@ const VERDICTS = {
     ar: "الرابط منتهي الصلاحية (404/410) أو أُعيد تشفير الملف — المفتاح والرابط موجودان لكن واتساب رفض التنزيل.",
     steps: ["البوت يجدّد الرابط عبر updateMediaMessage", "أعد المحاولة بعد لحظات"],
   },
+  // [COPY-G-UPTIME v8.98.26] 🔴 الحكم الأدق لحالة «البوت كان يُعاد تشغيله»
+  // التقرير السابق كان يقول not-seen بينما uptimeSec=103 — أي البوت شغّال
+  // منذ أقل من دقيقتين. الرسالة وصلت وهو مطفأ ⇒ لا RAM ولا خزان ⇒ لا يمكن
+  // استرجاعها. هذا **ليس عطلاً في الكود** ويجب أن يظهر صريحاً للمستخدم.
+  "restart-gap": {
+    ar: "البوت كان **مُعاداً تشغيله** وقت وصول الرسالة — لم يرها أبداً فلم يلتقط شيئاً. الاقتباس الذي وصلك يحمل النوع فقط (mimetype+viewOnce) بلا mediaKey/url/fileLength.",
+    steps: [
+      "مدة تشغيل البوت لحظة الفحص قصيرة (uptimeSec صغير) ⇒ الرسالة وصلت قبل التشغيل",
+      "ارسل «عرض مرة» جديدة الآن (بعد اكتمال التشغيل) ثم /copy على رد يجيبها",
+      "لا تفتح الرسالة من تلفونك قبل البوت — الالتقاط يحدث لحظة وصولها",
+      "لتجنّب تكرار ذلك: أبقِ البوت متصلاً عند استقبال عرض-مرة تريد نسخها",
+    ],
+  },
   "not-seen": {
     ar: "بعد فحص الاقتباس، سجل الرسائل، كاش RAM، المخزن، وصنبور الأحداث لم يرَ البوت النسخة الأصلية وفق الأدلة المتاحة. هذا حكم على الأدلة الحالية فقط؛ لا يثبت وحده أنها أُرسلت قبل التشغيل، فقد يكون واتساب أرسل stub أو نسخة stripped.",
     steps: [
@@ -201,8 +214,23 @@ export function diagnose({ quoted = null, chosen = null, chosenSource = "none", 
   const observedSource = Object.entries(sources || {}).some(([name, source]) =>
     name !== "quoted" && (source?.observed || source?.ingress || source?.stub || source?.found));
   const neverSeen = !observedSource;
+  // [v8.98.26] هل الاقتباس «عارٍ تماماً»؟ أي بلا أي حقل ثنائي (لا mediaKey ولا
+  // url ولا fileLength ولا sha ولا معاينة) — هذا توقيع stub واتساب المجرّد.
+  const quotedBare = (() => {
+    try {
+      const q = sources?.quoted;
+      if (!q) return false;
+      return q.found && !q.hasMediaKey && !q.hasUrl && q.hasThumbnail === false;
+    } catch { return false; }
+  })();
+  // مدة تشغيل قصيرة ⇒ البوت لم يكن مستقراً وقت وصول الرسالة
+  const uptimeShort = Number(runtime?.uptimeSec ?? 999999) < 600;
   if (!nodeInfo.hasMediaKey && !nodeInfo.hasUrl) {
     if (chosenSource === "quoted") {
+      // [v8.98.26] أدق حكم: اقتباس عارٍ + البوت شغّال منذ <10 دقائق + لم يرها
+      if (neverSeen && uptimeShort && quotedBare) {
+        return build("restart-gap", { sources, attempts, analyzed, nodeInfo, richSomewhere, runtime });
+      }
       // [v8.45.0] نسخة مصغّرة + لم يرها البوت ⇒ السبب الحقيقي: لم تُلتقط أصلاً
       if (neverSeen) return build("not-seen", { sources, attempts, analyzed, nodeInfo, richSomewhere, runtime });
       return build("quoted-stub", { sources, attempts, analyzed, nodeInfo, richSomewhere });
@@ -228,6 +256,8 @@ function confidenceFor(code, { richSomewhere, resendRequested, resendArrived }) 
       return 100;
     case "quoted-stub":
       return 95;
+    case "restart-gap":
+      return 95;   // [v8.98.26] دليلين متقاطعين: uptime + اقتباس عارٍ
     case "not-seen":
       return 90;
     case "no-keys":
