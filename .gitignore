@@ -1,3 +1,17 @@
+# [v8.98.28] 🔴 منع دفع الروابط الرمزية — كانت تتحول لملف نصي عند الاستخراج
+# [v8.98.28] كل مجلدات البيانات الخارجية — لا تُدفع روابطها الرمزية
+# (كانت تُسطَّح إلى ملفات نصية على السيرفر فتُعطّل الإقلاع)
+auto-reply-media
+backups
+channel-images
+data-backups
+developer-media
+member-manager
+profanity
+site-projects
+wordlists# فتصير wa-sessions «ليس مجلداً» ويُرفض الإقلاع (عطل حقيقي في df9eae5).
+wa-sessions
+bot-data
 node_modules
 wa-sessions/
 test_out/

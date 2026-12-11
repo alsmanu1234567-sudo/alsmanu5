@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -195,7 +196,34 @@ export function prepareExternalSessionStorage(baseDir, externalDir = getExternal
     }
   } else if (localInfo) {
     if (!localInfo.isDirectory()) {
-      throw new Error("wa-sessions داخل المشروع ليس مجلداً؛ لم أغيّره.");
+      // ═══ [WA-SESSIONS-STUB v8.98.28] 🔴 عطل إقلاع حقيقي ═══
+      // سبب حقيقي حدث ميدانياً: رابط رمزي wa-sessions دُفع إلى Git (120000).
+      // عند الاستخراج على السيرفر يُنشئ Git **ملفاً نصياً** يحوي المسار الهدف
+      // بدل رابط ⇒ lstat يراه ملفاً عادياً ⇒ هذا الاستثناء ⇒ **البوت لا يقلع**.
+      //
+      // سلوك جديد آمن: إن كان الملف نصياً صغيراً يشبه مساراً (بقايا رابط)،
+      // نقرأه كدليل على الوجهة ثم نحذف الملف ونكمل بالمسار الخارجي المكتشف.
+      // لا نحذف أي بيانات جلسات حقيقية — الملف ليس مجلداً أصلاً.
+      let stubText = "";
+      try {
+        const st = lstatOrNull(projectSessions);
+        if (st && st.isFile() && st.size > 0 && st.size < 4096) {
+          stubText = String(readFileSync(projectSessions, "utf8") || "").trim();
+        }
+      } catch { }
+      const looksLikeSymlinkStub = stubText.length > 0 && stubText.length < 1024
+        && !stubText.includes("\n") && /[\\/]/.test(stubText);
+      if (looksLikeSymlinkStub) {
+        try { rmSync(projectSessions, { force: true }); } catch { }
+        try {
+          symlinkSync(externalSessions, projectSessions, process.platform === "win32" ? "junction" : "dir");
+          return { externalSessions, projectSessions, corrected: stubText, repairedStub: true };
+        } catch {
+          // تعذّر إنشاء الرابط — نكمل بلا رابط؛ الجلسات تُقرأ من المسار الخارجي.
+          return { externalSessions, projectSessions, corrected: stubText, repairedStub: true };
+        }
+      }
+      throw new Error(`wa-sessions داخل المشروع ملف وليس مجلداً (${stubText.slice(0, 120) || "بلا محتوى"})؛ لم أغيّره.`);
     }
     if (externalInfo) {
       // Two real stores are ambiguous: silently merging them can make the
