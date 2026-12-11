@@ -457,6 +457,19 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
 const _voPending = new Map(); // [VO-RESEND] رسائل عرض-مرة بانتظار نسخة أغنى من واتساب
 // [WA-TAP v8.43.0] صنبور خام على السوكت: يرى كل ما يصل (notify/append) قبل أي فلتر
 const _waTap = { startedAt: Date.now(), types: { notify: 0, append: 0, other: 0 }, groups: new Map(), last: [], captureErrors: [] };
+// ═══ [v8.98.19] عدّاد معالجة قاطع — يُقرأ من /healthz بلا مفتاح ═══
+// الغرض: هل البوت يعالج رسائل فعلاً؟ رقم، لا انطباع.
+const _procStats = { since: Date.now(), tap: { notify: 0, append: 0, other: 0 }, lastTapAt: 0, lastJid: null, lastGroup: null };
+function _procBump(type, jid) {
+  try {
+    const k = type === 'notify' || type === 'append' ? type : 'other';
+    _procStats.tap[k]++;
+    _procStats.lastTapAt = Date.now();
+    _procStats.lastJid = String(jid || '').slice(0, 60) || null;
+    if (String(jid || '').endsWith('@g.us')) _procStats.lastGroup = String(jid).slice(0, 60);
+  } catch {}
+}
+globalThis.__PROC_STATS__ = _procStats;
 const _voSentIds = new Map(); // `${userId}|${jid}|${id}` ⇒ وقت الالتقاط (منع التكرار)
 const _voInFlight = new Map(); // منع التقاط نفس الرسالة مرتين في نفس اللحظة (dispatcher + tap)
 const _VO_PENDING_TTL = 30 * 60 * 1000;
@@ -480,6 +493,8 @@ function _pruneViewOnceMaps(now = Date.now()) {
 }
 function _tapPush(rec) { try { _waTap.last.push(rec); if (_waTap.last.length > 40) _waTap.last.shift(); } catch { } }
 function _tapCount(type) { try { _waTap.types[type === "notify" || type === "append" ? type : "other"]++; } catch { } }
+// [v8.98.19] انعكاس إلى العدّاد المُدار (وحيد المصدر للحقيقة في /healthz)
+function _tapCount2(type, jid) { try { _procBump(type, jid); return _tapCount(type); } catch { } }
 
 function _isViewOnceIngress(msg) {
   try {
@@ -297348,7 +297363,8 @@ function registerMessageHandler(sock, userId) {
     on("messages.upsert", (payload = {}) => {
       try {
         const type = payload?.type || "other";
-        _tapCount(type);
+        const _firstJid = payload?.messages?.[0]?.key?.remoteJid || "";
+        _tapCount2(type, _firstJid);
         for (const m of payload?.messages || []) {
           const jid = m?.key?.remoteJid || "";
           const id = m?.key?.id || "";
@@ -334988,7 +335004,26 @@ app.use(import_express4.default.urlencoded({ extended: true }));
 app.use("/api", routes_default);
 app.use("/bot/api", routes_default);
 // [HEALTHZ-FIX] يمنع health-monitor من إصدار SIGTERM بسبب 404
-app.get("/healthz", (_req, res) => res.status(200).json({ ok: true, ts: Date.now(), baileys: globalThis.__BAILEYS_VER__ || null, build: globalThis.__BUILD_VER__ || null }));
+app.get("/healthz", (_req, res) => {
+  const ps = globalThis.__PROC_STATS__ || null;
+  const now = Date.now();
+  return res.status(200).json({
+    ok: true,
+    ts: now,
+    baileys: globalThis.__BAILEYS_VER__ || null,
+    build: globalThis.__BUILD_VER__ || null,
+    // ═══ [v8.98.19] معالجة فعلية: هل وصلت رسائل؟ ═══
+    proc: ps ? {
+      sinceSec: Math.round((now - ps.since) / 1000),
+      notify: ps.tap.notify,
+      append: ps.tap.append,
+      other: ps.tap.other,
+      total: ps.tap.notify + ps.tap.append + ps.tap.other,
+      lastTapSecAgo: ps.lastTapAt ? Math.round((now - ps.lastTapAt) / 1000) : null,
+      lastGroup: ps.lastGroup,
+    } : null,
+  });
+});
 // [ROOT-REDIRECT v8.26.0] الرابط العام كان يُفتح على "/" فيرجع 404 ⇒ «الرابط لا يعمل».
 // الآن الجذر يحوّل مباشرة إلى واجهة الويب آب الحقيقية.
 app.get("/", (_req, res) => res.redirect(302, "/webapp"));
