@@ -242,10 +242,23 @@ async function shutdown(signal, code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   wrn(`إيقاف نظيف (${signal})`);
+  // ═══ [HA-v8.99.0] 🔴 إيقاف آمن للطابور الدائم ═══
+  // كان: `setTimeout(exit, 1500)` يقتل العملية فوراً ⇒ كل رسالة معلّقة في
+  // الذاكرة تُفقد نهائياً. الآن: ننتظر العمال الحاليين (بمهلة 15s) ثم نخرج؛
+  // وما لم يكتمل يبقى في spool على القرص ويُستأنف عند الإقلاع التالي.
+  try {
+    const pipeline = await import("../engine/msg-pipeline.mjs");
+    if (typeof pipeline.shutdownPipeline === "function") {
+      const r = await pipeline.shutdownPipeline(15_000);
+      if (r && !r.skipped) ok(`إيقاف الطابور: معلّق محفوظ=${r.pendingLeft} جارٍ=${r.running}`);
+    }
+  } catch (error) {
+    wrn(`تعذّر إيقاف الطابور بأمان: ${error?.message}`);
+  }
   try { await engine?.stop?.(); } catch {}
   try { runner?.stop?.(); } catch {}
   rmSync(PID_FILE, { force: true });
-  setTimeout(() => process.exit(code), 1_500).unref();
+  setTimeout(() => process.exit(code), 500).unref();
 }
 
 async function main() {

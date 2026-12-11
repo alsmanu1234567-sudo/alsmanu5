@@ -25,6 +25,14 @@ import { getMessageCutoff, isMessageAfterCutoff, guardMessageSocket, noteIncomin
  */
 
 import { Queue } from "./queue.mjs";
+// ═══ [HA-v8.99.0] 🔴 الطابور الدائم — يعالج السبب الجذري القاطع ═══
+// كان: CAP_NOTIFY=200 ⇒ عند تجاوزه **يُسقط الرسالة بصمت** (msg-pipeline:541).
+// مع 230 مجموعة + concurrency=5 + timeout=30s يمتلئ السقف في ثوانٍ ⇒ فقدان.
+// وكان RAM فقط ⇒ إعادة تشغيل = خسارة كل المعلّق. وكانت مجموعة واحدة تحتكر
+// العمال بينما 229 تنتظر.
+// الآن: spool على القرص + عمال ديناميكيون 3→16 + ترتيب لكل محادثة +
+// backpressure بدل الإسقاط + DLQ صريح + استعادة بعد إعادة التشغيل.
+import { PersistentQueue, PRIORITY as Q_PRIORITY } from "./persistent-queue.mjs";
 
 // ── Lanes ────────────────────────────────────────────────────────
 const LANE_COMMAND    = new Queue({ maxConcurrent: 3, maxRetries: 0, timeout: 60_000 });
@@ -35,6 +43,8 @@ const LANE_NOTIFY     = new Queue({ maxConcurrent: 5, maxRetries: 0,            
 // نرفعها إلى 90s (> أقصى تنزيل فيديو متوقع) مع الإبقاء على concurrency 2.
 const LANE_NEWSLETTER = new Queue({ maxConcurrent: 2, maxRetries: 0,                  timeout: 90_000 });
 
+// [HA-v8.99.0] السقف لم يعد يعني "إسقاط" — صار يعني "backpressure".
+// أبقينا الأسماء للتوافق مع الإحصاءات القديمة والداشبورد.
 const CAP_NOTIFY     = 200;
 // [v8.98.21] سقف القنوات: 50 كان يُسقط بوستات قناة نشطة عند ازدحام
 // (concurrency 2 × تنزيل 30s = 4 رسائل/دقيقة كحد أقصى ⇒ 50 في 12 دقيقة فقط).
@@ -182,6 +192,92 @@ function _watchdogCheck() {
 }
 const _wdTimer = setInterval(_watchdogCheck, 60_000);
 if (typeof _wdTimer.unref === "function") _wdTimer.unref();
+
+// ═══════════════════════════════════════════════════════════════
+// [HA-v8.99.0] الطابور الدائم — قلب النظام الجديد
+// ═══════════════════════════════════════════════════════════════
+// الغرض: استقبال الحدث **فوراً** (O(1)) ثم المعالجة في الخلفية بعمال
+// ديناميكيين. لا إسقاط صامت، لا فقدان عند إعادة التشغيل، ترتيب محفوظ
+// لكل محادثة، وعزل كامل بين المجموعات.
+let _haQueue = null;
+let _haInitTried = false;
+let _haHandlers = new Map(); // socketId -> { sock, userId, applyForward, mainHandler }
+
+/** مسار التخزين الدائم — داخل المجلد الخارجي (bol) إن توفر. */
+function _haSpoolDir() {
+  try {
+    const ext = String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim();
+    if (ext) return `${ext}/bot-data/wa-queue`;
+    const base = String(process.env.BOT_BASE_DIR || process.cwd());
+    return `${base}/bot-data/wa-queue`;
+  } catch { return `${process.cwd()}/bot-data/wa-queue`; }
+}
+
+function _ensureHaQueue() {
+  if (_haQueue || _haInitTried) return _haQueue;
+  _haInitTried = true;
+  try {
+    _haQueue = new PersistentQueue({
+      spoolDir: _haSpoolDir(),
+      name: "whatsapp",
+      handler: async (item, signal) => {
+        const ctx = _haHandlers.get(item.payload?.socketId);
+        // السوكت لم يعد موجوداً (أُغلق/استُبدل) ⇒ لا نُعالج برسالة قديمة.
+        // لكن **لا نُسقط**: نُبقيها في spool لتُستأنف عند السوكت التالي.
+        if (!ctx) {
+          const err = new Error("socket-gone");
+          err._retryLater = true;
+          throw err;
+        }
+        if (signal?.aborted) throw new Error("aborted");
+        await _processMsg(ctx.sock, ctx.userId, item.payload.msg, ctx.applyForward, ctx.mainHandler, signal);
+      },
+      onBeforeRetry: (item, err) => {
+        // خطأ "السوكت راح" لا يُستهلك فيه محاولة — نعيده دائماً
+        if (err?._retryLater) { item.attempts = 0; return true; }
+        return true;
+      },
+    });
+    // استعادة فورية لما كان معلّقاً قبل إعادة التشغيل
+    void _haQueue.recover();
+    process.stderr.write(`[HA-QUEUE] ✅ جاهز — spool: ${_haSpoolDir()}\n`);
+  } catch (err) {
+    process.stderr.write(`[HA-QUEUE] ⚠️ تعذّر التهيئة: ${err?.message} — نعود للطوابير القديمة\n`);
+    _haQueue = null;
+  }
+  return _haQueue;
+}
+
+/** هل النظام الجديد مُفعّل؟ يمكن تعطيله بـ WA_HA_QUEUE=0 للرجوع الفوري. */
+function _haEnabled() {
+  return String(process.env.WA_HA_QUEUE ?? "1").trim() !== "0";
+}
+
+/** تسجيل سوكت لاستخدامه من العمال. */
+function _haRegister(socketId, ctx) {
+  _haHandlers.set(socketId, ctx);
+  if (_haHandlers.size > 50) {
+    // تنظيف: نحتفظ بالأحدث فقط (السوكتات القديمة تُزال في teardownSocket)
+    const keys = [..._haHandlers.keys()];
+    for (let i = 0; i < keys.length - 50; i++) _haHandlers.delete(keys[i]);
+  }
+}
+
+/** إحصاءات النظام الجديد (تُدمج في getPipelineStats). */
+export function getHaQueueMetrics() {
+  if (!_haQueue) return null;
+  try { return _haQueue.getMetrics(); } catch { return null; }
+}
+
+/** إيقاف آمن: ننتظر المهام الجارية ثم نُبقي المعلّق في spool. */
+export async function shutdownPipeline(timeoutMs = 20_000) {
+  if (!_haQueue) return { skipped: true };
+  try {
+    const r = await _haQueue.shutdown(timeoutMs);
+    process.stderr.write(`[HA-QUEUE] إيقاف آمن: معلّق=${r.pendingLeft} جارٍ=${r.running} (محفوظة على القرص)\n`);
+    return r;
+  } catch { return { error: true }; }
+}
 
 // ── الـ API العام ─────────────────────────────────────────────────
 
@@ -517,29 +613,51 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
     return;
   }
 
-  // رسائل newsletter
-  if (isNewsletter) {
-    const { pending } = LANE_NEWSLETTER.getStats();
-    if (pending >= CAP_NEWSLETTER) {
-      _stats.dropped++; us.dropped++;
-      if ((++_dropCounter % DROP_LOG_SAMPLE) === 0) {
-        process.stderr.write(`[PIPELINE] تجاوز newsletter cap (${pending}/${CAP_NEWSLETTER}) — تم تجاهل ${_stats.dropped} رسالة\n`);
+  // ═══ [HA-v8.99.0] المسار الجديد: بلا إسقاط، بلا انتظار في مستمع الحدث ═══
+  const haQ = _haEnabled() ? _ensureHaQueue() : null;
+  if (haQ) {
+    _haRegister(socketId, { sock, userId, applyForward, mainHandler });
+    const isMedia = (() => {
+      try {
+        const k = Object.keys(msg?.message || {});
+        return k.some((x) => /image|video|audio|document|sticker|ptv/i.test(x));
+      } catch { return false; }
+    })();
+    // الأولويات: القنوات أدنى من رسائل المجموعات؛ الوسائط أدنى من النصوص
+    const prio = isNewsletter
+      ? Q_PRIORITY.BACKGROUND + 5
+      : (isMedia ? Q_PRIORITY.MEDIA : Q_PRIORITY.NOTIFY);
+
+    if (isNewsletter) { _stats.newsletter++; us.newsletter++; }
+    else { _stats.notify++; us.notify++; }
+
+    // لا await هنا: المستمع يعود فوراً (استقبال سريع) — الإدخال نفسه microtask
+    void haQ.push({
+      userId, jid, id: String(msg.key?.id || ""), priority: prio,
+      payload: { socketId, msg },
+    }).then((r) => {
+      if (!r.accepted) {
+        // رفض صريح (امتلاء استحال معه الاستيعاب) — يُسجَّل ولا ندّعي النجاح
+        _stats.dropped++; us.dropped++;
+        process.stderr.write(
+          `[HA-QUEUE] ⚠️ رُفضت رسالة (${r.reason}) jid=${jid} id=${msg.key?.id} — سُجّلت في DLQ\n`
+        );
       }
-      return;
-    }
+    }).catch((err) => {
+      _stats.dropped++; us.dropped++;
+      process.stderr.write(`[HA-QUEUE] خطأ إدخال: ${err?.message}\n`);
+    });
+    return;
+  }
+
+  // ── مسار احتياطي (WA_HA_QUEUE=0): الطوابير القديمة بلا تغيير ──
+  if (isNewsletter) {
     _stats.newsletter++; us.newsletter++;
     LANE_NEWSLETTER.push(
       `nl:${userId}:${socketId}:${jid}`,
       () => _processMsg(sock, userId, msg, applyForward, mainHandler),
       1
     ).catch(() => {});
-    return;
-  }
-
-  // رسائل notify عادية
-  const { pending: ntPending } = LANE_NOTIFY.getStats();
-  if (ntPending >= CAP_NOTIFY) {
-    _stats.dropped++; us.dropped++;
     return;
   }
   _stats.notify++; us.notify++;
@@ -552,7 +670,9 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
 
 // ── معالجة رسالة واحدة ───────────────────────────────────────────
 
-async function _processMsg(sock, userId, msg, applyForward, mainHandler) {
+async function _processMsg(sock, userId, msg, applyForward, mainHandler, signal = null) {
+  // [HA-v8.99.0] احترام الإلغاء: إن أُلغيت المهمة لا نبدأ عملاً ثقيلاً
+  if (signal?.aborted) throw new Error("aborted-before-start");
   if (!isMessageAfterCutoff(userId, msg)) {
     try { const _d = getProcessingDiagnostics(userId); process.stderr.write("[MSG-DROP] (process) paused=" + _d.paused + " cutoff=" + (_d.cutoff || 0) + "\n"); } catch { }
     return;
@@ -561,6 +681,8 @@ async function _processMsg(sock, userId, msg, applyForward, mainHandler) {
   const guardedSock = guardMessageSocket(sock, userId, msg, generation);
   try { await applyForward(guardedSock, msg); }
   catch (err) { _logHandlerError(userId, 'applyForward', err); }
+  // [HA-v8.99.0] نقطة إلغاء بين المراحل: لا نُكلّف الـ handler إذا انتهت المهلة
+  if (signal?.aborted) throw new Error("aborted-after-forward");
   if (generation !== getMessageCutoff(userId) || !isMessageAfterCutoff(userId, msg)) return;
   try {
     noteHandlerStart(userId);
@@ -575,6 +697,7 @@ async function _processMsg(sock, userId, msg, applyForward, mainHandler) {
 /** إحصائيات عامة للـ pipeline */
 export function getPipelineStats() {
   return {
+    ha: getHaQueueMetrics(),
     ..._stats,
     handlerErrors: _handlerErrors,
     watchdogRecoveries: _wdRecoveries,
