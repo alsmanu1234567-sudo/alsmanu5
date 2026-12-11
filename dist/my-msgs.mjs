@@ -5,10 +5,20 @@ import {
   getNumberSettings,
   setNumberSettings,
 } from './lib/number-profiles.mjs';
+import { sortGroups, togglePinned, paginate, shortName, GROUP_PAGE_SIZE } from './lib/group-sort.mjs';
+import { listPins, togglePin } from './lib/group-pins.mjs';
+import { invalidateReactCopySettings, getRecentReactions, viewOnceCacheStats, persistentStoreStats, lastViewOnceMethod } from './react-copy.mjs';
+import { keepaliveStats } from './lib/panel-keepalive.mjs';
+import { preserveOfficialPairingCode, displayOfficialPairingCode } from './lib/pairing-code.mjs';
 
 let _deps = {};
 
 export function setDeps(d) { _deps = d; }
+// Keep every secondary pairing surface consistent with WhatsApp's official
+// eight-character code. The server stores the compact form; users see XXXX-XXXX.
+export function normalizeWhatsAppPairingCode(raw) { return preserveOfficialPairingCode(raw); }
+export function displayWhatsAppPairingCode(raw) { return displayOfficialPairingCode(raw); }
+
 
 const DEFAULTS = {
   profilePicCmd: "/mg",
@@ -48,10 +58,21 @@ const DEFAULTS = {
   ttsCmd: "/\u0635\u0648\u062A",
   locateCmd: "/locate",
   locateEnabled: false,
+  // [NUMBER-INFO v8.67.0] «معلومات الرقم»: أمر المالك يجلب الاسم والمعلومات
+  numberInfoCmd: "/من",
+  numberInfoEnabled: true,
   linkVideoEnabled: true,
   linkVideoGroupJid: null,
   linkVideoCmd: "/linkvideo",
   statusAutoSaveCmd: "/statusas",
+  // ═══ [REACT-COPY v8.20.0] نسخ الرسائل بالتفاعل (إيموجي) من مجموعة إلى أخرى ═══
+  reactCopyEnabled: false,
+  reactCopyEmoji: "\uD83D\uDCCC", // 📌
+  reactCopyFrom: null,            // مجموعة المصدر (null = أي مجموعة)
+  reactCopyTo: null,              // مجموعة الهدف (مطلوبة للتشغيل)
+  reactCopyViewOnce: false,       // [COPY-VIEWONCE v8.21.3] الافتراضي: تُنسخ الوسائط عادية (تُفتح دائماً)
+  reactCopyAllSenders: false,     // false = تفاعل المالك فقط
+  reactCopyDeleteOriginal: false, // [RC-UI v8.22.0] حذف الرسالة الأصلية بعد نسخها
 };
 
 export const COMMAND_CONTROL_FEATURES = [
@@ -70,12 +91,14 @@ export const COMMAND_CONTROL_FEATURES = [
   { id: "del", name: "حذف الرسائل", commandKey: "delCmd", defaultCommand: "/del", enabledKey: "delEnabled", defaultEnabled: true, help: "أرسل الكود ثم عدد الرسائل التي تريد حذفها." },
   { id: "statuscp", name: "إرسال الحالة", commandKey: "statusCopyCmd", defaultCommand: "/حالة", enabledKey: "statusCopyEnabled", defaultEnabled: true, help: "ردّ على رسالة حالة بالكود لإرسالها في المحادثة." },
   { id: "statusas", name: "الحفظ التلقائي للحالات", commandKey: "statusAutoSaveCmd", defaultCommand: "/statusas", enabledKey: "statusAutoSave", defaultEnabled: false, help: "تُحفظ الحالات تلقائياً؛ هذا الكود لإدارة تشغيل الميزة فقط." },
-  { id: "spam", name: "السبام أو التكرار", commandKey: "spamCmd", defaultCommand: "!sp", enabledKey: "spamEnabled", defaultEnabled: false, help: "أرسل الكود ثم العدد والنص؛ الحد الأقصى الحالي 50 رسالة." },
+  { id: "spam", name: "السبام أو التكرار", commandKey: "spamCmd", defaultCommand: "!sp", enabledKey: "spamEnabled", defaultEnabled: false, help: "أرسل الكود ثم العدد والنص؛ حتى 100 رسالة تُرسل فوراً في ثوانٍ معدودة." },
   { id: "translate", name: "الترجمة", commandKey: "translateCmd", defaultCommand: "!tr", enabledKey: "translateEnabled", defaultEnabled: false, help: "أرسل الكود ثم النص، أو رمز اللغة ثم النص." },
   { id: "joke", name: "النكتة", commandKey: "jokeCmd", defaultCommand: "!joke", enabledKey: "jokeEnabled", defaultEnabled: false, help: "أرسل الكود لجلب نكتة." },
   { id: "wiki", name: "ويكيبيديا", commandKey: "wikiCmd", defaultCommand: "!wiki", enabledKey: "wikiEnabled", defaultEnabled: false, help: "أرسل الكود ثم الموضوع." },
   { id: "sticker", name: "الملصقات", commandKey: "stickerCmd", defaultCommand: "!sticker", enabledKey: "stickerEnabled", defaultEnabled: false, help: "ردّ على صورة بالكود لتحويلها إلى ملصق، أو أرسل الكود مع موضوع." },
+  { id: "numberinfo", name: "معلومات الرقم", commandKey: "numberInfoCmd", defaultCommand: "/من", enabledKey: "numberInfoEnabled", defaultEnabled: true, help: "أرسل الكود ثم الرقم مع رمز الدولة (أو 09…) ليأتيك الاسم من جهات اتصالك وواتساب وتروكولر مع الدولة ونوع الخط ونسبة الثقة. اربط حساب تروكولر من قسم رسائلي في الويب آب." },
   { id: "locate", name: "تتبع الموقع", commandKey: "locateCmd", defaultCommand: "/locate", enabledKey: "locateEnabled", defaultEnabled: false, help: "أرسل الكود ثم رقم الهاتف مع رمز الدولة." },
+  { id: "audiosticker", name: "ملصق بصوت", commandKey: "audioStickerCmd", defaultCommand: "!as", enabledKey: "audioStickerEnabled", defaultEnabled: false, help: "ردّ على صوت بالأمر لحفظه كصوت للمحادثة، ثم أرسل الأمر مع ملصق/صورة/فيديو ليُرسل كملصق بصوت." },
   { id: "cod", name: "ربط رقم واتساب", commandKey: "codCmd", defaultCommand: "/cod", enabledKey: "codEnabled", defaultEnabled: true, help: "أرسل الكود ثم الرقم المطلوب ربطه." },
   { id: "stt", name: "تحويل الصوت إلى نص", commandKey: "sttCmd", defaultCommand: "/نص", enabledKey: "sttEnabled", defaultEnabled: true, help: "ردّ على رسالة صوتية بالكود لتفريغها نصاً." },
   { id: "tts", name: "تحويل النص إلى صوت", commandKey: "ttsCmd", defaultCommand: "/صوت", enabledKey: "ttsEnabled", defaultEnabled: true, help: "أرسل الكود ثم النص لتحويله إلى صوت." },
@@ -168,6 +191,7 @@ export function saveMyMsgsSettingsForNumber(userId, phoneNumber, settings) {
   const updated = { ...getMyMsgsSettingsForNumber(user, phoneNumber), ...settings };
   setNumberSettings(user, phoneNumber, updated);
   _deps.saveUser(userId, { whatsappNumbers: user.whatsappNumbers });
+  try { invalidateReactCopySettings(userId); } catch { } // [EMOJI-FIX v8.21.3] لا ينتظر 15 ثانية بعد التعديل
   return updated;
 }
 
@@ -319,6 +343,7 @@ export function myMsgsMenuKeyboard(s) {
       [f(s.copyEnabled, "\uD83D\uDD04 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0625\u0631\u0633\u0627\u0644", "mymsgs_show_copy"), f(s.imgEnabled, "\uD83D\uDDBC\uFE0F \u0628\u062D\u062B \u0635\u0648\u0631", "mymsgs_show_img")],
       [f(s.removeBgEnabled !== false, "✂️ إزالة خلفية الصورة", "mymsgs_show_removebg")],
       [f(s.vidEnabled, "\uD83C\uDFAC \u0641\u064A\u062F\u064A\u0648 \u064A\u0648\u062A\u064A\u0648\u0628", "mymsgs_show_vid"), f(s.tiktokEnabled, "\uD83D\uDCF1 \u062A\u064A\u0643 \u062A\u0648\u0643", "mymsgs_show_tiktok")],
+      [f(s.reactCopyEnabled ?? false, "\uD83D\uDCE5 \u0646\u0633\u062E \u0628\u0627\u0644\u062A\u0641\u0627\u0639\u0644 (\u0625\u064A\u0645\u0648\u062C\u064A)", "mymsgs_show_reactcopy")],
       [f(s.linkVideoEnabled, "تنزيل فيديوهات من رابط", "mymsgs_show_linkvid")],
       [f(s.songEnabled, "\uD83C\uDFB5 \u0623\u063A\u0627\u0646\u064A", "mymsgs_show_song"), f(s.filmEnabled, "\uD83C\uDFA5 \u062A\u0646\u0632\u064A\u0644 \u0641\u064A\u0644\u0645", "mymsgs_show_film")],
       [f(s.aiEnabled, "\uD83E\uDD16 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A", "mymsgs_show_ai"), f(s.aiImgEnabled, "\uD83C\uDFA8 \u062A\u0648\u0644\u064A\u062F \u0635\u0648\u0631\u0629 AI", "mymsgs_show_aiimg")],
@@ -327,7 +352,7 @@ export function myMsgsMenuKeyboard(s) {
       [f(s.spamEnabled ?? false, "\uD83D\uDCA3 \u0633\u0628\u0627\u0645/\u0641\u0644\u0648\u062F", "mymsgs_show_spam")],
       [f(s.translateEnabled ?? false, "\uD83C\uDF10 \u062A\u0631\u062C\u0645\u0629", "mymsgs_show_translate"), f(s.jokeEnabled ?? false, "\uD83D\uDE02 \u0646\u0643\u062A\u0629", "mymsgs_show_joke")],
       [f(s.wikiEnabled ?? false, "\uD83D\uDCDA \u0648\u064A\u0643\u064A\u0628\u064A\u062F\u064A\u0627", "mymsgs_show_wiki")],
-      [f(s.stickerEnabled ?? false, "\uD83C\uDFAD \u0633\u062A\u064A\u0643\u0631", "mymsgs_show_sticker")],
+      [f(s.stickerEnabled ?? false, "\uD83C\uDFAD \u0633\u062A\u064A\u0643\u0631", "mymsgs_show_sticker"), f(s.audioStickerEnabled ?? false, "\uD83C\uDFB5 \u0645\u0644\u0635\u0642 \u0628\u0635\u0648\u062A", "mymsgs_show_audiost")],
       [f(s.locateEnabled ?? false, "\uD83D\uDD75\uFE0F \u062A\u062A\u0628\u0639 \u0627\u0644\u0645\u0648\u0642\u0639", "mymsgs_show_locate"), f(s.sttEnabled ?? true, "\uD83C\uDFA4 \u0635\u0648\u062A\u2190\u0646\u0635", "mymsgs_show_stt")],
       [f(s.ttsEnabled ?? true, "\uD83D\uDD0A \u0646\u0635\u2190\u0635\u0648\u062A", "mymsgs_show_tts"), { text: "\uD83D\uDCCC \u0627\u0644\u0645\u064A\u0632\u0627\u062A \u0643\u0644\u0647\u0627", callback_data: "menu_mymsgs" }],
       [{ text: "\uD83D\uDCD8 \u0627\u0644\u0623\u0643\u0648\u0627\u062F \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0629", callback_data: "mymsgs_show_help" }],
@@ -362,6 +387,9 @@ export function myMsgsFeatureSubMenu(s, feature) {
     sticker:  { en: s.stickerEnabled ?? false,   cmd: s.stickerCmd ?? "!sticker",name: "\uD83C\uDFAD \u0633\u062A\u064A\u0643\u0631",             tog: "mymsgs_toggle_sticker",   edit: "mymsgs_edit_sticker_cmd" },
     locate:   { en: s.locateEnabled ?? false,   cmd: s.locateCmd ?? "/locate", name: "\uD83D\uDD75\uFE0F \u062A\u062A\u0628\u0639 \u0627\u0644\u0645\u0648\u0642\u0639", tog: "mymsgs_toggle_locate", edit: "mymsgs_edit_locate_cmd" },
     cod:      { en: s.codEnabled !== false,      cmd: s.codCmd ?? "/cod",  name: "\uD83D\uDD17 \u0631\u0628\u0637 \u0631\u0642\u0645",                tog: "mymsgs_toggle_cod",       edit: "mymsgs_edit_cod_cmd" },
+    audiosticker: { en: s.audioStickerEnabled ?? false, cmd: s.audioStickerCmd ?? "!as", name: "\uD83C\uDFB5 \u0645\u0644\u0635\u0642 \u0628\u0635\u0648\u062A", tog: "mymsgs_toggle_audiosticker", edit: "mymsgs_edit_audiosticker_cmd" },
+  // [STICKER v8.61.0] مدة الملصق المتحرك (فيديو) — 3 إلى 15 ثانية
+  stickerMins: Math.max(3, Math.min(15, Number(s.stickerMins) || 10)),
     stt:      { en: s.sttEnabled ?? true,        cmd: s.sttCmd ?? "/\u0646\u0635", name: "\uD83C\uDFA4 \u0635\u0648\u062A\u2190\u0646\u0635 (\u062A\u0641\u0631\u064A\u063A)", tog: "mymsgs_toggle_stt", edit: "mymsgs_edit_stt_cmd" },
     tts:      { en: s.ttsEnabled ?? true,        cmd: s.ttsCmd ?? "/\u0635\u0648\u062A", name: "\uD83D\uDD0A \u0646\u0635\u2190\u0635\u0648\u062A (\u0646\u0637\u0642)", tog: "mymsgs_toggle_tts", edit: "mymsgs_edit_tts_cmd" },
   };
@@ -407,6 +435,434 @@ export function myMsgsFeatureSubMenu(s, feature) {
   };
 }
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [REACT-COPY v8.20.0] نسخ بالتفاعل — واجهة تيليجرام الكاملة
+// ═══════════════════════════════════════════════════════════════════════════
+
+function _rcShortJid(jid) {
+  return jid ? String(jid) : "غير محدد";
+}
+
+/** يحوّل رابط دعوة أو jid إلى معرّف مجموعة حقيقي عبر جلسة واتساب النشطة. */
+export async function resolveGroupTarget(userId, input) {
+  const raw = String(input || "").trim();
+  if (!raw) return { error: "أرسل رابط دعوة المجموعة أو معرّفها." };
+  if (/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(raw)) return { jid: raw };
+  const linkMatch = raw.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{8,})/i);
+  let code = linkMatch ? linkMatch[1] : null;
+  if (!code && /^[A-Za-z0-9_-]{15,}$/.test(raw)) code = raw;
+  if (!code) return { error: "الرابط غير صالح. مثال: https://chat.whatsapp.com/XXXXXXXXXXXX" };
+  const sock = _deps.inMemoryDB?.sessions?.get(String(userId))?.sock;
+  if (!sock?.groupGetInviteInfo) return { error: "لا توجد جلسة واتساب نشطة لقراءة رابط الدعوة." };
+  try {
+    const info = await sock.groupGetInviteInfo(code);
+    const jid = info?.id || info?.gid;
+    if (!jid || !String(jid).endsWith("@g.us")) return { error: "تعذّر قراءة المجموعة من هذا الرابط." };
+    return { jid: String(jid), subject: info?.subject || "" };
+  } catch (error) {
+    return { error: `تعذّر قراءة رابط الدعوة: ${String(error?.message || error).slice(0, 120)}` };
+  }
+}
+
+// ── [REACT-COPY] اختيار المجموعة من قائمة (مرتّبة + تثبيت) ──
+const _rcLists = new Map();
+
+async function _rcLoadGroups(userId) {
+  const scope = _deps.inMemoryDB;
+  let groups = Array.isArray(scope?.groupsCache?.get?.(String(userId))) ? scope.groupsCache.get(String(userId)) : [];
+  const sess = scope?.sessions?.get?.(String(userId));
+  const sock = sess?.sock || (sess && typeof sess.sendMessage === "function" ? sess : null);
+  // [RC-PICKER v8.21.2] نطلب القائمة من واتساب دائماً (المجموعات تُضاف/تُحذف باستمرار)
+  if (sock?.groupFetchAllParticipating) {
+    try {
+      const fetched = await sock.groupFetchAllParticipating();
+      const arr = fetched ? Object.values(fetched) : [];
+      if (arr.length) {
+        groups = arr;
+        try { scope?.groupsCache?.set?.(String(userId), arr); } catch { }
+      }
+    } catch (error) {
+      try { _deps.logger?.warn?.(`[RC-PICKER] تعذّر جلب المجموعات: ${String(error?.message || error).slice(0, 120)}`); } catch { }
+    }
+  }
+  // لا شيء؟ اعرض آخر قائمة عُرضت في هذه الجلسة بدل رسالة «لا توجد مجموعات»
+  if (!groups.length) groups = _rcLists.get(String(userId)) || [];
+  const pinned = listPins(userId);
+  const sorted = sortGroups(Array.isArray(groups) ? groups : [], pinned);
+  if (sorted.length) _rcLists.set(String(userId), sorted);
+  return sorted;
+}
+
+function _rcPinnedSet(userId) {
+  return new Set(listPins(userId).map(String));
+}
+
+function _rcPickMenu(userId, role, page = 0) {
+  const list = _rcLists.get(String(userId)) || [];
+  const pinned = _rcPinnedSet(userId);
+  const { items, page: cur, total } = paginate(list, page);
+  const label = role === "from" ? "المصدر" : "الهدف";
+  const rows = items.map((g, i) => {
+    const idx = cur * GROUP_PAGE_SIZE + i;
+    const star = pinned.has(String(g.id)) ? "📌" : "☆";
+    return [
+      { text: `${star} ${shortName(g.subject || g.id, 30)}`, callback_data: `mymsgs_rcsel_${role}_${idx}` },
+      { text: pinned.has(String(g.id)) ? "📌 إزالة" : "📌 تثبيت", callback_data: `mymsgs_rcpin_${role}_${idx}` },
+    ];
+  });
+  const nav = [];
+  if (cur > 0) nav.push({ text: "◀️ السابق", callback_data: `mymsgs_rcpick_${role}_${cur - 1}` });
+  if (cur < total - 1) nav.push({ text: "التالي ▶️", callback_data: `mymsgs_rcpick_${role}_${cur + 1}` });
+  const keyboard = [...rows];
+  if (nav.length) keyboard.push(nav);
+  keyboard.push([{ text: "🔗 إدخال رابط دعوة بدل القائمة", callback_data: `mymsgs_rclink_${role}` }]);
+  keyboard.push([{ text: "◀️ رجوع", callback_data: "mymsgs_show_reactcopy" }]);
+  return {
+    text:
+      `📥 *اختر مجموعة ${label}*\n\n` +
+      `المجموعات المثبَّتة 📌 أولاً، ثم الأسماء الإنجليزية أبجدياً، ثم العربية، والرموز/الإيموجي آخر القائمة.\n` +
+      `الصفحة ${cur + 1} من ${total} · العدد ${list.length}` +
+      (list.length ? "" : "\n\n⚠️ لا توجد مجموعات في الذاكرة — سيتم جلبها من واتساب عند الحاجة."),
+    keyboard: { inline_keyboard: keyboard },
+  };
+}
+
+// ─────────── [RC-UI v8.22.0] إعدادات «نسخ بالتفاعل» — إعادة بناء كاملة ───────────
+//  • القراءة/الحفظ على رقم السوكت الفعلي (كان يُحفظ على «الرقم النشط» فيضيع الإيموجي).
+//  • الإيموجي: أزرار سريعة + تعدد + إفراغ + إرجاع 📌 (لا يُعاد فرض 📌 على المستخدم).
+//  • خيارات إضافية: حذف الأصل بعد النسخ، من يستطيع التفاعل، عرض مرة واحدة.
+
+const RC_EMOJI_CHOICES = ["📌", "⭐", "❤️", "🔥", "👀", "✅", "😂", "👍"];
+
+function _rcNumber(userId) {
+  const user = _deps.getUser(userId);
+  if (!user) return null;
+  try {
+    const sess = _deps.inMemoryDB?.sessions?.get?.(String(userId));
+    const sock = sess?.sock || (sess && typeof sess.sendMessage === "function" ? sess : null);
+    if (sock) {
+      const n = resolveMyMsgsSocketNumber(user, sock);
+      if (n) return n;
+    }
+  } catch { }
+  const active = resolveActiveNumber(user);
+  if (active) return active;
+  return (user.whatsappNumbers || [])[0]?.number || null;
+}
+
+function _rcRead(userId) {
+  const user = _deps.getUser(userId) || {};
+  const number = _rcNumber(userId);
+  return number ? getMyMsgsSettingsForNumber(user, number) : getMyMsgsSettings(user);
+}
+
+function _rcPatch(userId, patch) {
+  const number = _rcNumber(userId);
+  if (!number) return null;
+  return saveMyMsgsSettingsForNumber(userId, number, patch);
+}
+
+/** يفصل قائمة الإيموجي المخزّنة إلى مصفوفة نظيفة. */
+function _rcEmojiList(raw) {
+  return String(raw || "").split(/[\s,،]+/).map((x) => x.replace(/[\uFE0E\uFE0F]/g, "").trim()).filter(Boolean);
+}
+
+/** يعيد نص الإيموجي من مصفوفة (بلا تكرار). */
+function _rcJoinEmojis(list) {
+  return [...new Set(list.filter(Boolean))].join(" ");
+}
+
+function _rcState(s) {
+  const emojis = _rcEmojiList(s.reactCopyEmoji);
+  const rawList = String(s.reactCopyEmoji || "").split(/[\s,،]+/).map((x) => x.trim()).filter(Boolean);
+  return {
+    emojis,
+    effective: rawList.length ? rawList.join(" ") : "📌 (افتراضي)",
+    on: Boolean(s.reactCopyEnabled),
+    from: s.reactCopyFrom || null,
+    to: s.reactCopyTo || null,
+    viewOnce: s.reactCopyViewOnce === true,
+    allSenders: Boolean(s.reactCopyAllSenders),
+    deleteOriginal: s.reactCopyDeleteOriginal === true,
+  };
+}
+
+function _rcName(jid) {
+  if (!jid) return "—";
+  const list = _rcLists.get("__names") || {};
+  return list[jid] || jid;
+}
+
+function _rcRememberNames(userId) {
+  const list = _rcLists.get(String(userId)) || [];
+  const map = {};
+  for (const g of list) if (g?.id) map[String(g.id)] = String(g.subject || g.name || g.id);
+  _rcLists.set("__names", map);
+}
+
+/** لوحة إعدادات «نسخ بالتفاعل» — واجهة واحدة واضحة. */
+export function myMsgsReactCopyMenu(s) {
+  const st = _rcState(s);
+  const text =
+    `📥 *نسخ بالتفاعل*\n\n` +
+    `تفاعل بإيموجي على رسالة في مجموعة المصدر ⇒ يُنسخ محتواها إلى مجموعة الهدف.\n` +
+    `• بلا رسالة تأكيد في الشات وبلا علامة «محوّلة».\n` +
+    `• يدعم: نص · صورة · فيديو · فويس · مستند · ملصق · *عرض مرة واحدة*.\n\n` +
+    `الحالة: ${st.on ? "🟢 مفعّل" : "🔴 متوقف"}\n` +
+    `الإيموجي المشغّل: ${st.effective}\n` +
+    `المصدر: ${st.from ? _rcName(st.from) : "أي مجموعة"}\n` +
+    `الهدف: ${st.to ? _rcName(st.to) : "⚠️ غير محدد"}\n` +
+    `عرض مرة واحدة: ${st.viewOnce ? "يبقى كما هو" : "⚪ يُرسل عادياً (يُفتح دائماً)"}\n` +
+    `من يستطيع التفاعل: ${st.allSenders ? "👥 كل الأعضاء" : "👤 المالك فقط"}` +
+    (st.deleteOriginal ? `\nحذف الأصل بعد النسخ: 🟢 نعم` : "");
+  const chips = [];
+  for (let i = 0; i < RC_EMOJI_CHOICES.length; i += 4) {
+    chips.push(RC_EMOJI_CHOICES.slice(i, i + 4).map((emo, j) => {
+      const idx = i + j;
+      const active = st.emojis.includes(emo.replace(/[\uFE0E\uFE0F]/g, ""));
+      return { text: `${active ? "✅" : "➕"} ${emo}`, callback_data: `mymsgs_rc_e_${idx}` };
+    }));
+  }
+  return {
+    text,
+    keyboard: {
+      inline_keyboard: [
+        [{ text: st.on ? "🔴 إيقاف الميزة" : "🟢 تشغيل الميزة", callback_data: "mymsgs_rc_toggle" }],
+        ...chips,
+        [
+          { text: "✏️ إيموجي آخر…", callback_data: "mymsgs_rc_emoji_custom" },
+          { text: "🧹 إفراغ الإيموجي", callback_data: "mymsgs_rc_emoji_clear" },
+        ],
+        [{ text: "🔁 إرجاع 📌 الافتراضي", callback_data: "mymsgs_rc_emoji_default" }],
+        [
+          { text: "📤 مجموعة المصدر", callback_data: "mymsgs_rc_from" },
+          { text: "📥 مجموعة الهدف", callback_data: "mymsgs_rc_to" },
+        ],
+        [
+          { text: `👁 عرض مرة واحدة: ${st.viewOnce ? "🟢" : "⚪"}`, callback_data: "mymsgs_rc_viewonce" },
+          { text: `👥 من يستطيع: ${st.allSenders ? "الجميع" : "المالك"}`, callback_data: "mymsgs_rc_who" },
+        ],
+        [{ text: `${st.deleteOriginal ? "🟢" : "⚪"} حذف الأصل بعد النسخ`, callback_data: "mymsgs_rc_delorig" }],
+        [{ text: "🩺 فحص: لماذا لا يُنسخ؟", callback_data: "mymsgs_rc_diag" }],
+        [
+          { text: "🧹 مسح المصدر", callback_data: "mymsgs_rc_clearfrom" },
+          { text: "🧹 مسح الهدف", callback_data: "mymsgs_rc_clearto" },
+        ],
+        [{ text: "◀️ رجوع للقائمة", callback_data: "menu_mymsgs" }],
+      ],
+    },
+  };
+}
+
+async function _rcSendMenu(bot2, chatId, userId) {
+  const s = _rcRead(userId);
+  const menu = myMsgsReactCopyMenu(s);
+  await bot2.sendMessage(chatId, menu.text, { parse_mode: "Markdown", reply_markup: menu.keyboard });
+  return true;
+}
+
+/** معالج أزرار «نسخ بالتفاعل» — يعيد true إذا تعامل مع الزر. */
+export async function handleReactCopyCallback(bot2, chatId, userId, data) {
+  if (!data.startsWith("mymsgs_rc_")) return false;
+  const s = _rcRead(userId);
+
+  if (data === "mymsgs_rc_toggle") {
+    const ns = _rcPatch(userId, { reactCopyEnabled: !s.reactCopyEnabled });
+    if (ns?.reactCopyEnabled && !ns.reactCopyTo) {
+      await bot2.sendMessage(chatId, "⚠️ الميزة تعمل لكن *مجموعة الهدف غير محددة* — لن يُنسخ شيء قبل تحديدها من «📥 مجموعة الهدف».", { parse_mode: "Markdown" });
+    }
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_viewonce") {
+    _rcPatch(userId, { reactCopyViewOnce: !(s.reactCopyViewOnce === true) });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_who") {
+    _rcPatch(userId, { reactCopyAllSenders: !s.reactCopyAllSenders });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_diag") {
+    const recent = getRecentReactions(5);
+    const _rcStore = persistentStoreStats(userId);
+    const lines = recent.length
+      ? recent.map((r) => `• ${new Date(r.at).toLocaleTimeString("ar-EG")} — ${r.emoji || "-"} من ${String(r.reactor || "-").split("@")[0]} ⇒ ${r.matched ? "✅ نُسخت" : "⛔ " + (r.reason === "not-owner" ? "ليس صاحب الحساب" : r.reason === "emoji-mismatch" ? "إيموجي غير مطابق" : r.reason === "duplicate" ? "مكرر" : r.reason || "مرفوض")}`)
+      : "لا تفاعلات مرصودة بعد.";
+    await bot2.sendMessage(chatId,
+      `🩺 *فحص نسخ بالتفاعل*\n\n` +
+      `المصدر: ${s.reactCopyFrom ? _rcName(s.reactCopyFrom) : "أي مجموعة"}\n` +
+      `الهدف: ${s.reactCopyTo ? _rcName(s.reactCopyTo) : "⚠️ غير محدد"}\n` +
+      `الإيموجي: ${_rcState(s).effective}\n` +
+      `من يستطيع: ${s.reactCopyAllSenders ? "كل الأعضاء" : "المالك فقط"}\n\n` +
+      `*ذاكرة عرض-مرة:* ${viewOnceCacheStats().items} عنصر · ${Math.round(viewOnceCacheStats().bytes / 1048576 * 10) / 10}MB\n` +
+      `*المخزن الدائم:* ${_rcStore.messages} رسالة · ${_rcStore.groups} مجموعة · ${_rcStore.mediaItems} وسائط · ${Math.round(_rcStore.mediaBytes / 1048576 * 10) / 10}MB\n` +
+      `*آخر طريقة تنزيل ناجحة:* ${lastViewOnceMethod() || '—'}\n` +
+      `*حرس اللوحة:* ${(() => { const k = keepaliveStats(); return k.started ? `منفذ ${k.port || '—'} · نبضات ${k.pings} · آخر نجاح ${k.minutesSinceOk ?? '—'} د` : 'غير مفعّل'; })()}\n\n` +
+      `*آخر التفاعلات:*\n${lines}\n\n` +
+      (s.reactCopyAllSenders ? "" : "ℹ️ إن كنت تتفاعل من رقم مختلف عن رقم البوت ⇒ فعّل «👥 من يستطيع: الجميع»."),
+      { parse_mode: "Markdown" });
+    return true;
+  }
+  if (data === "mymsgs_rc_delorig") {
+    _rcPatch(userId, { reactCopyDeleteOriginal: !(s.reactCopyDeleteOriginal === true) });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_clearfrom") {
+    _rcPatch(userId, { reactCopyFrom: null });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_clearto") {
+    _rcPatch(userId, { reactCopyTo: null, reactCopyEnabled: false });
+    await bot2.sendMessage(chatId, "🧹 تم مسح مجموعة الهدف وإيقاف الميزة.");
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  // ── الإيموجي: تبديل سريع / إفراغ / افتراضي / مخصص ──
+  if (data.startsWith("mymsgs_rc_e_")) {
+    const idx = Number(data.slice("mymsgs_rc_e_".length));
+    const emo = RC_EMOJI_CHOICES[idx];
+    if (!emo) return _rcSendMenu(bot2, chatId, userId);
+    const key = emo.replace(/[\uFE0E\uFE0F]/g, "");
+    const list = _rcEmojiList(s.reactCopyEmoji);
+    const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+    _rcPatch(userId, { reactCopyEmoji: _rcJoinEmojis(next) });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_emoji_clear") {
+    _rcPatch(userId, { reactCopyEmoji: "" });
+    await bot2.sendMessage(chatId, "🧹 أُفرغت قائمة الإيموجي.\nℹ️ ما دامت فارغة سيُستخدم 📌 تلقائياً — أضف إيموجي من الأزرار أعلاه لتغييره.");
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_emoji_default") {
+    _rcPatch(userId, { reactCopyEmoji: "📌" });
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data === "mymsgs_rc_emoji_custom") {
+    const { setState } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
+    setState(userId, "mymsgs_rc_input", { field: "reactCopyEmoji" });
+    await bot2.sendMessage(chatId, "✏️ *أرسل الإيموجي الآن*\n\nمثال: ❤️ — أو أكثر من واحد بمسافة: 📌 ⭐ ❤️\nأو أرسل /cancel للإلغاء.", { parse_mode: "Markdown" });
+    return true;
+  }
+  // اختيار المجموعة من قائمة حقيقية
+  if (data === "mymsgs_rc_from" || data === "mymsgs_rc_to") {
+    const role = data.endsWith("_from") ? "from" : "to";
+    await bot2.sendMessage(chatId, "⏳ جارٍ جلب مجموعاتك…");
+    const list = await _rcLoadGroups(userId);
+    _rcRememberNames(userId);
+    if (!list.length) {
+      const sess = _deps.inMemoryDB?.sessions?.get?.(String(userId));
+      const _s0 = sess?.sock || (sess && typeof sess.sendMessage === "function" ? sess : null);
+      const hasSock = Boolean(_s0?.sendMessage);
+      await bot2.sendMessage(chatId, hasSock
+        ? "⚠️ واتساب لم يُرجع أي مجموعة لهذا الرقم. اضغط «🔄 إعادة المحاولة»، وإن بقيت فارغة فالمشكلة من اتصال الجلسة لا من البوت."
+        : "⚠️ لا توجد جلسة واتساب متصلة الآن لهذا الحساب — اربط الرقم أولاً ثم أعد المحاولة.", {
+        reply_markup: { inline_keyboard: [[{ text: "🔄 إعادة المحاولة", callback_data: "mymsgs_rc_" + role }], [{ text: "🔗 إدخال رابط دعوة", callback_data: `mymsgs_rclink_${role}` }], [{ text: "◀️ رجوع", callback_data: "mymsgs_show_reactcopy" }]] },
+      });
+      return true;
+    }
+    const pick = _rcPickMenu(userId, role, 0);
+    await bot2.sendMessage(chatId, pick.text, { parse_mode: "Markdown", reply_markup: pick.keyboard });
+    return true;
+  }
+  if (data.startsWith("mymsgs_rcpick_")) {
+    const [, , , role, page] = data.split("_");
+    const pick = _rcPickMenu(userId, role, Number(page) || 0);
+    await bot2.sendMessage(chatId, pick.text, { parse_mode: "Markdown", reply_markup: pick.keyboard });
+    return true;
+  }
+  if (data.startsWith("mymsgs_rcpin_")) {
+    const [, , , role, idx] = data.split("_");
+    const list = _rcLists.get(String(userId)) || [];
+    const group = list[Number(idx)];
+    if (!group) { await _rcSendMenu(bot2, chatId, userId); return true; }
+    togglePin(userId, group.id);
+    await _rcLoadGroups(userId);
+    _rcRememberNames(userId);
+    const page = Math.floor((Number(idx) || 0) / GROUP_PAGE_SIZE);
+    const pick = _rcPickMenu(userId, role, page);
+    await bot2.sendMessage(chatId, pick.text, { parse_mode: "Markdown", reply_markup: pick.keyboard });
+    return true;
+  }
+  if (data.startsWith("mymsgs_rcsel_")) {
+    const [, , , role, idx] = data.split("_");
+    const list = _rcLists.get(String(userId)) || [];
+    const group = list[Number(idx)];
+    if (!group) { await bot2.sendMessage(chatId, "⚠️ انتهت صلاحية القائمة — أعد فتحها."); return true; }
+    const field = role === "from" ? "reactCopyFrom" : "reactCopyTo";
+    const current = _rcRead(userId);
+    const other = role === "from" ? current.reactCopyTo : current.reactCopyFrom;
+    if (other && String(other) === String(group.id)) {
+      await bot2.sendMessage(chatId, "⚠️ لا يمكن أن تكون مجموعة المصدر هي نفسها مجموعة الهدف.");
+      return true;
+    }
+    _rcPatch(userId, { [field]: group.id });
+    await bot2.sendMessage(chatId, `✅ ${role === "from" ? "المصدر" : "الهدف"}: ${group.subject || group.id}`);
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+  if (data.startsWith("mymsgs_rclink_")) {
+    const role = data.endsWith("_from") ? "from" : "to";
+    const field = role === "from" ? "reactCopyFrom" : "reactCopyTo";
+    const { setState } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
+    setState(userId, "mymsgs_rc_input", { field });
+    await bot2.sendMessage(chatId, `🔗 أرسل رابط دعوة مجموعة ${role === "from" ? "المصدر" : "الهدف"} — مثال:\nhttps://chat.whatsapp.com/XXXXXXXXXXXX`, { parse_mode: "Markdown" });
+    return true;
+  }
+  return false;
+}
+
+/** إدخال نصي لخطوات «نسخ بالتفاعل». */
+export async function handleReactCopyInput(bot2, chatId, userId, text, state) {
+  if (state?.state !== "mymsgs_rc_input") return false;
+  const field = state.data?.field;
+  const { clearState } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
+  const value = String(text || "").trim();
+
+  if (field === "reactCopyEmoji") {
+    const list = _rcEmojiList(value);
+    if (!list.length) {
+      clearState(userId);
+      _rcPatch(userId, { reactCopyEmoji: "" });
+      await bot2.sendMessage(chatId, "🧹 أُفرغت قائمة الإيموجي (سيُستخدم 📌 تلقائياً حتى تضيف غيرها).");
+      return _rcSendMenu(bot2, chatId, userId);
+    }
+    clearState(userId);
+    _rcPatch(userId, { reactCopyEmoji: _rcJoinEmojis(list) });
+    await bot2.sendMessage(chatId, `✅ الإيموجي المشغّل الآن: ${_rcJoinEmojis(list)}`);
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+
+  if (field === "reactCopyFrom" || field === "reactCopyTo") {
+    if (!value || ["بدون", "الكل", "الغاء", "إلغاء", "-"].includes(value)) {
+      if (field === "reactCopyFrom") {
+        clearState(userId);
+        _rcPatch(userId, { reactCopyFrom: null });
+        await bot2.sendMessage(chatId, "✅ المصدر الآن: أي مجموعة (تفاعل الإيموجي في أي مجموعة يُفعّل النسخ).");
+        return _rcSendMenu(bot2, chatId, userId);
+      }
+      await bot2.sendMessage(chatId, "⚠️ مجموعة الهدف مطلوبة — أرسل رابط دعوة المجموعة.");
+      return true;
+    }
+    const resolved = await resolveGroupTarget(userId, value);
+    if (resolved.error) {
+      await bot2.sendMessage(chatId, `❌ ${resolved.error}`);
+      return true;
+    }
+    const current = _rcRead(userId);
+    const other = field === "reactCopyFrom" ? current.reactCopyTo : current.reactCopyFrom;
+    if (other && other === resolved.jid) {
+      await bot2.sendMessage(chatId, "⚠️ لا يمكن أن تكون مجموعة المصدر هي نفسها مجموعة الهدف.");
+      return true;
+    }
+    clearState(userId);
+    _rcPatch(userId, { [field]: resolved.jid });
+    const label = resolved.subject ? `«${resolved.subject}»` : resolved.jid;
+    await bot2.sendMessage(chatId, `✅ تم تحديد ${field === "reactCopyFrom" ? "المصدر" : "الهدف"}: ${label}`);
+    return _rcSendMenu(bot2, chatId, userId);
+  }
+
+  clearState(userId);
+  return true;
+}
+
 export async function handleMyMsgsMenu(bot2, chatId, userId) {
   const user = _deps.getUser(userId);
   const s = getMyMsgsSettings(user);
@@ -434,6 +890,15 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
       { reply_markup: myMsgsMenuKeyboard(ns) }
     );
     return;
+  }
+  // [REACT-COPY v8.20.0] لوحة نسخ بالتفاعل
+  if (data === "mymsgs_show_reactcopy") {
+    await _rcSendMenu(bot2, chatId, userId);
+    return;
+  }
+  if (data.startsWith("mymsgs_rc_")) {
+    const done = await handleReactCopyCallback(bot2, chatId, userId, data);
+    if (done) return;
   }
   if (data === "mymsgs_show_help") {
     await bot2.sendMessage(
@@ -465,7 +930,7 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
     );
     return;
   }
-  if (data.startsWith("mymsgs_show_")) {
+  if (data.startsWith("mymsgs_show_") && data !== "mymsgs_show_codes") {
     const feature = data.replace("mymsgs_show_", "");
     const sub = myMsgsFeatureSubMenu(s, feature);
     if (sub) {
@@ -559,11 +1024,64 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
     const ns = saveMyMsgsSettings(userId, { stickerEnabled: !(s.stickerEnabled ?? false) });
     await bot2.sendMessage(chatId, ns.stickerEnabled ? `\u2705 \u0633\u062A\u064A\u0643\u0631 \u0645\u0641\u0639\u0651\u0644 \u2014 \u0627\u0644\u0623\u0645\u0631: *${ns.stickerCmd || "!sticker"}*` : `\u274C \u0633\u062A\u064A\u0643\u0631 \u0645\u0639\u0637\u0651\u0644`, { parse_mode: "Markdown", reply_markup: ((() => { try { const sub = myMsgsFeatureSubMenu(ns, "sticker"); return sub ? sub.keyboard : myMsgsMenuKeyboard(ns); } catch(e) { return myMsgsMenuKeyboard(ns); } })()) }); return;
   }
+  if (data === "mymsgs_show_audiost" || data === "mymsgs_toggle_audiosticker") {
+    const ns = data === "mymsgs_toggle_audiosticker"
+      ? saveMyMsgsSettings(userId, { audioStickerEnabled: !(s.audioStickerEnabled ?? false) })
+      : s;
+    const enabled = ns.audioStickerEnabled ?? false;
+    const cmd = ns.audioStickerCmd || "!as";
+    const text =
+      `\uD83C\uDFB5 *\u0645\u0644\u0635\u0642 \u0628\u0635\u0648\u062A (Audio Sticker)*\n\n` +
+      `\u0627\u0644\u062D\u0627\u0644\u0629: ${enabled ? "\u2705 \u0645\u0641\u0639\u0651\u0644" : "\u26D4 \u0645\u0639\u0637\u0651\u0644"}\n` +
+      `\u0627\u0644\u0623\u0645\u0631: *${cmd}*\n\n` +
+      `*\u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645:*\n` +
+      `1\uFE0F\u20E3 \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0635\u0648\u062A\u064A\u0629 \u0628\u0640 \`${cmd}\` \u0644\u062D\u0641\u0638 \u0630\u0644\u0643 \u0627\u0644\u0635\u0648\u062A \u0644\u0644\u0645\u062D\u0627\u062F\u062B\u0629.\n` +
+      `2\uFE0F\u20E3 \u0623\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 (\u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647 \u0628\u0627\u0644\u0623\u0645\u0631) \u0644\u064A\u064F\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.\n` +
+      `\u23F1 \u0645\u062F\u0629 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: *${Number(s.stickerMins) || 10} \u062B\u0627\u0646\u064A\u0629* (\u064A\u064F\u0642\u0635\u0651 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0648\u064A\u064F\u0628\u0642\u0649 \u0635\u0648\u062A\u0647 \u0627\u0644\u0623\u0635\u0644\u064A).\n` +
+      `3\uFE0F\u20E3 \u064A\u0639\u0645\u0644 \u0627\u0644\u0635\u0648\u062A \u0639\u0644\u0649 \u062A\u0637\u0628\u064A\u0642 \u0627\u0644\u062C\u0648\u0627\u0644 (Android/iOS) \u2014 \u0648\u0627\u062A\u0633\u0627\u0628 \u0648\u064A\u0628 \u0644\u0627 \u064A\u0634\u063A\u0651\u0644\u0647.\n\n` +
+      `\u2139\uFE0F \u0625\u0646 \u0644\u0645 \u062A\u062D\u0641\u0638 \u0635\u0648\u062A\u0627\u064B \u0641\u0633\u064A\u064F\u0633\u062A\u062E\u062F\u0645 \u0635\u0648\u062A \u0627\u0641\u062A\u0631\u0627\u0636\u064A \u0642\u0635\u064A\u0631.`;
+    await bot2.sendMessage(chatId, text, {
+      parse_mode: "Markdown",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: enabled ? "\u274C \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0645\u064A\u0632\u0629" : "\u2705 \u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0645\u064A\u0632\u0629", callback_data: "mymsgs_toggle_audiosticker" }],
+          [{ text: `\u23F1 \u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643 (${Number(s.stickerMins) || 10}\u062B)`, callback_data: "mymsgs_sticker_mins" }],
+          [{ text: "\u270F\uFE0F \u062A\u063A\u064A\u064A\u0631 \u0627\u0644\u0623\u0645\u0631", callback_data: "mymsgs_edit_audiosticker_cmd" }],
+          [{ text: "\u25C0\uFE0F \u0631\u062C\u0648\u0639", callback_data: "mymsgs_menu" }],
+        ],
+      },
+    });
+    return;
+  }
+  // [STICKER v8.61.0] اختيار مدة الملصق المتحرك من الفيديو
+  if (data === "mymsgs_sticker_mins") {
+    const options = [3, 5, 7, 10, 12, 15];
+    const rows = [];
+    for (let i = 0; i < options.length; i += 3) {
+      rows.push(options.slice(i, i + 3).map((sec) => ({
+        text: (Number(s.stickerMins) || 10) === sec ? `\u2705 ${sec}\u062B` : `${sec}\u062B`,
+        callback_data: `mymsgs_set_sticker_mins_${sec}`,
+      })));
+    }
+    await bot2.sendMessage(chatId,
+      `\u23F1 *\u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643*\n\n` +
+      `\u0627\u062E\u062A\u0631 \u0643\u0645 \u062B\u0627\u0646\u064A\u0629 \u062A\u0631\u064A\u062F \u0645\u0646 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0641\u064A \u0627\u0644\u0645\u0644\u0635\u0642 (\u0648\u0627\u062A\u0633\u0627\u0628 \u064A\u0642\u0628\u0644 \u0645\u0646 3 \u0625\u0644\u0649 15).\n` +
+      `\u0627\u0644\u062D\u0627\u0644\u064A: *${Number(s.stickerMins) || 10} \u062B\u0627\u0646\u064A\u0629*`,
+      { parse_mode: "Markdown", reply_markup: { inline_keyboard: [...rows, [{ text: "\u25C0\uFE0F \u0631\u062C\u0648\u0639", callback_data: "mymsgs_show_audiost" }]] } });
+    return;
+  }
+  if (data.startsWith("mymsgs_set_sticker_mins_")) {
+    const sec = Math.max(3, Math.min(15, Number(data.slice("mymsgs_set_sticker_mins_".length)) || 10));
+    const ns = saveMyMsgsSettings(userId, { stickerMins: sec });
+    await bot2.sendMessage(chatId, `\u2705 \u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643: *${ns.stickerMins || sec} \u062B\u0627\u0646\u064A\u0629*`, { parse_mode: "Markdown" });
+    return;
+  }
   if (data === "mymsgs_toggle_locate") {
     const ns = saveMyMsgsSettings(userId, { locateEnabled: !(s.locateEnabled ?? false) });
     await bot2.sendMessage(chatId, ns.locateEnabled ? `\u2705 \u062A\u062A\u0628\u0639 \u0627\u0644\u0645\u0648\u0642\u0639 \u0645\u0641\u0639\u0651\u0644 \u2014 \u0627\u0644\u0623\u0645\u0631: *${ns.locateCmd || "/locate"}*` : `\u274C \u062A\u062A\u0628\u0639 \u0627\u0644\u0645\u0648\u0642\u0639 \u0645\u0639\u0637\u0651\u0644`, { parse_mode: "Markdown", reply_markup: ((() => { try { const sub = myMsgsFeatureSubMenu(ns, "locate"); return sub ? sub.keyboard : myMsgsMenuKeyboard(ns); } catch(e) { return myMsgsMenuKeyboard(ns); } })()) }); return;
   }
   const editMap = {
+    mymsgs_edit_audiosticker_cmd: { field: "audioStickerCmd", label: "ملصق بصوت", example: "!as" },
     mymsgs_edit_removebg_cmd: {field:"removeBgCmd",label:"إزالة خلفية الصورة",example:"/قص"},
     mymsgs_edit_pic_cmd:      { field: "profilePicCmd",    label: "\u0635\u0648\u0631\u0629 \u0627\u0644\u0628\u0631\u0648\u0641\u0627\u064A\u0644",    example: "/pic \u0623\u0648 \u0635\u0648\u0631\u0629" },
     mymsgs_edit_gm_cmd:       { field: "exportMembersCmd", label: "\u062A\u0635\u062F\u064A\u0631 \u0627\u0644\u0623\u0639\u0636\u0627\u0621", example: "/members \u0623\u0648 \u0623\u0639\u0636\u0627\u0621" },
@@ -607,17 +1125,12 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
     await bot2.sendMessage(chatId, ns.ttsEnabled ? `\u2705 \u0646\u0635\u2190\u0635\u0648\u062A \u0645\u0641\u0639\u0651\u0644 \u2014 \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0646\u0635\u064A\u0629 \u0628\u0640 *${ns.ttsCmd || "/\u0635\u0648\u062A"}*` : `\u274C \u0646\u0635\u2190\u0635\u0648\u062A \u0645\u0639\u0637\u0651\u0644`, { parse_mode: "Markdown", reply_markup: ((() => { try { const sub = myMsgsFeatureSubMenu(ns, "tts"); return sub ? sub.keyboard : myMsgsMenuKeyboard(ns); } catch(e) { return myMsgsMenuKeyboard(ns); } })()) }); return;
   }
   if (data === "mymsgs_link_code") {
-    const sess4 = _deps.inMemoryDB?.sessions?.get(String(userId));
-    if (!sess4?.sock) {
-      await bot2.sendMessage(chatId, "\u274C \u0644\u0627 \u062A\u0648\u062C\u062F \u062C\u0644\u0633\u0629 \u0648\u0627\u062A\u0633\u0622\u0628 \u0646\u0634\u0637\u0629. \u0627\u0631\u0628\u0637 \u062D\u0633\u0627\u0628\u0643 \u0623\u0648\u0644\u0627\u064B.");
-      return;
-    }
+    // [PAIRING-UNIFIED-BOT] ابدأ جلسة pairing الجديدة نفسها التي يستخدمها الويب.
     const { setState: setState3 } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     setState3(userId, "awaiting_link_phone");
-    await bot2.sendMessage(chatId, "\u{1F517} *\u0631\u0645\u0632 \u0631\u0628\u0637 \u0631\u0642\u0645 \u062c\u062f\u064a\u062f*\n\n\u0623\u0631\u0633\u0644 \u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062a\u0641 \u0627\u0644\u0645\u0631\u0627\u062f \u0631\u0628\u0637\u0647 (\u0645\u0639 \u0643\u0648\u062f \u0627\u0644\u062f\u0648\u0644\u0629):\n\u0645\u062b\u0627\u0644: \`966501234567\`", { parse_mode: "Markdown", reply_markup: _deps.cancelKeyboard() });
+    await bot2.sendMessage(chatId, "🔗 *رمز ربط رقم جديد*\n\nأرسل رقم الهاتف المراد ربطه (مع كود الدولة):\nمثال: `966501234567`", { parse_mode: "Markdown", reply_markup: _deps.cancelKeyboard() });
     return;
-  }
-  // PATCH_NEW_FEATURES_v1_APPLIED
+  }  // PATCH_NEW_FEATURES_v1_APPLIED
   if (data === "mymsgs_show_codes") {
     const codes = s.customCodes || [];
     const rows = codes.map((cc) => [{ text: (cc.enabled !== false ? "\u2705" : "\u274C") + " " + cc.trigger.slice(0,22) + " (" + (cc.matchType||"exact") + ")", callback_data: "mymsgs_code_view_" + cc.id }]);
@@ -693,25 +1206,23 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
 
 export async function handleMyMsgsTextInput(bot2, chatId, userId, text, state) {
   if (state.state === "awaiting_link_phone") {
-    const { clearState: clearStateLink } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     const phone = text.replace(/\D/g, "");
-    if (!phone || phone.length < 7) {
-      await bot2.sendMessage(chatId, "\u274c \u0631\u0642\u0645 \u063a\u064a\u0631 \u0635\u062d\u064a\u062d", { reply_markup: _deps.cancelKeyboard() });
+    if (!phone || phone.length < 7 || phone.length > 15) {
+      await bot2.sendMessage(chatId, "❌ رقم غير صحيح", { reply_markup: _deps.cancelKeyboard() });
       return true;
     }
+    const { clearState: clearStateLink } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     clearStateLink(userId);
-    const sess5 = _deps.inMemoryDB?.sessions?.get(String(userId));
-    if (!sess5?.sock) {
-      await bot2.sendMessage(chatId, "\u274C \u0644\u0627 \u062A\u0648\u062C\u062F \u062C\u0644\u0633\u0629 \u0648\u0627\u062A\u0633\u0622\u0628 \u0646\u0634\u0637\u0629.");
-      return true;
-    }
     try {
-      const pairCode = await sess5.sock.requestPairingCode(phone);
-      await bot2.sendMessage(chatId, `\u{1F517} *\u0631\u0645\u0632 \u0631\u0628\u0637 \u0627\u0644\u0631\u0642\u0645 +${phone}:*\n\n\`${pairCode}\`\n\n\u{1F4A1} \u0627\u0641\u062a\u062d \u0648\u0627\u062a\u0633\u0622\u0628 \u0639\u0644\u0649 \u0627\u0644\u0647\u0627\u062a\u0641 \u2190 \u0627\u0644\u062c\u0647\u0627\u0632 \u0627\u0644\u0645\u0631\u062a\u0628\u0637 \u2190 \u0631\u0628\u0637 \u0628\u0627\u0644\u0631\u0645\u0632\u060c \u0623\u062f\u062e\u0644 \u0627\u0644\u0631\u0645\u0632 \u0623\u0639\u0644\u0627\u0647`, { parse_mode: "Markdown" });
+      if (typeof _deps.startPairingSession !== "function") throw Error("مسار ربط واتساب غير متاح حالياً");
+      await _deps.startPairingSession(userId, chatId, phone);
     } catch (e) {
-      await bot2.sendMessage(chatId, `\u274c \u062e\u0637\u0623 \u0641\u064a \u062a\u0648\u0644\u064a\u062f \u0627\u0644\u0631\u0645\u0632: ${e.message}`);
+      await bot2.sendMessage(chatId, `❌ خطأ في بدء جلسة الربط: ${e.message}`);
     }
     return true;
+  }  if (state.state === "mymsgs_rc_input") {
+    const handled = await handleReactCopyInput(bot2, chatId, userId, text, state);
+    if (handled) return true;
   }
   if (state.state === "mymsgs_code_step1") {
     const trigger = text.trim();
@@ -775,4 +1286,11 @@ export async function handleMyMsgsTextInput(bot2, chatId, userId, text, state) {
   };
   await bot2.sendMessage(chatId, `\u2705 \u062A\u0645 \u062A\u063A\u064A\u064A\u0631 \u0643\u0644\u0645\u0629 *${labels[field] || field}* \u0625\u0644\u0649: \`${cmd}\``, { parse_mode: "Markdown", reply_markup: myMsgsMenuKeyboard(ns) });
   return true;
+}
+
+// Do not confuse a WhatsApp LID with an actual phone number.
+export function resolveMyMsgsSocketNumber(user,sock){
+ const candidates=[sock?.user?.pn,sock?.user?.id,sock?.user?.jid].filter(x=>typeof x==='string'&&!x.endsWith('@lid'));
+ for(const candidate of candidates){const digits=candidate.split('@')[0].split(':')[0].replace(/\D/g,'');if(!digits)continue;const match=(user?.whatsappNumbers||[]).find(n=>String(n.number||'').replace(/\D/g,'')===digits);if(match)return match.number;}
+ return null;
 }

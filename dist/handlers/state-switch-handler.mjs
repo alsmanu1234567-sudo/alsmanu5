@@ -1,8 +1,17 @@
+import {typingSettings,validateTypingSettings} from '../../services/reply-typing.mjs';
 // dist/handlers/state-switch-handler.mjs
 // Phase 6: State Switch Handler — Business Logic المستخرج من text-handler.mjs
 // Phase 9: يستخدم bridge/bulk-send-service و groups/group-compare-service
 // يعالج جميع الـ states التي لم تُعالَج بواسطة domain handlers أو early state handlers
 // لا يعتمد على dist/index.mjs مباشرة — جميع الاعتماديات عبر setDeps()
+
+// ═══ [v8.98.9] 🔴 هروب Markdown — كان سبب «يتعذر قراءة التوكن» ═══
+// المشكلة: الرسائل تستخدم parse_mode:"Markdown" بينما تُدرج قيماً ديناميكية
+// (توكن، وصف خطأ من تلجرام، رسالة استثناء) تحتوي _ * ` [ ⇒
+// تلجرام يرفض الرسالة كاملة بـ «can't parse entities».
+// الحل: دالة هروب Markdown v1 تُطبَّق على كل قيمة ديناميكية.
+function _mdEsc(v) { return String(v == null ? "" : v).replace(/[_*`\[]/g, (c) => "\\" + c); }
+
 
 import * as _bulkSendSvc  from '../services/bridge/bulk-send-service.mjs';
 import * as _groupCmpSvc  from '../services/groups/group-compare-service.mjs';
@@ -10,6 +19,9 @@ import * as _broadcastSvc from '../services/admin/broadcast-service.mjs';
 import * as _userAdminSvc from '../services/admin/user-admin-service.mjs';
 import * as _bulkPtsSvc   from '../services/points/bulk-points-service.mjs';
 
+import {createMessagesWebService,validateMessagePatch} from '../../services/messages-settings.mjs';
+let broadcastService;
+export async function confirmMessagesBroadcast(uid,id){if(!broadcastService)throw Error('المعاينة غير متاحة');return broadcastService.send(uid,id)}
 let _deps = {};
 
 export function setDeps(d) {
@@ -38,6 +50,38 @@ export async function handleText(bot2, msg) {
 
   if (!state.state) return false;
 
+  if(state.state==='awaiting_reply_typing_seconds'){
+    try{const field=state.data?.field;if(!['preDelaySeconds','typingSeconds'].includes(field)||!text.trim())throw Error('أدخل رقماً صالحاً');const cfg=validateTypingSettings({...typingSettings(user),[field]:Number(text.trim().replace('٫','.'))});saveUser(userId,{autoReplyTyping:cfg});clearState(userId);await bot2.sendMessage(chatId,`✅ حُفظت المدة: ${cfg[field]} ثانية.`,{reply_markup:{inline_keyboard:[[{text:'إعداد مؤشر يكتب',callback_data:'reply_typing_settings'}]]}})}catch(e){await bot2.sendMessage(chatId,'⚠️ '+e.message)}return true;
+  }
+  // Account-wide Messages states; these are separate from My Messages.
+  const simpleStates={awaiting_away_message:'awayMessage',awaiting_welcome_message:'welcomeMessage',awaiting_fwd_keywords:'forwardOnlyKeywords',awaiting_notify_keywords:'smartNotifyKeywords',awaiting_word_filter:'wordFilter',awaiting_ignore_number:'ignoreList'};
+  if(simpleStates[state.state]){
+    const key=simpleStates[state.state],isList=['forwardOnlyKeywords','smartNotifyKeywords','wordFilter','ignoreList'].includes(key);
+    const value=isList?text.split(/[،,\n]+/).map(x=>x.trim()).filter(Boolean):text.trim();
+    try{const updated=isList&&['wordFilter','ignoreList'].includes(key)?[...new Set([...(user.msgSettings?.[key]||[]),...value])]:value;
+      const patch=validateMessagePatch({[key]:updated},user.msgSettings||{});saveUser(userId,{msgSettings:{...user.msgSettings,...patch}});clearState(userId);await bot2.sendMessage(chatId,'✅ تم حفظ الإعداد.');
+    }catch(e){await bot2.sendMessage(chatId,'⚠️ '+e.message)}return true;
+  }
+  if(state.state==='awaiting_qr_trigger'||state.state==='awaiting_template_name'){
+    const label=text.trim().replace(state.state==='awaiting_qr_trigger'?/^\//:/^$/,'');if(!label||label.length>100){await bot2.sendMessage(chatId,'⚠️ أدخل اسماً صالحاً.');return true}
+    const next=state.state==='awaiting_qr_trigger'?'awaiting_msgs_qr_content':'awaiting_msgs_template_content';setState(userId,next,{label});await bot2.sendMessage(chatId,'اكتب محتوى الرسالة:');return true;
+  }
+  if(state.state==='awaiting_msgs_qr_content'||state.state==='awaiting_msgs_template_content'){
+    const type=state.state==='awaiting_msgs_qr_content'?'quickReplies':'msgTemplates',key=type==='quickReplies'?'trigger':'name';
+    try{createMessagesWebService({getUser,saveUser}).list(userId,type,[...(user[type]||[]),{[key]:state.data?.label,content:text}]);clearState(userId);await bot2.sendMessage(chatId,'✅ تم حفظ الرسالة.')}catch(e){await bot2.sendMessage(chatId,'⚠️ '+e.message)}return true;
+  }
+  if(state.state==='awaiting_msgs_template_recipient'){
+    const digits=text.replace(/\D/g,'');if(!/^[+\d\s().-]+$/.test(text)||digits.length<7||digits.length>15){await bot2.sendMessage(chatId,'أدخل رقم واتساب صالحاً مع رمز الدولة.');return true}
+    const raw=inMemoryDB?.sessions?.get(userId),sock=raw?.sock||raw;if(!sock?.sendMessage){await bot2.sendMessage(chatId,'واتساب غير متصل.');return true}
+    try{await sock.sendMessage(digits+'@s.whatsapp.net',{text:String(state.data?.content||'')});clearState(userId);await bot2.sendMessage(chatId,'✅ تم إرسال القالب.')}catch(e){await bot2.sendMessage(chatId,'تعذر الإرسال: '+e.message)}return true;
+  }
+  if(state.state==='awaiting_broadcast_content'){
+    if(state.data?.broadcastTarget==='custom'){setState(userId,'awaiting_msgs_broadcast_numbers',{content:text});await bot2.sendMessage(chatId,'أرسل الأرقام مع رمز الدولة مفصولة بفواصل أو أسطر.');return true}
+    try{broadcastService ||= createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB});const preview=broadcastService.preview(userId,{target:state.data?.broadcastTarget,content:text});const raw=inMemoryDB.sessions.get(userId),sock=raw?.sock||raw;setState(userId,'awaiting_msgs_broadcast_confirm',{id:preview.id,senderId:String(sock.user.id)});await bot2.sendMessage(chatId,`المستلمون: ${preview.count}\n${preview.recipients.join('، ')}\n\n${preview.content}\n\nلن يُرسل شيء قبل الضغط على تأكيد`,{reply_markup:{inline_keyboard:[[{text:'تأكيد الإرسال',callback_data:'msgs_bcast_confirm'},{text:'إلغاء',callback_data:'msgs_bcast_cancel'}]]}})}catch(e){await bot2.sendMessage(chatId,'⚠️ '+e.message)}return true;
+  }
+  if(state.state==='awaiting_msgs_broadcast_numbers'){
+    try{broadcastService ||= createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB});const preview=broadcastService.preview(userId,{target:'custom',content:state.data?.content,numbers:text});const raw=inMemoryDB.sessions.get(userId),sock=raw?.sock||raw;setState(userId,'awaiting_msgs_broadcast_confirm',{id:preview.id,senderId:String(sock.user.id)});await bot2.sendMessage(chatId,`المستلمون: ${preview.count}\n${preview.recipients.join('، ')}\n\n${preview.content}\n\nلن يُرسل شيء قبل الضغط على تأكيد`,{reply_markup:{inline_keyboard:[[{text:'تأكيد الإرسال',callback_data:'msgs_bcast_confirm'},{text:'إلغاء',callback_data:'msgs_bcast_cancel'}]]}})}catch(e){await bot2.sendMessage(chatId,'⚠️ '+e.message)}return true;
+  }
   switch (state.state) {
     // ── Auto-reply: awaiting trigger type ───────────────────────────────────
     // [FIX_BUG007] طريقة الاختيار عبر أزرار ttype_* فقط — نص مباشر لا يقبل
@@ -76,7 +120,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev: تغيير توكن البوت ────────────────────────────────────────────────
     case "awaiting_telegram_token": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const newToken = text.trim();
       // التحقق الأساسي من صيغة التوكن
@@ -93,7 +137,7 @@ export async function handleText(bot2, msg) {
         const testJson = await testRes.json();
         if (!testJson.ok) {
           await bot2.sendMessage(chatId,
-            `❌ *التوكن غير صالح*\n\nردّ Telegram: ${testJson.description || "خطأ مجهول"}`,
+            `❌ *التوكن غير صالح*\n\nردّ Telegram: ${_mdEsc(testJson.description || "خطأ مجهول")}`,
             { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
           );
           return true;
@@ -101,28 +145,82 @@ export async function handleText(bot2, msg) {
         const botInfo = testJson.result;
         // حفظ التوكن الجديد — إلزامي قبل إعادة التشغيل
         try {
-          const { writeFileSync, mkdirSync } = await import("fs");
-          mkdirSync("data", { recursive: true });
-          writeFileSync("data/telegram_token.json", JSON.stringify({ token: newToken, updatedAt: new Date().toISOString() }), "utf8");
+          // [FIX-TG v8.92.4] 🐞 كان يكتب **ملفاً واحداً** فقط. لو تلف أو حُذف
+          // (تحديث/سحب من git/قرص) ⇒ لا توكن ⇒ البوت لا يستقبل شيئاً.
+          // الآن: كتابة ذرّية + نسخة .bak + نسخة في bot-data (خارج تتبّع git).
+          const { writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } = await import("fs");
+          const body = JSON.stringify({ token: newToken, updatedAt: new Date().toISOString() }, null, 2);
+          // ═══ [v8.98.9] 🔴 الترتيب الحرج: bot-data أولاً (خارج المشروع) ═══
+          // data/ يُمحى عند كل إعادة تشغيل (index.js ينزّل نسخة GitHub جديدة)
+          // ⇒ التوكن المحفوظ يعود قديماً. bot-data رابط لـ bol/ خارج المشروع ⇒ ينجو.
+          const targets = ["bot-data/telegram_token.json", "data/telegram_token.json", "data/telegram_token.json.bak"];
+          let wrote = 0;
+          for (const file of targets) {
+            try {
+              const slash = file.lastIndexOf("/");
+              const dir = slash > 0 ? file.slice(0, slash) : ".";
+              mkdirSync(dir, { recursive: true });
+              const tmp = `${file}.tmp-${process.pid}`;
+              writeFileSync(tmp, body, "utf8");
+              renameSync(tmp, file);
+              wrote++;
+            } catch {
+              try { writeFileSync(file, body, "utf8"); wrote++; } catch { }
+              finally { try { unlinkSync(`${file}.tmp-${process.pid}`); } catch { } }
+            }
+          }
+          if (!wrote) throw new Error("تعذّرت الكتابة في كل المسارات");
+          // ⚠️ التحقق: يجب أن يكون bot-data هو أول من نجح (البقاء بعد إعادة التشغيل)
+          try {
+            const { readFileSync: rfs, existsSync: efs } = await import("fs");
+            if (!efs("bot-data/telegram_token.json")) {
+              process.stderr.write("[TG-TOKEN] ⚠️ لم يُكتب التوكن في bot-data — قد يضيع عند إعادة التشغيل\n");
+            } else {
+              const check = JSON.parse(rfs("bot-data/telegram_token.json", "utf8"));
+              if (check.token !== newToken) throw new Error("عدم تطابق بعد الكتابة");
+            }
+          } catch (verifyErr) {
+            process.stderr.write("[TG-TOKEN] ⚠️ تحقق فشل: " + String(verifyErr?.message || verifyErr) + "\n");
+          }
         } catch (writeErr) {
           await bot2.sendMessage(chatId,
-            `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${writeErr?.message || "خطأ في الكتابة"}\n\nتأكد من صلاحيات مجلد \`data/\` وحاول مجدداً.`,
+            `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${_mdEsc(writeErr?.message || "خطأ في الكتابة")}\n\nتأكد من صلاحيات مجلد data وحاول مجدداً.`,
             { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
           );
           return true;
         }
         process.env.TELEGRAM_BOT_TOKEN = newToken;
+        // [v8.98.11] تحذير تغيير الهوية — أزرار تلجرام مرتبطة بالبوت الذي أرسلها
+        const _prevId = String(globalThis.__CURRENT_BOT_ID__ || "");
+        const _newId  = String(botInfo.id || "");
+        const _idChanged = _prevId && _newId && _prevId !== _newId;
+        try { globalThis.__PREV_BOT_ID__ = _prevId; globalThis.__CURRENT_BOT_ID__ = _newId; } catch { }
+        if (_idChanged) {
+          process.stderr.write("[TG-IDENT] \u26A0\uFE0F تغيير هوية: " + _prevId + " \u2192 " + _newId + " \u2014 الأزرار القديمة ستصبح بلا مفعول\n");
+        }
         await bot2.sendMessage(chatId,
           `✅ *تم التحقق وحفظ التوكن بنجاح!*\n\n` +
-          `🤖 البوت الجديد: @${botInfo.username || "?"} (${botInfo.first_name || "?"})\n\n` +
-          `🔄 سيُعاد تشغيل البوت خلال 3 ثوانٍ بالتوكن الجديد...`,
+          `🤖 البوت الجديد: @${_mdEsc(botInfo.username || "?")} (${_mdEsc(botInfo.first_name || "?")})\n` +
+          (_idChanged
+            ? `\n⚠️ *تنبيه: هذا بوت مختلف* (id ${_mdEsc(_newId)} بدل ${_mdEsc(_prevId)})\n` +
+              `الأزرار والرسائل القديمة ستبقى مرتبطة بالبوت السابق ولن تستجيب.\n` +
+              `افتح محادثة البوت الجديد مباشرة وأرسل /start لتحصل على أزرار جديدة تعمل.\n`
+            : `\n`) +
+          `\n🔄 سيُعاد تشغيل البوت خلال 3 ثوانٍ بالتوكن الجديد...`,
           { parse_mode: "Markdown" }
         );
-        // إعادة التشغيل بعد 3 ثوانٍ لإرسال الرسالة أولاً
-        setTimeout(() => { process.exit(0); }, 3000);
+        // ═══ [v8.98.9] 🔴 لا process.exit(0) — كان يقتل الأب (عطل ㊳) ═══
+        // process.exit(0) يجعل process-manager يعتبره «خروجاً طبيعياً»
+        // ولا يُعيد الإطلاق ⇒ البوت يموت نهائياً بعد تغيير التوكن.
+        // الحل: أعلن إعادة التشغيل عبر الواجهة إن وُجدت، وإلا exit(1)
+        // (كود غير صفري ⇒ process-manager يعيد الإطلاق دائماً).
+        // ⚠️ الحقيقة: الأب والابن يتواصلان عبر exit code فقط (spawn بلا IPC).
+        // لذلك الواجهة العامة لا تفيد هنا — الحل: exit(1) غير صفري
+        // ⇒ process-manager يعيد الإطلاق دائماً (بينما exit(0) كان يقتل الأب).
+        setTimeout(() => { process.exit(1); }, 3000);
       } catch (fetchErr) {
         await bot2.sendMessage(chatId,
-          `❌ *فشل التحقق من التوكن*\n\n${fetchErr?.message || "خطأ في الشبكة"}`,
+          `❌ *فشل التحقق من التوكن*\n\n${_mdEsc(fetchErr?.message || "خطأ في الشبكة")}`,
           { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
         );
       }
@@ -130,7 +228,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Broadcast: awaiting broadcast message (Developer only) ─────────────
     case "awaiting_broadcast_message": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const { getAllUsers: getAllUsers2 } = await _mod_database();
       const { sent: sentBc, failed: failedBc } = await _broadcastSvc.broadcastToAll(bot2, chatId, text, getAllUsers2());
@@ -139,7 +237,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Broadcast: awaiting bulk broadcast message (by tier) ────────────────
     case "awaiting_bulk_broadcast_msg": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sBBM = getState(userId);
       const targetTierBBM = sBBM.data.tier;
       clearState(userId);
@@ -150,7 +248,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Bulk points: awaiting amount ─────────────────────────────────────────
     case "awaiting_bulk_points_amount": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const amtBPA = parseInt(text);
       if (isNaN(amtBPA) || amtBPA <= 0) {
         await bot2.sendMessage(chatId, "❌ رقم غير صحيح", { reply_markup: cancelKeyboard() });
@@ -162,7 +260,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Bulk points: awaiting reason message ─────────────────────────────────
     case "awaiting_bulk_points_message": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sBPM = getState(userId);
       const { amount: amtBPM, tier: tierBPM } = sBPM.data;
       clearState(userId);
@@ -173,7 +271,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev: search user by ID ────────────────────────────────────────────────
     case "awaiting_dev_user_search": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const targetSearchId = text.trim();
       const { sendUserProfile: _supSearch } = _deps;
@@ -190,7 +288,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: add/remove points ────────────────────────────────────────
     case "awaiting_devaction_pts": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAP = getState(userId);
       const amountDAP = parseInt(text);
       if (isNaN(amountDAP) || amountDAP <= 0) {
@@ -212,7 +310,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: grant tier ───────────────────────────────────────────────
     case "awaiting_devaction_tier": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAT = getState(userId);
       const targetIdDAT = sDAT.data.targetId;
       const tierDAT = text.trim().toLowerCase();
@@ -229,7 +327,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: send message to user ────────────────────────────────────
     case "awaiting_devaction_msg": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAM = getState(userId);
       const targetIdDAM = sDAM.data.targetId;
       clearState(userId);
@@ -245,7 +343,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: confirm delete user ─────────────────────────────────────
     case "awaiting_devaction_delete_confirm": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAD = getState(userId);
       const targetIdDAD = sDAD.data.targetId;
       if (text.trim() !== "تأكيد") {

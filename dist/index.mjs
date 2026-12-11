@@ -1,6 +1,35 @@
-import { sendInteractiveAutoReply, resolveInteractiveAnswer, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
-import { setMessageCutoff, advanceMessageCutoff } from "../engine/message-cutoff.mjs";
-import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
+import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
+import { fileURLToPath as __botRootFileUrl, pathToFileURL as __botRootUrlTo } from "node:url";
+// ═══ [BOT_ROOT_v8] جذر المشروع الحقيقي — بديل process.cwd() ═══
+// كان الاعتماد على cwd يجعل البوت يقرأ بيانات ومسارات «الاستضافة القديمة»
+// عندما يُشغَّل من مجلد مختلف. الآن الجذر يُحسم مرة واحدة بشكل موثوق.
+var BOT_ROOT = (() => {
+  try {
+    if (process.env.BOT_BASE_DIR) return __botRootResolve(process.env.BOT_BASE_DIR);
+    const here = __botRootDirname(__botRootFileUrl(import.meta.url));
+    return __botRootResolve(here, "..");
+  } catch { return process.cwd(); }
+})();
+var BOT_DATA_DIR = __botRootJoin(BOT_ROOT, "bot-data");
+var BOT_WA_SESSIONS_DIR = __botRootJoin(BOT_ROOT, "wa-sessions");
+var BOT_CONFIG_FILE = __botRootJoin(BOT_ROOT, "config.json");
+process.env.BOT_BASE_DIR = BOT_ROOT;
+import {sendCarouselAutoReply,carouselAnswer,carouselFallback} from '../services/auto-reply-carousel.mjs';
+import {readImageRef as _readReplyImage} from '../services/reply-media.mjs';
+import {recordMemberMessage as _recordGroupMemberMessage} from '../services/group-activity.mjs';
+import {getGeneralSettings as _generalSettings, isAutoReplyPaused as _isAutoReplyPaused, noteGlobalReply as _noteGlobalReply} from '../services/general-settings.mjs';
+import {waitForTyping,typingSettings,startTyping} from '../services/reply-typing.mjs';
+import {deleteSentMessages} from '../services/fast-message-delete.mjs';
+import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isMessageProcessingPaused,getProcessingDiagnostics,clearMessageCutoff} from '../engine/message-cutoff.mjs';
+import {evaluateIncoming} from '../services/messages-settings.mjs';
+import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
+import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
+import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
+import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
+import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger, isBlockedConversation } from '../services/auto-reply-routing.mjs';
+import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
+import { sendAiReply, getAiCardConfig, setAiCardEnabled } from '../services/ai-card.mjs';
+import * as _waSockMod from './lib/wa-sock.mjs';
 // PATCH_MASTER_FIX_APPLIED
 // PATCH_FIXES_V3_APPLIED
 // RUNTIME_BAILEYS_EXTERNAL_PATCH_V3
@@ -27,6 +56,69 @@ import * as _devMod from './developer.mjs';
 
 import * as _statusMod from './status.mjs';
 import * as _mmMod from './my-msgs.mjs';
+// [REACT-COPY] نسخ الرسائل بالتفاعل (إيموجي) من مجموعة إلى أخرى — وحدة مستقلة
+import * as _reactCopyMod from './react-copy.mjs';
+import * as _metaAssistantMod from './lib/meta-assistant.mjs';
+import * as _viewOnceMod from './lib/view-once.mjs';      // [VIEW-ONCE v8.37.0] فكّ الغلاف + خطة تيليجرام
+import * as _rcStoreMod from './lib/react-copy-store.mjs'; // [VIEW-ONCE v8.37.0] تخزين الوسائط على القرص
+import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0] تنزيل ذاتي بلا مكتبة
+import * as _chatLogMod from './lib/chat-log.mjs';          // [GROUP-CHAT v8.39.0] سجل رسائل للمحادثة في الويب آب
+import * as _chatInteractMod from "./lib/chat-interact.mjs"; // CHAT_INTERACT_V1 تفاعل/حذف-لدي
+import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
+import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
+import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكتات حيّة للمحادثات الفردية
+import * as _presenceMod from "./lib/always-online.mjs"; // PRESENCE_WIRE_V1 «متصل دائماً»
+import * as _guardMod from "../services/group-guard.mjs"; // PRESENCE_WIRE_V1 قراءة إعداد الحضور المحفوظ
+try { globalThis.__CHATLOG__ = _chatLogMod; } catch { }
+// [v8.53.0] مُعرّف واحد لسجل المحادثة: كل رسالة (واردة أو صادرة) تُخزَّن وتُقرأ
+// بمُعرّف المالك نفسه، فلا تختفي رسائل الأعضاء.
+try {
+  globalThis.__UID_CANON__ = (u) => {
+    try {
+      const owner = String(globalThis.__OWNER_UID__ || process.env.DEVELOPER_ID || process.env.OWNER_UID || "").trim();
+      return owner || String(u);
+    } catch { return String(u); }
+  };
+} catch { }
+// [TRANSLATE v8.64.0] نُثبّت المالك مرة واحدة كي تتطابق مفاتيح سجل المحادثة
+// وإعدادات الترجمة بين الباندل (userId) والويب آب (ownerUid).
+try {
+  import("./webapp-auth.mjs").then((mod) => {
+    try {
+      const owner = String(mod?.ownerUid?.() || "").trim();
+      if (owner) globalThis.__OWNER_UID__ = owner;
+    } catch { }
+  }).catch(() => { });
+} catch { }
+try {
+  globalThis.__WA_TAP_STATS__ = () => ({
+    version: _botVersion(),
+    tapInstalled: Boolean(globalThis.__WA_RAW_TAP__),
+    types: { ..._waTap.types },
+    uptimeSec: Math.round((Date.now() - _waTap.startedAt) / 1000),
+    ramMedia: (() => { try { return _voRamMod.stats(); } catch { return null; } })(),
+    encryptedTemp: (() => { try { return _devMediaStore.config(); } catch { return null; } })(),
+    last: _waTap.last.slice(-6),
+    errors: _waTap.captureErrors.slice(-3),
+  });
+} catch { }
+import * as _voRamMod from './lib/vo-ram.mjs';              // [HOT-CACHE] كاش سريع في الرام (المصدر الدائم للتشخيص مشفّر)
+import { createEncryptedTempMediaStore as _createEncryptedTempMediaStore } from './lib/encrypted-temp-media.mjs';
+import * as _forensics from './lib/media-forensics.mjs';  // [COPY-G v8.42.0] محرّك التشخيص العملاق
+
+// [DEV-ENCRYPTED-TEMP] البايتات الملتقطة للتشخيص تُحفظ مشفّرة مؤقتاً، مع
+// TTL افتراضي 24 ساعة (يمكن ضبطه عبر DEV_MEDIA_TTL_HOURS)، ولا تُعرض إلا
+// من خلال جلسة لوحة المطوّر الموثّقة. voRam يبقى طبقة ساخنة قصيرة المدى للتوافق.
+const _devMediaStore = _createEncryptedTempMediaStore({ root: __botRootJoin(BOT_DATA_DIR, 'developer-media') });
+function _devMediaJid(jid) {
+  const raw = String(jid || '').trim();
+  const at = raw.lastIndexOf('@');
+  if (at < 1) return raw;
+  let left = raw.slice(0, at);
+  const domain = raw.slice(at + 1).toLowerCase();
+  if (domain === 'g.us' || domain === 's.whatsapp.net' || domain === 'c.us') left = left.replace(/:(?:device|\d+)$/i, '');
+  return `${left}@${domain === 'c.us' ? 's.whatsapp.net' : domain}`;
+}
 import * as _arMod from './auto-reply.mjs'; // PATCH_AUTO_REPLY_SPLIT_APPLIED
 import * as _wmMod from './worker-manager.mjs'; // PATCH_WORKER_MANAGER_SPLIT_APPLIED
 import * as _kaMod from './keepalive.mjs'; // PATCH_KEEPALIVE_SPLIT_APPLIED
@@ -46,6 +138,872 @@ import __bannerUrl from 'node:url';
 globalThis.require = __bannerCrReq(import.meta.url);
 globalThis.__filename = __bannerUrl.fileURLToPath(import.meta.url);
 globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [VIEW-ONCE v8.37.0] «عرض مرة واحدة» ⇒ تيليجرام — بدون غلاف، ومحاولة مستمرة
+//   • يُحفظ كل «عرض مرة واحدة» فوراً على القرص (رسالة + بايتات) ⇒ لا يضيع أبداً
+//   • التنزيل بسلّم: مخزَّن → مكتبة → فكّ تشفير ذاتي → رابط مباشر (٥ محاولات)
+//   • الإرسال لتيليجرام مع بدائل: صورة/ستيكر/فيديو ⇒ مستند عند الفشل
+//   • /peek ‏[اسم المجموعة] يستخرج ويُرسل الآن — حتى لو انتهى الغلاف أو الرابط
+// ═══════════════════════════════════════════════════════════════════════════
+
+
+/**
+ * [/COPY G v8.42.0] «تشخيص عملاق»: يشرح لماذا لم يستطع البوت استخراج الوسائط، بأدلة.
+ *   1) حصر كل المصادر المحتملة للرسالة (اقتباس، سجل محادثة، رام، مخزن قديم، إعادة إرسال)
+ *   2) مصفوفة محاولات تنزيل موقّتة (فكّ ذاتي / مكتبة / رابط مباشر / كاش)
+ *   3) طلب إعادة إرسال من واتساب وانتظار النسخة الأغنى حتى ٨ ثوانٍ
+ *   4) تقرير عربي مقروء + JSON كامل + ملخّص الحكم ودرجة الثقة
+ *   5) إن نجح التنزيل: يُرسل المحتوى كملف في نفس المحادثة (بدون غلاف)
+ */
+async function _voWaitForRicher(jid, id, timeoutMs = 8000, userId = "") {
+  const rich = (m) => {
+    if (!m) return null;
+    const i = _viewOnceMod.unwrapViewOnce(m);
+    // النسخة الصالحة للتنزيل/الـrelay تحتاج المفتاح والرابط معاً؛ وجود
+    // أحدهما فقط لا يكفي ولا ينبغي أن يوقف انتظار النسخة الكاملة.
+    return i && i.hasMediaKey && i.hasUrl ? m : null;
+  };
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const candidates = [
+      _voRamMod.getMessage(jid, id)?.message,
+      _chatLogMod.getMessage(userId, jid, id)?.raw?.message,
+      (() => { try { return _rcStoreMod.loadMessage(userId, jid, id)?.message; } catch { return null; } })(),
+    ];
+    for (const cand of candidates) {
+      const hit = rich(cand);
+      if (hit) return hit;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return null;
+}
+
+// [VO-STUB-RECOVERY] قد يصل View Once أولاً كـ placeholder بلا message.
+// نبحث في كل مخازن الرسالة عن نسخة أغنى، بما فيها نسخة messages.update أو
+// استجابة fetchMessageHistory، قبل أن نحكم بأن الوسيط غير قابل للاستخراج.
+async function _devWaitForViewOnceMessage(userId, jid, id, timeoutMs = 12000) {
+  const asRaw = (candidate, fallbackKey = null) => {
+    try {
+      if (!candidate) return null;
+      const raw = candidate?.message ? candidate : { key: fallbackKey || { remoteJid: jid, id }, message: candidate };
+      return _viewOnceMod.unwrapViewOnce(raw.message) ? raw : null;
+    } catch { return null; }
+  };
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const candidates = [
+      (() => { try { return _chatLogMod.getMessage(userId, jid, id)?.raw; } catch { return null; } })(),
+      (() => { try { const hit = _voRamMod.getMessage(jid, id); return hit ? { key: hit.key, message: hit.message } : null; } catch { return null; } })(),
+      (() => { try { const hit = _rcStoreMod.loadMessage(userId, jid, id); return hit ? { key: hit.key, message: hit.message } : null; } catch { return null; } })(),
+    ];
+    for (const candidate of candidates) {
+      const raw = asRaw(candidate);
+      if (raw) return raw;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  return null;
+}
+
+async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
+  // [COPY-REPLY v8.54.0] لا نفترض أن contextInfo في مستوى واحد؛ الرسالة
+  // قد تكون extendedText/ephemeral/deviceSent/edited حسب جهاز واتساب.
+  const ctxInfo = _reactCopyMod.replyContextOf(msg.message);
+  const quoted = ctxInfo?.quotedMessage || null;
+  const qid = ctxInfo?.quotedMessageId || ctxInfo?.stanzaId || "";
+  // قد يصل الرد بمعرّف فقط (بلا quotedMessage inline)، وهذا لا يعني أنه
+  // ليس رداً؛ نسمح للتشخيص بالبحث في chat-log/الرام/المخزن ثم بطلب resend.
+  if (!ctxInfo || (!quoted && !qid)) {
+    await sock.sendMessage(jid, { text: `⚠️ ردّ على الرسالة أولاً ثم أرسل ${myS?.copyCmd || "/copy"} g\n(الأمر يفحص الرسالة التي تردّ عليها ويشرح سبب فشل استخراجها)` });
+    return true;
+  }
+  const t0 = Date.now();
+  await sock.sendMessage(jid, { text: "🧠 جارٍ التشخيص العملاق… (أفحص كل المصادر وأجرّب كل طرق التنزيل وأطلب إعادة إرسال من واتساب)" }).catch(() => { });
+
+  // ── ① حصر المصادر ───────────────────────────────────────────────────────
+  const nodeFacts = (m) => {
+    const i = _viewOnceMod.unwrapViewOnce(m);
+    return { found: Boolean(m), hasMediaKey: Boolean(i?.hasMediaKey), hasUrl: Boolean(i?.hasUrl) };
+  };
+  const logEntry = (() => { try { return _chatLogMod.getMessage(userId, jid, qid); } catch { return null; } })();
+  const ramMsgEntry = (() => { try { return _voRamMod.getMessage(jid, qid); } catch { return null; } })();
+  const ramMedia = (() => { try { return _voRamMod.getMedia(jid, qid); } catch { return null; } })();
+  const legacyMsg = (() => { try { return _rcStoreMod.loadMessage(userId, jid, qid)?.message || null; } catch { return null; } })();
+  const legacyMedia = (() => { try { return _rcStoreMod.loadMedia(userId, jid, qid); } catch { return null; } })();
+  const encryptedMedia = await _devMediaStore.get(userId, _devMediaJid(jid), qid).catch(() => null);
+  const ingress = (() => {
+    try {
+      return _waTap.last.slice().reverse().find((x) => x?.jid === jid && String(x?.id) === String(qid)) || null;
+    } catch { return null; }
+  })();
+
+  const sources = {
+    quoted: { ...nodeFacts(quoted), at: Date.now() },
+    rawIngress: { found: Boolean(ingress), observed: Boolean(ingress), stub: Boolean(ingress && ingress.hasMessage === false), hasMediaKey: false, hasUrl: false, at: ingress?.ts || 0, type: ingress?.type || null },
+    chatLog: { ...nodeFacts(logEntry?.raw?.message || null), found: Boolean(logEntry), observed: Boolean(logEntry), stub: Boolean(logEntry && !logEntry.raw?.message), at: logEntry?.ts || 0 },
+    ramMessage: { ...nodeFacts(ramMsgEntry?.message || null), found: Boolean(ramMsgEntry), observed: Boolean(ramMsgEntry), stub: Boolean(ramMsgEntry && !ramMsgEntry.message), at: ramMsgEntry?.ts || 0 },
+    ramMedia: { found: Boolean(ramMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: ramMedia?.buffer?.length || 0, at: ramMedia?.ts || 0 },
+    legacyStore: { ...nodeFacts(legacyMsg), at: 0 },
+    legacyMedia: { found: Boolean(legacyMedia?.length), hasMediaKey: true, hasUrl: true, bytes: legacyMedia?.length || 0, at: 0 },
+    encryptedTemp: { found: Boolean(encryptedMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: encryptedMedia?.buffer?.length || 0, at: encryptedMedia?.meta?.createdAt || 0, encrypted: true, expiresAt: encryptedMedia?.meta?.expiresAt || 0 },
+  };
+
+  // ── ② اختيار أغنى نسخة ──────────────────────────────────────────────────
+  const candidates = [
+    ["ramMessage", ramMsgEntry?.message],
+    ["chatLog", logEntry?.raw?.message],
+    ["legacyStore", legacyMsg],
+    ["quoted", quoted],
+  ];
+  let chosen = quoted, chosenSource = "quoted";
+  const rankCandidate = (m) => {
+    const f = nodeFacts(m);
+    if (!f.found) return 0;
+    // نسخة فيها المفتاح والرابط هي الوحيدة الصالحة للتنزيل/relay؛ النسخة
+    // التي فيها أحدهما فقط تظل جزئية ولا يجوز أن تغلب نسخة كاملة لاحقة.
+    if (f.hasMediaKey && f.hasUrl) return 3;
+    if (f.hasMediaKey || f.hasUrl) return 2;
+    return 1;
+  };
+  let bestRank = rankCandidate(chosen);
+  for (const [name, m] of candidates) {
+    const rank = rankCandidate(m);
+    if (rank > bestRank) {
+      chosen = m;
+      chosenSource = name;
+      bestRank = rank;
+    }
+  }
+
+  // ── ③ مصفوفة محاولات التنزيل ────────────────────────────────────────────
+  const attempts = [];
+  let buffer = encryptedMedia?.buffer || ramMedia?.buffer || legacyMedia || null;
+  let via = buffer ? (encryptedMedia?.buffer ? "encrypted-temp" : (ramMedia?.buffer ? "ram-cache" : "legacy-cache")) : null;
+  if (buffer) attempts.push({ method: "ram/legacy-cache", ok: true, bytes: buffer.length, ms: 0 });
+  const tryDownload = async (method, fn) => {
+    const started = Date.now();
+    try {
+      const buf = await fn();
+      const ok = Boolean(buf?.length);
+      attempts.push({ method, ok, bytes: buf?.length || 0, ms: Date.now() - started, ...(ok ? {} : { reason: "لا بايتات" }) });
+      if (ok && !buffer) { buffer = buf; via = method; }
+      return ok;
+    } catch (err) {
+      attempts.push({ method, ok: false, ms: Date.now() - started, reason: String(err?.message || err).slice(0, 220) });
+      return false;
+    }
+  };
+  const infoOf = (m) => _viewOnceMod.unwrapViewOnce(m);
+  const nodeOf = (m) => { const i = infoOf(m); return i?.node || _chatLogMod.classifyMessage(m)?.node || null; };
+
+  if (!buffer) {
+    const node = nodeOf(chosen);
+    if (node) {
+      await tryDownload("self-decrypt", async () => {
+        const i = infoOf(chosen);
+        const out = await _waMediaMod.downloadAndDecryptMedia(node, { type: i?.kind === "ptt" ? "audio" : (i?.kind || "image"), logger });
+        return out?.buffer;
+      });
+      if (!buffer) {
+        await tryDownload("library-download", async () => {
+          const key = { ...(msg.key || {}), id: qid || msg.key?.id };
+          return await _reactCopyMod.downloadWithFallbacks(sock, null, { key, message: chosen, sourceJid: jid }, node);
+        });
+      }
+      if (!buffer && node.url) {
+        await tryDownload("direct-url", async () => {
+          const r = await fetch(node.url, { headers: { "User-Agent": "WhatsApp/2.24.6.74 A", Accept: "*/*" }, signal: AbortSignal.timeout(20000) });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return Buffer.from(await r.arrayBuffer());
+        });
+      }
+    } else {
+      attempts.push({ method: "any", ok: false, reason: "لا عقدة وسائط في أي نسخة (رسالة نصية؟)" });
+    }
+  }
+
+  // ── ④ طلب إعادة إرسال + انتظار النسخة الأغنى ───────────────────────────
+  const resend = { requested: false, arrived: false, methods: [] };
+  const chosenInfo = infoOf(chosen);
+  if (!buffer && (!chosenInfo?.hasMediaKey || !chosenInfo?.hasUrl)) {
+    const keyForResend = {
+      remoteJid: ctxInfo?.remoteJid || jid,
+      id: qid || msg.key?.id,
+      fromMe: Boolean(ctxInfo?.fromMe),
+      participant: ctxInfo?.participant || undefined,
+      participantAlt: ctxInfo?.participantAlt || undefined,
+    };
+    if (typeof sock?.updateMediaMessage === "function") {
+      // [COPY-G v8.43.0] updateMediaMessage يتطلب نسخة تحتوي مفتاحاً فعلياً — وإلا يفشل بخطأ داخلي
+      const _canUpdate = Boolean(chosenInfo?.hasMediaKey || infoOf(chosen)?.node?.mediaKey);
+      if (_canUpdate) {
+        try { await sock.updateMediaMessage({ key: keyForResend, message: chosen }); resend.requested = true; resend.methods.push("updateMediaMessage"); }
+        catch (err) { resend.methods.push(`updateMediaMessage ✖ ${String(err?.message || err).slice(0, 80)}`); }
+      } else {
+        resend.methods.push("updateMediaMessage ⊘ (النسخة بلا mediaKey — تخطّيناها)");
+      }
+    }
+    if (typeof sock?.requestPlaceholderResend === "function" && qid) {
+      try { await sock.requestPlaceholderResend(keyForResend); resend.requested = true; resend.methods.push("requestPlaceholderResend"); } catch (err) { resend.methods.push(`requestPlaceholderResend ✖ ${String(err?.message || err).slice(0, 80)}`); }
+    }
+    if (resend.requested) {
+      const richer = await _voWaitForRicher(jid, qid, 8000, userId);
+      if (richer) {
+        resend.arrived = true;
+        chosen = richer;
+        chosenSource = "resend";
+        sources.resend = { ...nodeFacts(richer), at: Date.now() };
+        const node2 = nodeOf(richer);
+        await tryDownload("self-decrypt-after-resend", async () => {
+          const i = infoOf(richer);
+          const out = await _waMediaMod.downloadAndDecryptMedia(node2, { type: i?.kind === "ptt" ? "audio" : (i?.kind || "image"), logger });
+          return out?.buffer;
+        });
+        if (!buffer) {
+          await tryDownload("library-after-resend", async () => await _reactCopyMod.downloadWithFallbacks(sock, null, { key: { ...(msg.key || {}), id: qid }, message: richer, sourceJid: jid }, node2));
+        }
+      }
+    }
+  }
+
+  // ── ④.٥ [v8.45.0] الطبقة الأخيرة: نطلب من الهاتف إرسال تاريخ المحادثة (قد تُسترجع الرسالة نفسها)
+  if (!buffer && !resend.arrived && typeof sock?.fetchMessageHistory === "function") {
+    try {
+      const oldest = msg.key?.id ? { remoteJid: jid, id: msg.key.id, fromMe: Boolean(msg.key.fromMe) } : undefined;
+      await sock.fetchMessageHistory(50, oldest, Number(msg.messageTimestamp) || Math.floor(Date.now() / 1000));
+      resend.requested = true;
+      resend.methods.push("fetchMessageHistory");
+      const richer2 = await _voWaitForRicher(jid, qid, 8000, userId);
+      if (richer2) {
+        resend.arrived = true;
+        chosen = richer2;
+        chosenSource = "history-fetch";
+        sources.historyFetch = { ...nodeFacts(richer2), at: Date.now() };
+        const node3 = nodeOf(richer2);
+        await tryDownload("self-decrypt-after-history", async () => {
+          const i = infoOf(richer2);
+          const out = await _waMediaMod.downloadAndDecryptMedia(node3, { type: i?.kind === "ptt" ? "audio" : (i?.kind || "image"), logger });
+          return out?.buffer;
+        });
+        if (!buffer) await tryDownload("library-after-history", async () => await _reactCopyMod.downloadWithFallbacks(sock, null, { key: { ...(msg.key || {}), id: qid }, message: richer2, sourceJid: jid }, node3));
+      }
+    } catch (err) { resend.methods.push(`fetchMessageHistory ✖ ${String(err?.message || err).slice(0, 80)}`); }
+  }
+
+  if (buffer?.length) {
+    try { await _devMediaStore.put(userId, _devMediaJid(jid), qid, buffer, { kind: infoOf(chosen)?.kind || null, mimetype: nodeOf(chosen)?.mimetype, source: via || "copy-diagnose" }); } catch { }
+    try { _voRamMod.setMedia(jid, qid, buffer, { kind: infoOf(chosen)?.kind || null, mimetype: nodeOf(chosen)?.mimetype }); } catch { }
+  }
+
+  // ── ⑤ التقرير ───────────────────────────────────────────────────────────
+  const finalInfo = infoOf(chosen);
+  const mediaNode = { kind: finalInfo?.kind || _chatLogMod.classifyMessage(chosen)?.type || "unknown" };
+  const report = _forensics.buildReport({
+    from: { jid, quotedId: qid, participant: ctxInfo?.participant || null },
+    quoted, chosen, chosenSource, sources, attempts, mediaNode,
+    download: { ok: Boolean(buffer?.length), via, bytes: buffer?.length || 0, elapsedMs: Date.now() - t0 },
+    resend,
+    timeline: _forensics.buildTimeline({ id: qid, trace: _voTrace, captures: _voLastCaptures }),
+    settings: { copyEnabled: Boolean(myS?.copyEnabled), copyCmd: myS?.copyCmd || "/copy" },
+    runtime: {
+      version: _botVersion(),
+      tapInstalled: Boolean(_waTap),
+      tap: { ..._waTap.types },
+      uptimeSec: Math.round((Date.now() - _waTap.startedAt) / 1000),
+      chatLogChats: (() => { try { return _chatLogMod.listChats(userId).length; } catch { return 0; } })(),
+      ramMediaItems: (() => { try { return _voRamMod.stats().mediaItems; } catch { return 0; } })(),
+    },
+  });
+  const arabic = _forensics.renderArabicReport(report);
+  const stamp = Date.now();
+
+  await sock.sendMessage(jid, {
+    document: Buffer.from(arabic, "utf-8"),
+    mimetype: "text/plain",
+    fileName: `copy-diag-${stamp}.txt`,
+    caption: `🧠 الحكم: *${report.diagnosis.code}* (ثقة ${report.diagnosis.confidence}%)\n${report.diagnosis.explanation.slice(0, 300)}`,
+  }).catch((err) => logger.warn({ err: String(err?.message || err) }, "[/copy g] تعذّر إرسال التقرير النصي"));
+
+  await sock.sendMessage(jid, {
+    document: Buffer.from(JSON.stringify(report, null, 2), "utf-8"),
+    mimetype: "application/json",
+    fileName: `copy-diag-${stamp}.json`,
+    caption: "🧾 التقرير الكامل (JSON)",
+  }).catch(() => { });
+
+  if (!buffer?.length && resend.requested) {
+    await sock.sendMessage(jid, { text: "🔄 طلبت من واتساب إعادة إرسال الوسائط — البوت يلتقطها تلقائياً لحظة وصولها." }).catch(() => { });
+  }
+
+  // ── ⑥ إن نجح: المحتوى كملف (بدون غلاف) ─────────────────────────────────
+  if (buffer?.length) {
+    const kind = mediaNode.kind;
+    const mime = nodeOf(chosen)?.mimetype || (kind === "image" ? "image/jpeg" : kind === "video" ? "video/mp4" : kind === "audio" || kind === "ptt" ? "audio/ogg" : "application/octet-stream");
+    await sock.sendMessage(jid, {
+      document: buffer,
+      mimetype: mime,
+      fileName: nodeOf(chosen)?.fileName || `copy-${kind}-${stamp}.${(mime.split("/")[1] || "bin").split(";")[0]}`,
+      caption: `📎 المحتوى كمِلَف (بدون غلاف) — عبر ${via}${finalInfo?.viewOnce ? "\n👁️ كان «عرض مرة واحدة»" : ""}`,
+    }).catch((err) => logger.warn({ err: String(err?.message || err) }, "[/copy g] تعذّر إرسال الملف"));
+  }
+  _voTracePush({ ts: Date.now(), jid, id: qid, keys: ["<copy-diagnose>", ...attempts.slice(-6).map((x) => `${x.method}:${x.ok ? "ok" : "fail"}`)], vo: `${report.diagnosis.code}${buffer?.length ? ` via:${via}` : " no-bytes"}` });
+  logger.info({ userId, jid, id: qid, verdict: report.diagnosis.code, confidence: report.diagnosis.confidence, ok: Boolean(buffer?.length), via, elapsedMs: Date.now() - t0 }, "[/copy g] تشخيص مكتمل");
+  return true;
+}
+
+// [VOTRACE v8.38.0] آخر ما وصل فعلاً — لتشخيص «البوت ما بينزّل» بأدلة لا بتخمين
+const _voPending = new Map(); // [VO-RESEND] رسائل عرض-مرة بانتظار نسخة أغنى من واتساب
+// [WA-TAP v8.43.0] صنبور خام على السوكت: يرى كل ما يصل (notify/append) قبل أي فلتر
+const _waTap = { startedAt: Date.now(), types: { notify: 0, append: 0, other: 0 }, groups: new Map(), last: [], captureErrors: [] };
+const _voSentIds = new Map(); // `${userId}|${jid}|${id}` ⇒ وقت الالتقاط (منع التكرار)
+const _voInFlight = new Map(); // منع التقاط نفس الرسالة مرتين في نفس اللحظة (dispatcher + tap)
+const _VO_PENDING_TTL = 30 * 60 * 1000;
+const _VO_PENDING_MAX = 500;
+const _VO_SENT_TTL = 6 * 60 * 60 * 1000;
+const _VO_SENT_MAX = 5000;
+function _pruneViewOnceMaps(now = Date.now()) {
+  try {
+    for (const [key, row] of _voPending) {
+      const at = Number(row?.ts || 0);
+      if (!at || now - at > _VO_PENDING_TTL) _voPending.delete(key);
+    }
+    while (_voPending.size > _VO_PENDING_MAX) _voPending.delete(_voPending.keys().next().value);
+    for (const [key, at] of _voSentIds) {
+      if (!Number(at) || now - Number(at) > _VO_SENT_TTL) _voSentIds.delete(key);
+    }
+    while (_voSentIds.size > _VO_SENT_MAX) _voSentIds.delete(_voSentIds.keys().next().value);
+    for (const [key, at] of _voInFlight) if (!Number(at) || now - Number(at) > 120000) _voInFlight.delete(key);
+    while (_voInFlight.size > 500) _voInFlight.delete(_voInFlight.keys().next().value);
+  } catch { }
+}
+function _tapPush(rec) { try { _waTap.last.push(rec); if (_waTap.last.length > 40) _waTap.last.shift(); } catch { } }
+function _tapCount(type) { try { _waTap.types[type === "notify" || type === "append" ? type : "other"]++; } catch { } }
+
+function _isViewOnceIngress(msg) {
+  try {
+    return Boolean(msg?.key?.isViewOnce || _viewOnceMod.isViewOnceSignal(msg)
+      || /view.?once|view_once|unavailable/i.test(`${msg?.messageStubType || ""} ${(msg?.messageStubParameters || []).join(" ")}`));
+  } catch { return false; }
+}
+
+function _mergeWaContent(oldValue, newValue) {
+  try {
+    if (!oldValue || typeof oldValue !== "object" || !newValue || typeof newValue !== "object") return newValue ?? oldValue;
+    if (Buffer.isBuffer(oldValue) || Buffer.isBuffer(newValue) || oldValue instanceof Uint8Array || newValue instanceof Uint8Array) return newValue;
+    if (Array.isArray(oldValue) || Array.isArray(newValue)) return newValue;
+    const out = { ...oldValue, ...newValue };
+    for (const key of Object.keys(newValue)) {
+      if (oldValue[key] && newValue[key] && typeof oldValue[key] === "object" && typeof newValue[key] === "object") {
+        out[key] = _mergeWaContent(oldValue[key], newValue[key]);
+      }
+    }
+    return out;
+  } catch { return newValue || oldValue; }
+}
+
+function _mergeWaMessage(oldMessage, newMessage) {
+  return _mergeWaContent(oldMessage || {}, newMessage || {});
+}
+
+const _voTrace = [];
+const _voLastCaptures = [];
+function _voTracePush(rec) {
+  try {
+    _voTrace.push(rec);
+    if (_voTrace.length > 40) _voTrace.shift();
+  } catch { }
+}
+function _voTraceCapture(rep) {
+  try {
+    _voLastCaptures.unshift(rep);
+    if (_voLastCaptures.length > 12) _voLastCaptures.pop();
+  } catch { }
+}
+
+let _cachedBotVersion = null;
+/** [v8.45.0] الإصدار الفعلي المشغَّل — حتى نعرف هل النسخة الجديدة منشورة فعلاً */
+function _botVersion() {
+  if (_cachedBotVersion) return _cachedBotVersion;
+  try { _cachedBotVersion = JSON.parse(globalThis.require("node:fs").readFileSync(__botRootJoin(BOT_ROOT, "package.json"), "utf8")).version || "unknown"; }
+  catch { _cachedBotVersion = "unknown"; }
+  return _cachedBotVersion;
+}
+
+function _voNowLabel() {
+  try { return new Date().toLocaleString("ar", { timeZone: "Africa/Khartoum" }); }
+  catch { return new Date().toISOString(); }
+}
+
+/** اسم المجموعة من كاش المجموعات (يدعم أكثر من شكل للتخزين). */
+function _voGroupSubject(userId, jid) {
+  try {
+    const list = inMemoryDB.groupsCache?.get(userId) || inMemoryDB.groupsCache?.get(String(userId)) || [];
+    const hit = (Array.isArray(list) ? list : []).find((g) => (g?.id || g?.jid) === jid);
+    return hit?.subject || null;
+  } catch { return null; }
+}
+
+/** قائمة المجموعات المعروفة [{jid, subject}] — للبحث بالاسم. */
+function _voGroupsList(userId) {
+  const out = [];
+  try {
+    const list = inMemoryDB.groupsCache?.get(userId) || inMemoryDB.groupsCache?.get(String(userId)) || [];
+    for (const g of (Array.isArray(list) ? list : [])) {
+      const jid = g?.id || g?.jid;
+      if (jid) out.push({ jid, subject: g?.subject || null });
+    }
+  } catch { }
+  try {
+    for (const jid of _rcStoreMod.listGroups(userId)) {
+      if (!out.some((g) => g.jid === jid)) out.push({ jid, subject: _voGroupSubject(userId, jid) });
+    }
+  } catch { }
+  return out;
+}
+
+/** إعدادات «عرض مرة واحدة» الموحّدة (رسائلي + الإعدادات القديمة). */
+/** [VIEW-ONCE v8.78.0] هل الميزة مطلوبة أصلاً؟ (افتراضياً لا) */
+function _viewOnceEnabledFor(uid) {
+  // [v8.79.3] 🐛 كان يستخدم `user` غير المعرّف في نطاقه — كان يعمل فقط بفضل catch.
+  // الصحيح: قراءة المستخدم من المخزن بمُعرّفه.
+  if (process.env.VIEW_ONCE_ENABLED !== "1") return false;
+  try {
+    const u = typeof getUser === "function" ? getUser(uid) : null;
+    return _voSettingsOf(u && typeof u === "object" ? u : {}).enabled === true;
+  } catch { return false; }
+}
+
+function _voSettingsOf(user) {
+  const s = user?.viewOnceSettings || {};
+  const ms = user?.msgSettings || {};
+  // [VIEW-ONCE v8.78.0] ⛔ أُوقف نهائياً بطلب المستخدم — لا حفظ ولا إعادة إرسال،
+  // ولا التزام بذاكرة. لا يُفعَّل إلا بمتغيّر بيئة صريح VIEW_ONCE_ENABLED=1.
+  const enabled = process.env.VIEW_ONCE_ENABLED === "1" ? (ms.viewOnceEnabled ?? s.enabled ?? true) : false;
+  const groups = Array.isArray(s.groups) ? s.groups.filter(Boolean) : [];
+  const target = ms.viewOnceTarget ?? s.target ?? "all";
+  return { enabled: Boolean(enabled), groups, target };
+}
+
+/** هل المجموعة مسموحة حسب فلاتر الأسماء/المعرّفات؟ (قائمة فارغة = الكل) */
+function _voGroupAllowed(sett, { jid, groupName }) {
+  if (!sett.groups.length) return true;
+  return sett.groups.some((f) => _viewOnceMod.groupMatches(f, { jid, subject: groupName || "" }));
+}
+
+// [v8.47.1] «ممنوع الفشل الصامت»: إن استُخرجت الوسائط ولم تُرسل، نقول السبب
+// صراحةً في السجل + رسالة واحدة للمستخدم كل ٦ ساعات (بلا إغراق).
+const _voSkipNoticedAt = new Map();
+function _voSkipNotice(bot, chatId, reason) {
+  try {
+    if (!bot || !Number.isFinite(Number(chatId))) return;
+    const key = `${chatId}|${reason}`;
+    const now = Date.now();
+    if (now - (_voSkipNoticedAt.get(key) || 0) < 6 * 60 * 60 * 1000) return;
+    if (_voSkipNoticedAt.size > 200) _voSkipNoticedAt.clear();
+    _voSkipNoticedAt.set(key, now);
+    bot.sendMessage(Number(chatId),
+      `ℹ️ *عرض-المرة: التُقطت في الذاكرة (بلا إرسال تلقائي)*\n\n` +
+      `${reason}\n\n` +
+      `✅ *أرسل ${"/copy"} كردّ على الرسالة لتصلك الآن* — صالحة 15 دقيقة.\n` +
+      `🔒 لا حفظ على القرص · لا إرسال تلقائي.`,
+      { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => {});
+  } catch { }
+}
+
+/** إرسال وسيط إلى تيليجرام بأول طريقة ناجحة (مستند كبديل دائماً). */
+async function _voSendToTelegram(bot, chatId, { buffer, kind, caption, mimetype, filename }) {
+  if (!bot || chatId === null || chatId === undefined) return { ok: false, method: null, errors: ["لا بوت/محادثة"] };
+  if (!buffer?.length) return { ok: false, method: null, errors: ["لا بايتات"] };
+  const plan = _viewOnceMod.telegramSendPlan(kind, buffer.length);
+  const errors = [];
+  for (const method of plan) {
+    if (typeof bot[method] !== "function") { errors.push(`${method}: غير متاح`); continue; }
+    try {
+      const extra = {};
+      if (method !== "sendSticker") extra.caption = caption;
+      const _fname = filename || _viewOnceMod.fileNameFor(kind, mimetype);
+      if (method === "sendDocument") extra.filename = _fname;
+      // [v8.47.0] Telegraf يرفض Buffer مجرّداً في sendDocument
+      // ("EFATAL: Unsupported Buffer file-type") ⇒ نجرّب الأشكال الثلاثة.
+      const _shapes = method === "sendDocument"
+        ? [
+            () => bot[method](chatId, { source: buffer, filename: _fname }, extra),
+            () => bot[method](chatId, buffer, { ...extra, filename: _fname }),
+            () => (bot.telegram && typeof bot.telegram[method] === "function"
+              ? bot.telegram[method](chatId, { source: buffer, filename: _fname }, extra)
+              : Promise.reject(new Error("لا واجهة telegram"))),
+          ]
+        : [() => bot[method](chatId, buffer, extra)];
+      let _sent = false;
+      let _lastErr = null;
+      for (const _fn of _shapes) {
+        try { await _fn(); _sent = true; break; } catch (_e) { _lastErr = _e; }
+      }
+      if (!_sent) throw _lastErr || new Error("فشل الإرسال");
+      try { logger.info({ method, bytes: buffer.length, kind, chatId }, "[VIEW-ONCE] ✅ أُرسل إلى تيليجرام"); } catch { }
+      return { ok: true, method, errors };
+    } catch (err) {
+      const msg = `${method}: ${String(err?.message || err).slice(0, 140)}`;
+      errors.push(msg);
+      try { logger.warn({ err: msg }, "[VIEW-ONCE] فشل إرسال — نجرّب البديل"); } catch { }
+    }
+  }
+  return { ok: false, method: null, errors };
+}
+
+/** تنزيل بايتات «عرض مرة واحدة» بسلّم المصادر + تكرار. */
+async function _voDownloadBytes({ sock, msg, jid, id, userId, info }) {
+  const kind = info?.kind || "image";
+  // المصدر الدائم للتشخيص أولاً: ملف AES-256-GCM المؤقت، ثم الكاش الساخن
+  // والمخزن القديم كمسارات توافق/استرداد فقط.
+  const stored = async () => {
+    try {
+      const encrypted = await _devMediaStore.get(userId, _devMediaJid(jid), id);
+      if (encrypted?.buffer?.length) return encrypted.buffer;
+    } catch { }
+    return _voRamMod.getMedia(jid, id)?.buffer || _rcStoreMod.loadMedia(userId, jid, id);
+  };
+  const library = async () => {
+    const original = { key: msg?.key, message: msg?.message, sourceJid: jid };
+    return await _reactCopyMod.downloadWithFallbacks(sock, null, original, info?.node);
+  };
+  const direct = async () => {
+    const node = info?.node;
+    if (!node) return null;
+    // نحذف الـurl القصير الأجل أولاً لنجبر المسار على directPath، ثم
+    // نجرّب HTTP المباشر كآخر حل إذا فشل فك التشفير الذاتي.
+    const fresh = { ...node, url: undefined };
+    let selfError = null;
+    try {
+      const out = await _waMediaMod.downloadAndDecryptMedia(fresh, { type: kind === "ptt" ? "audio" : kind, logger });
+      if (out?.buffer?.length) return out.buffer;
+    } catch (err) { selfError = err; }
+    if (node.url) {
+      const r = await fetch(node.url, { headers: { "User-Agent": "WhatsApp/2.24.6.74 A", Accept: "*/*" }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return Buffer.from(await r.arrayBuffer());
+    }
+    if (selfError) throw selfError;
+    return null;
+  };
+  return await _viewOnceMod.obtainViewOnceBuffer({ stored, download: library, direct, logger });
+}
+
+/** يعيد المحاولة في الخلفية بلا توقف البوت (مؤقّتات unref). */
+function _voScheduleRetry(args, tries) {
+  if (tries <= 0) return;
+  const delay = [5000, 15000, 45000, 120000][Math.min(5 - tries, 3)] || 60000;
+  _socketTimeout(args?.sock, () => _captureViewOnce({ ...args, retryTries: tries - 1 }).catch((err) => {
+    try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] فشلت إعادة المحاولة المجدولة"); } catch { }
+  }), delay);
+}
+
+/**
+ * الالتقاط الكامل: حفظ → تنزيل → إرسال (اختياري) → إعادة محاولة في الخلفية.
+ * لا يرمي أبداً — يعيد تقريراً دائماً.
+ */
+async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver = true, ramOnly = false, retryTries = 0, force = false }) {
+  const id = msg?.key?.id;
+  const info = _viewOnceMod.unwrapViewOnce(msg?.message);
+  if (!info || !id) return { ok: false, reason: "ليست رسالة وسائط" };
+  // [WA-TAP v8.43.0] منع الالتقاط المزدوج (dispatcher + الصنبور الخام) ⇒ لا رسالتين في تيليجرام
+  const _flightKey = `${userId}|${jid}|${id}`;
+  const _flight = _voInFlight.get(_flightKey);
+  if (_flight && Date.now() - _flight < 60000 && !force) return { ok: false, reason: "duplicate" };
+  _voInFlight.set(_flightKey, Date.now());
+  if (_voInFlight.size > 500) { for (const [k, t] of _voInFlight) if (Date.now() - t > 120000) _voInFlight.delete(k); }
+  _pruneViewOnceMaps();
+  const groupName = isGroup ? (_voGroupSubject(userId, jid) || null) : null;
+  // ① حفظ فوري للرسالة (بلا بايتات) — بوابة الاستخراج المتأخر
+  // الرسالة نفسها تبقى في الذاكرة/سجل المحادثة؛ البايتات عند نجاح استخراجها
+  // تُحفظ في encrypted-temp، بينما voRam مجرد طبقة ساخنة قصيرة المدى.
+  try { _voRamMod.setMessage(jid, id, msg.message, msg.key); } catch { }
+  // ①.٥ [VO-RESEND v8.40.0] نسخة فقيرة (بلا mediaKey/url) ⇒ نطلب من واتساب إعادة إرسال الوسائط
+  if (!info.hasMediaKey || !info.hasUrl) {
+    _voPending.set(`${userId}|${id}`, { jid, ts: Date.now() });
+    _pruneViewOnceMaps();
+    try {
+      // [v8.47.0] updateMediaMessage يقرأ mediaKey.length ⇒ يرمي
+      // "Cannot read properties of null (reading 'length')" إذا كانت النسخة بلا مفتاح.
+      const _hasRealKey = Boolean(info?.hasMediaKey && (info?.node?.mediaKey || msg?.message?.mediaKey));
+      if (_hasRealKey && typeof sock?.updateMediaMessage === "function") {
+        await sock.updateMediaMessage({ key: msg.key, message: msg.message });
+        _voTracePush({ ts: Date.now(), jid, id, keys: ["<resend-requested>"], vo: "mediaKey مفقود ⇒ طُلب إعادة إرسال" });
+        try { logger.info({ jid, id }, "[VIEW-ONCE] طلب إعادة إرسال الوسائط (mediaKey/url مفقود)"); } catch { }
+      } else {
+        try { logger.info({ jid, id, hasMediaKey: Boolean(info?.hasMediaKey), hasUrl: Boolean(info?.hasUrl) }, "[VIEW-ONCE] تخطّي updateMediaMessage — النسخة بلا مفتاح وسائط صالح"); } catch { }
+      }
+    } catch (err) {
+      try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] تعذّر طلب إعادة الإرسال"); } catch { }
+    }
+  }
+  // ② البايتات
+  let dl = { buffer: null, via: null, attempts: 0, errors: [] };
+  try { dl = await _voDownloadBytes({ sock, msg, jid, id, userId, info }); }
+  catch (err) { dl.errors.push(String(err?.message || err).slice(0, 160)); }
+  if (dl.buffer?.length) {
+    _voPending.delete(`${userId}|${id}`);
+    // [DEV-ENCRYPTED-TEMP] حفظ مشفّر قبل أي إرسال؛ لا نعتمد على RAM وحدها
+    // [COPY-VIEWONCE v8.82.0] ramOnly ⇒ قسم النسخ في الرام حصراً: لا قرص، لا مخزن عام.
+    if (ramOnly) {
+      try { _voRamMod.setCopyMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    } else {
+      try { await _devMediaStore.put(userId, _devMediaJid(jid), id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "capture" }); } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[DEV-ENCRYPTED-TEMP] تعذّر حفظ الوسيط المشفّر"); } catch { } }
+      try { _voRamMod.setMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    }
+    try { logger.info({ jid, id, kind: info.kind, via: dl.via, bytes: dl.buffer.length, attempts: dl.attempts }, "[VIEW-ONCE] ✅ تم استخراج المحتوى بدون غلاف"); } catch { }
+  } else {
+    try { logger.warn({ jid, id, kind: info.kind, errors: dl.errors.slice(-4) }, "[VIEW-ONCE] ✖ تعذّر التنزيل — الرسالة محفوظة وسيُعاد المحاولة"); } catch { }
+  }
+  // ③ الإرسال التلقائي وفق الإعدادات (الافتراضي: كل الوسائط محفوظة، والإرسال يحترم التفعيل)
+  const user = getUser(userId) || {};
+  const sett = _voSettingsOf(user);
+  const tgChatId = Number(user.telegramChatId || userId);
+  const caption = _viewOnceMod.buildViewOnceCaption({ kind: info.kind, groupName: isGroup ? (groupName || jid) : null, sender: senderName, when: _voNowLabel() });
+  const allowed = _voGroupAllowed(sett, { jid, groupName });
+  let sent = { ok: false, method: null, errors: ["لم يُطلب الإرسال"], skipped: true };
+  if (deliver && sett.enabled && allowed && dl.buffer?.length && Number.isFinite(tgChatId)) {
+    sent = await _voSendToTelegram(bot, tgChatId, { buffer: dl.buffer, kind: info.kind, caption, mimetype: info.node?.mimetype });
+    if (sent.ok) {
+      try { logViewOnce(userId, jid, info.kind); } catch { }
+      try {
+        const voLog = inMemoryDB.viewOnceLog.get(userId) || [];
+        saveUser(userId, { viewOnceSettings: { ...(user.viewOnceSettings || {}), savedCount: voLog.length } });
+      } catch { }
+    }
+  } else if (!sett.enabled) {
+    sent = { ok: false, method: null, errors: ["الإرسال التلقائي معطّل — /viewonce on لتشغيله، أو /peek لإرسال المحفوظ"], skipped: true };
+  } else if (!allowed) {
+    sent = { ok: false, method: null, errors: [`المجموعة «${groupName || jid}» ليست ضمن الفلاتر`], skipped: true };
+  }
+  // [v8.47.1] إن تُخطّي الإرسال بلا سبب واضح ⇒ سجّله وأبلغ مرة واحدة
+  if (!sent.ok && sent.skipped && deliver) {
+    const _why = (sent.errors || ["سبب غير معروف"])[0];
+    try {
+      logger.warn({ jid, id, kind: info.kind, deliver, enabled: sett.enabled, allowed, group: groupName, reason: _why },
+        "[VIEW-ONCE] ⊘ استُخرجت الوسائط ولم تُرسل إلى تيليجرام — السبب أعلاه");
+    } catch { }
+    _voSkipNotice(bot, tgChatId, _why);
+  }
+  // ④ استمرار المحاولة بلا توقف البوت
+  if (!dl.buffer?.length && retryTries > 0) {
+    _voScheduleRetry({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver, retryTries: retryTries - 1 }, retryTries - 1);
+  }
+  const _voRep = { ts: Date.now(), id, jid, kind: info.kind, ok: Boolean(dl.buffer?.length), via: dl.via, attempts: dl.attempts, bytes: dl.buffer?.length || 0, sent: sent.ok ? sent.method : null, sentErr: sent.ok ? null : (sent.errors || []).slice(0, 2).join(" | "), skipped: Boolean(sent.skipped), errors: (dl.errors || []).slice(-2) };
+  _voTracePush({ ts: _voRep.ts, jid, id, keys: ["<capture>", `<${dl.via || "no-bytes"}>`, `${dl.attempts || 0} attempts`, `${_voRep.bytes} bytes`], vo: `${info.kind}${info.viewOnce ? "/vo" : ""}${sent.ok ? ` → tg:${sent.method}` : ""}` });
+  _voTraceCapture(_voRep);
+  return _voRep;
+}
+
+/**
+ * /peek: استخراج محتوى «عرض مرة واحدة» من مجموعة (بالاسم) أو من أي مجموعة، وإرساله الآن.
+ * @returns {Promise<{ok:boolean, text:string}>}
+ */
+async function _peekViewOnce(userId, query, bot, chatId) {
+  const user = getUser(userId) || {};
+  const tgChatId = chatId ?? Number(user.telegramChatId || userId);
+  const groups = _voGroupsList(userId);
+  const q = String(query || "").trim();
+  let scope = groups;
+  if (q) {
+    const hit = _viewOnceMod.findGroup(groups, q);
+    if (!hit) {
+      const names = groups.map((g) => g.subject || g.jid).filter(Boolean).slice(0, 25);
+      return { ok: false, text: `❓ ما لقيت مجموعة باسم «${q}».\n\nالمجموعات المتاحة الآن:\n${names.length ? names.map((n) => `• ${n}`).join("\n") : "• (لا شيء — افتح واتساب وشغّل الرقم حتى تُحمَّل المجموعات)"}\n\nجرّب: /peek ${names[0] || "اسم المجموعة"}` };
+    }
+    scope = [hit];
+  }
+  // المصدر: encrypted-temp أولاً عبر _voDownloadBytes، ثم سجل المحادثة/الكاش الساخن ومسارات الاسترداد.
+  const candidates = [];
+  for (const g of scope) {
+    let items = [];
+    try {
+      // listMessages() يحذف raw عمداً لواجهة الويب؛ /peek يحتاج الرسالة
+      // الكاملة للتنزيل، لذلك نعيد جلب كل raw عبر getMessage().
+      items = _chatLogMod.listMessages(userId, g.jid, 80).map((m) => {
+        const full = _chatLogMod.getMessage(userId, g.jid, m.id);
+        return {
+          id: m.id,
+          key: full?.raw?.key || { id: m.id, remoteJid: g.jid },
+          message: full?.raw?.message || {},
+          ts: m.ts,
+        };
+      });
+    } catch { }
+    const picked = _viewOnceMod.pickNewestViewOnce(items);
+    if (picked) candidates.push({ jid: g.jid, groupName: g.subject, ...picked });
+  }
+  if (!candidates.length) {
+    const scopeLabel = q ? `«${q}»` : "أي مجموعة";
+    const names = scope.map((g) => g.subject || g.jid).filter(Boolean).slice(0, 15);
+    return { ok: false, text: `🗂️ لا يوجد «عرض مرة واحدة» محفوظ من ${scopeLabel}.\n\n${names.length ? `المجموعات المفحوصة:\n${names.map((n) => `• ${n}`).join("\n")}\n\n` : ""}ℹ️ المحفوظ تلقائياً هو كل «عرض مرة واحدة» يصل بعد تحديث v8.37.0 — أرسل واحداً جديداً في المجموعة ثم اكتب /peek ${q || ""}`.trim() };
+  }
+  candidates.sort((a, b) => (b.item?.ts || 0) - (a.item?.ts || 0));
+  const target = candidates[0];
+  const sock = (() => {
+    try { return inMemoryDB.sessions?.get(userId)?.sock || inMemoryDB.sessions?.get(String(userId))?.sock || botRef && null; } catch { return null; }
+  })();
+  const dl = await _voDownloadBytes({ sock, msg: { key: target.item.key, message: target.item.message }, jid: target.jid, id: target.item.id, userId, info: target.info }).catch((err) => ({ buffer: null, via: null, attempts: 0, errors: [String(err?.message || err)] }));
+  if (!dl.buffer?.length) {
+    return { ok: false, text: `⚠️ وجدت الرسالة في «${target.groupName || target.jid}» (${_viewOnceMod.describeViewOnce(target.info)}) لكن تعذّر تنزيل بايتاتها:\n${(dl.errors || []).slice(-3).map((e) => `• ${e}`).join("\n") || "• سبب غير معروف"}\n\nℹ️ البايتات تُحفظ عند وصول الرسالة فقط — إن كانت وصلت قبل التحديث فلن تُستعاد من واتساب.` };
+  }
+  try { await _devMediaStore.put(userId, _devMediaJid(target.jid), target.item.id, dl.buffer, { kind: target.info.kind, mimetype: target.info.node?.mimetype, source: dl.via || "peek" }); } catch { }
+  try { _voRamMod.setMedia(target.jid, target.item.id, dl.buffer, { kind: target.info.kind, mimetype: target.info.node?.mimetype }); } catch { }
+  const caption = _viewOnceMod.buildViewOnceCaption({ kind: target.info.kind, groupName: target.groupName || target.jid, sender: null, when: _voNowLabel(), source: "peek" });
+  const sent = await _voSendToTelegram(bot, tgChatId, { buffer: dl.buffer, kind: target.info.kind, caption, mimetype: target.info.node?.mimetype });
+  if (!sent.ok) {
+    return { ok: false, text: `⚠️ تم الاستخراج (${dl.buffer.length} بايت) لكن فشل الإرسال:\n${sent.errors.slice(-3).map((e) => `• ${e}`).join("\n")}` };
+  }
+  return { ok: true, text: `✅ أُرسل محتوى «عرض مرة واحدة» من «${target.groupName || target.jid}» — عبر ${sent.method} (${Math.round(dl.buffer.length / 1024)}KB، المصدر: ${dl.via}).` };
+}
+
+/** [VODEBUG v8.38.0] تقرير أدلّة: ماذا وصل؟ وهل حُوّل؟ وبأي طريقة؟ */
+async function _voDebugText(userId) {
+  const groups = _voGroupsList(userId);
+  const nameOf = (jid) => groups.find((g) => g.jid === jid)?.subject || String(jid || "").split("@")[0];
+  const fmtTime = (ts) => { try { return new Date(ts).toLocaleTimeString("ar", { timeZone: "Africa/Khartoum" }); } catch { return "?"; } };
+  const lines = ["🔎 *تشخيص «عرض مرة واحدة»*", ""];
+  const caps = _voLastCaptures.slice(0, 5);
+  if (caps.length) {
+    lines.push("*آخر محاولات الالتقاط:*");
+    for (const c of caps) {
+      const state = c.ok ? `✅ ${c.bytes}B (${c.via}${c.attempts > 1 ? `، ${c.attempts} محاولة` : ""})` : `✖ بلا بايتات${c.errors?.length ? ` — ${c.errors[0]}` : ""}`;
+      const sent = c.sent ? `→ تيليجرام ${c.sent}` : `→ لم يُرسل${c.skipped ? " (متخطّى)" : ""}${c.sentErr ? `: ${c.sentErr}` : ""}`;
+      lines.push(`• ${fmtTime(c.ts)} · «${nameOf(c.jid)}» · ${c.kind} · ${state} ${sent}`);
+    }
+  } else {
+    lines.push("⚠️ لم تُسجّل أي محاولة التقاط بعد (يعني: لم يصل شيء يُعتبر «عرض مرة واحدة»).");
+  }
+  lines.push("");
+  // [WA-TAP v8.43.0] هل السوكت شاف الرسالة أصلاً؟ (notify أم history-sync/append؟)
+  lines.push("", "*صنبور السوكت الخام:*");
+  lines.push(`• notify: ${_waTap.types.notify} · append: ${_waTap.types.append} · أخرى: ${_waTap.types.other} (منذ ${Math.round((Date.now() - _waTap.startedAt) / 60000)} دقيقة)`);
+  const _tapLast = _waTap.last.slice(-6).reverse();
+  if (_tapLast.length) {
+    for (const t of _tapLast) lines.push(`• ${fmtTime(t.ts)} [${t.type}] «${nameOf(t.jid)}» ${(t.keys || []).join(",")}${t.vo ? ` ⇒ 🔓 ${t.vo}` : ""}`);
+  } else lines.push("• لا شيء — السوكت لم يستقبل أي رسالة بعد الإقلاع");
+  if (_waTap.captureErrors.length) lines.push(`• أخطاء الالتقاط: ${_waTap.captureErrors.slice(-2).join(" | ")}`);
+  try {
+    const temp = await _devMediaStore.stats();
+    lines.push("", `*الكاش المشفّر:* ${temp.items} ملف · ${Math.round(temp.bytes / 1024)}KB · AES-256-GCM · TTL ${temp.ttlHours} ساعة`);
+  } catch { }
+  // سجل المحادثة (رام)
+  try {
+    const chats = _chatLogMod.listChats(userId).slice(0, 6);
+    if (chats.length) {
+      lines.push("", "*سجل المحادثة (رام):*");
+      for (const c of chats) lines.push(`• «${c.name || c.jid.split("@")[0]}» — ${c.count} رسالة${c.phoneNumber ? ` · +${c.phoneNumber}` : ""}`);
+    }
+  } catch { }
+  // حالة معالجة الرسائل (توقّف/قطع)
+  try {
+    const _cut = await import("../engine/message-cutoff.mjs");
+    const d = _cut.getProcessingDiagnostics(userId);
+    lines.push("", `*حالة المعالجة:* ${d.paused ? "⛔️ متوقفة (paused)" : "✅ نشطة"}${d.cutoffAgeMs ? ` · قاطع عمره ${Math.round(d.cutoffAgeMs / 60000)} دقيقة` : ""}`);
+    if (d.dropped) lines.push(`• رسائل مُسقطة: ${JSON.stringify(d.dropped).slice(0, 200)}`);
+  } catch { }
+  const tr = _voTrace.slice(-10).reverse();
+  if (tr.length) {
+    lines.push("*آخر الرسائل الواصلة (أنواعها):*");
+    for (const t of tr) {
+      lines.push(`• ${fmtTime(t.ts)} · «${nameOf(t.jid)}» · ${(t.keys || []).join(", ")}${t.vo ? ` ⇒ 🔓 ${t.vo}` : ""}`);
+    }
+  } else {
+    lines.push("⚠️ لا تتبّع للرسائل — السوكت لم يستقبل شيئاً بعد التحديث.");
+  }
+  return lines.join("\n").slice(0, 3800);
+}
+
+// [v8.79.2] ⛔ محو المحفوظات القديمة مرة واحدة عند الإقلاع (لا يعطّل التشغيل)
+setTimeout(() => {
+  _purgeViewOnceData()
+    .then((r) => { try { logger.info({ ...r }, "[VIEW-ONCE] 🧹 مُحي كل محتوى عرض-مرة محفوظ سابقاً"); } catch { } })
+    .catch(() => { });
+}, 8000);
+
+/**
+ * [v8.79.2] ⛔ محو كل ما حُفظ سابقاً من «عرض مرة واحدة» (رام + قرص مشفّر).
+ * المستخدم طلب ألا يبقى أي محتوى محفوظ — يُنفَّذ مرة واحدة عند الإقلاع.
+ */
+async function _purgeViewOnceData() {
+  const out = { ram: 0, disk: 0, errors: [] };
+  try { if (typeof _voRamMod.purge === "function") out.ram = Number(await _voRamMod.purge() || 0); }
+  catch (err) { out.errors.push(`ram: ${err?.message || err}`); }
+  try { if (_devMediaStore && typeof _devMediaStore.clear === "function") out.disk = Number(await _devMediaStore.clear() || 0); }
+  catch (err) { out.errors.push(`disk: ${err?.message || err}`); }
+  try { _voPending.clear(); _voSentIds.clear(); _voInFlight.clear(); _voSkipNoticedAt.clear(); } catch { }
+  return out;
+}
+
+/** [VIEW-ONCE v8.37.0] أمر /viewonce — تشغيل/إيقاف/قصر الإرسال على مجموعة. */
+function _viewOnceCommand(userId, arg) {
+  // [VIEW-ONCE v8.78.0] ⛔ الميزة محذوفة بطلب المستخدم — لا تُنفّذ أي إعداد.
+  if (process.env.VIEW_ONCE_ENABLED !== "1") {
+    return { ok: false, removed: true, message: "⛔ ميزة «عرض مرة واحدة» أُوقفت وحُذفت. لن يُحفظ أي وسيط ولن يُعاد إرساله." };
+  }
+  const user = getUser(userId) || {};
+  const raw = String(arg || "").trim();
+  const norm = _viewOnceMod.normalizeName(raw);
+  const sett = _voSettingsOf(user);
+  const save = (patch) => { try { saveUser(userId, patch); return true; } catch { return false; } };
+  const withSettings = (nextVo, nextMs = {}) => save({
+    msgSettings: { ...(user.msgSettings || {}), ...nextMs },
+    viewOnceSettings: { ...(user.viewOnceSettings || {}), ...nextVo },
+  });
+  if (!raw || norm === "status" || norm === "حاله") return { ok: true, text: _viewOnceStatusText(user) };
+  if (["on", "تشغيل", "فعل", "تفعيل"].includes(norm)) {
+    const done = withSettings({ enabled: true }, { viewOnceEnabled: true });
+    return { ok: done, text: done
+      ? `✅ *تم تشغيل الإرسال التلقائي* لـ«عرض مرة واحدة» إلى تيليجرام.\n👥 النطاق: ${sett.groups.length ? sett.groups.map((g) => `«${g}»`).join(" · ") : "كل المجموعات"}\n🔓 يصل المحتوى *بدون غلاف* (صورة/فيديو/صوت)، ويُحفظ على القرص أيضاً — استخدم /peek إن فشل الإرسال.`
+      : "❌ تعذّر الحفظ — حاول مرة أخرى." };
+  }
+  if (["off", "ايقاف", "إيقاف", "وقف", "اطفاء"].includes(norm)) {
+    const done = withSettings({ enabled: false }, { viewOnceEnabled: false });
+    return { ok: done, text: done
+      ? "⛔️ أُوقفت الميزة وحُذفت. لا حفظ ولا إرسال ولا /peek."
+      : "❌ تعذّر الحفظ — حاول مرة أخرى." };
+  }
+  if (["all", "الكل", "كل المجموعات"].includes(norm)) {
+    const done = withSettings({ groups: [] });
+    return { ok: done, text: done ? "👥 أُلغي القصر — سيُرسل «عرض مرة واحدة» من *كل* المجموعات." : "❌ تعذّر الحفظ." };
+  }
+  const groupArg = raw.replace(/^\/(viewonce|view-once)\s+/i, "").replace(/^(group|مجموعة|قروب|جروب)\s+/i, "").trim();
+  if (groupArg && norm !== groupArg) {
+    const known = _voGroupsList(userId);
+    const hit = _viewOnceMod.findGroup(known, groupArg);
+    const name = hit?.subject || groupArg;
+    const done = withSettings({ groups: [name], enabled: true }, { viewOnceEnabled: true });
+    return { ok: done, text: done
+      ? `✅ صار «عرض مرة واحدة» يُرسل من مجموعة «${name}» فقط${hit ? "" : " (تحقّقت من الاسم لاحقاً — إن لم يطابق شيئاً فلن يُرسل)"}.\n👁️ شغّل الإرسال التلقائي تلقائياً معه. جرّب /peek ${name} الآن.`
+      : "❌ تعذّر الحفظ." };
+  }
+  return { ok: true, text: _viewOnceStatusText(user) };
+}
+
+/** حالة ميزة «عرض مرة واحدة» كنص — تُستخدم في /viewonce بدون وسائط. */
+function _viewOnceStatusText(user) {
+  const sett = _voSettingsOf(user || {});
+  const stats = (() => { try { return _rcStoreMod.storeStats(user?.telegramId || ""); } catch { return null; } })();
+  return [
+    "👁️ *عرض مرة واحدة ⇒ تيليجرام*",
+    "",
+    `الحالة: ${sett.enabled ? "✅ مفعّل" : "⛔️ متوقف"}`,
+    `المجموعات: ${sett.groups.length ? sett.groups.map((g) => `«${g}»`).join(" · ") : "الكل"}`,
+    "",
+    "الأوامر (بالشرطة السفلية — كما في تيليجرام):",
+    "• /viewonce_on — تشغيل الإرسال التلقائي",
+    "• /viewonce_off — إيقافه (يبقى الحفظ)",
+    "• /viewonce_group_كيك — قصر الإرسال على مجموعة «كيك»",
+    "• /viewonce_all — إلغاء القصر",
+    "• /peek_كيك — استخراج وإرسال أحدث واحد الآن",
+    "• /vodebug — تشخيص: ماذا وصل فعلاً ولماذا لم يُرسل",
+    "ℹ️ الصيغة بالمسافة مقبولة أيضاً، والافتراضي الآن *مفعّل*.",
+    stats ? `\n📦 المحفوظ على القرص: ${stats.messages} رسالة · ${stats.mediaItems} وسيط (${Math.round((stats.mediaBytes || 0) / 1024)}KB)` : "",
+  ].filter(Boolean).join("\n");
+}
+
     
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -4410,13 +5368,15 @@ var init_logger = __esm({
     import_pino = __toESM(require_pino(), 1);
     isProduction = process.env.NODE_ENV === "production";
     logger = (0, import_pino.default)({
-      level: process.env.LOG_LEVEL ?? "info",
+      level: process.env.LOG_LEVEL ?? "warn",  // [v8.48.9] كان info ⇒ آلاف الأسطر/دقيقة
       redact: [
         "req.headers.authorization",
         "req.headers.cookie",
         "res.headers['set-cookie']"
       ],
-      ...isProduction ? {} : {
+      // [v8.48.9] pino-pretty يشغّل worker thread ويُنسّق كل سطر سجل ⇒ كان يأكل
+      // المعالج ويبطئ كل الصفحات. صار مطفأً افتراضياً (LOG_PRETTY=1 لإعادته).
+      ...(isProduction || process.env.LOG_PRETTY !== "1") ? {} : {
         transport: {
           target: "pino-pretty",
           options: { colorize: true }
@@ -61040,8 +62000,9 @@ var require_bson = __commonJS({
       };
       static {
         this.resetState();
-        const { startupSnapshot } = globalThis?.process?.getBuiltinModule("v8") ?? {};
-        if (startupSnapshot?.isBuildingSnapshot()) {
+        // [NODE19-COMPAT] process.getBuiltinModule متاح في Node 22+ فقط — نحرسه بدون كسر الإقلاع
+        const startupSnapshot = (() => { try { return globalThis?.process?.getBuiltinModule?.("v8")?.startupSnapshot ?? null; } catch { return null; } })();
+        if (startupSnapshot?.isBuildingSnapshot?.()) {
           startupSnapshot?.addDeserializeCallback(this.resetState);
         }
       }
@@ -111868,7 +112829,8 @@ var require_tracing = __commonJS({
     "use strict";
     var dc;
     try {
-      dc = typeof process !== "undefined" && "getBuiltinModule" in process ? process.getBuiltinModule("node:diagnostics_channel") : __require("node:diagnostics_channel");
+      // [NODE19-COMPAT] استخدام آمن لدالة Node 22+ مع رجوع للاستيراد العادي
+      dc = (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") ? process.getBuiltinModule("node:diagnostics_channel") : __require("node:diagnostics_channel");
     } catch {
     }
     var hasTracingChannel = !!dc && typeof dc.tracingChannel === "function";
@@ -123892,10 +124854,12 @@ function loadJson(file, defaultVal) {
   }
   return defaultVal;
 }
+var _dbWritesSincePersist = 0;
 function saveJson(file, data) {
   try {
     ensureDataDir();
     fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf-8");
+    _dbWritesSincePersist++;
   } catch (err) {
     logger.error({ err }, "Failed to save data to file");
   }
@@ -123916,8 +124880,14 @@ async function connectDatabase() {
   startPeriodicSave();
 }
 function startPeriodicSave() {
-  setInterval(() => {
+  const _saveTimer = setInterval(() => {
     try {
+      // [MEMORY-HYGIENE] لا نعيد كتابة كل الملفات لو لم يتغير شيء (كان يستهلك CPU/RAM كل 3 دقائق)
+      if (_dbWritesSincePersist <= 0) {
+        logger.debug("Periodic save skipped (no changes)");
+        return;
+      }
+      _dbWritesSincePersist = 0;
       persistUsers();
       persistReplies();
       persistPoints();
@@ -123928,6 +124898,7 @@ function startPeriodicSave() {
       logger.error({ err }, "Periodic save failed");
     }
   }, 3 * 60 * 1e3);
+  if (typeof _saveTimer.unref === "function") _saveTimer.unref();
   process.on("SIGTERM", () => {
     persistUsers();
     persistReplies();
@@ -123967,6 +124938,29 @@ function loadPersistedData() {
 }
 function persistUsers() {
   saveJson(USERS_FILE, Array.from(inMemoryDB.users.values()));
+}
+// [REPLY-ADV v8.33.0] تحديث رد موجود + حفظ فوري (يُستخدم من قسم الردود)
+function updateAutoReply(userId, replyId, patch = {}) {
+  const replies = getUserReplies(userId);
+  const reply = replies.find((r) => r.id === replyId);
+  if (!reply) return null;
+  Object.assign(reply, patch);
+  persistReplies();
+  return reply;
+}
+// [REPLY-ADV v8.33.0] حذف رد البوت بعد مدة (revoke للجميع)
+const _replyDeleteTimers = new Set();
+function scheduleReplyDelete(sock, jid, sent, seconds) {
+  const secs = Number(seconds) || 0;
+  const key = sent?.key;
+  if (secs <= 0 || !key) return null;
+  const timer = setTimeout(async () => {
+    _replyDeleteTimers.delete(timer);
+    try { await sock.sendMessage(jid, { delete: key }); } catch { }
+  }, Math.min(24 * 3600, Math.max(1, secs)) * 1000);
+  try { timer.unref?.(); } catch { }
+  _replyDeleteTimers.add(timer);
+  return timer;
 }
 function persistReplies() {
   const obj2 = {};
@@ -124019,6 +125013,13 @@ function saveUser(telegramId, data) {
 function getUserReplies(userId) {
   return inMemoryDB.autoReplies.get(userId) || [];
 }
+// [SETTINGS-BACKUP] كتابة قائمة الردود كاملة عند استعادة نسخة احتياطية
+function setUserReplies(userId, replies) {
+  const list = Array.isArray(replies) ? replies.slice(0, 500) : [];
+  inMemoryDB.autoReplies.set(String(userId), list);
+  persistReplies();
+  return list.length;
+}
 function saveAutoReply(userId, reply) {
   const replies = getUserReplies(userId);
   reply.id = reply.id || `${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -124055,6 +125056,8 @@ function addPoints(userId, amount, reason) {
   user.points = (user.points || 0) + amount;
   saveUser(userId, user);
   inMemoryDB.pointsLog.push({ userId, amount, reason, type: amount > 0 ? "earn" : "spend", createdAt: /* @__PURE__ */ new Date() });
+  // لا نُبقي سجل النقاط الحي أكبر من النسخة التي نحفظها على القرص.
+  if (inMemoryDB.pointsLog.length > 500) inMemoryDB.pointsLog.splice(0, inMemoryDB.pointsLog.length - 500);
   persistPoints();
   return user.points;
 }
@@ -124108,6 +125111,43 @@ function savePersonSettings(userId, jid, data) {
   if (!inMemoryDB.personSettings.has(userId)) inMemoryDB.personSettings.set(userId, /* @__PURE__ */ new Map());
   const map = inMemoryDB.personSettings.get(userId);
   map.set(jid, { ...map.get(jid) || {}, ...data });
+}
+/**
+ * [PHONE-DIGITS v8.95.6] 🐞 استخراج الرقم من JID كان يستخدم
+ * `split("@")[0].replace(/\D/g,"")` — وهذا **يحذف النقطتين ولا يحذف رقم الجهاز**:
+ *   "249912345678:12@s.whatsapp.net" → "24991234567812"  ❌ (صفرة/أرقام زائدة)
+ *   "0912345678@s.whatsapp.net"      → "0912345678"       ❌ (صفر محلي في المقدمة)
+ * ⇒ تروكولر يبحث عن رقم غير موجود فيرجع بلا اسم.
+ * الترتيب الصحيح: نقطتان أولاً، ثم @، ثم الأرقام فقط (والصفر المحلي يُسقَط).
+ */
+function phoneDigits(jid) {
+  if (jid == null) return "";
+  const raw = typeof jid === "object"
+    ? (jid.jid ?? jid.id ?? jid.participant ?? jid.phone ?? jid.number ?? "")
+    : jid;
+  const s = String(raw).trim();
+  if (!s) return "";
+  const bare = s.split("@")[0].split(":")[0];          // احذف النطاق ثم لاحقة الجهاز
+  let digits = bare.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) return digits.slice(2);   // 00249… → 249…
+  // صفر محلي واحد يُسقَط فقط إن كان الباقي طويلاً بما يكفي (وإلا نُبقيه
+  // ليضيفه normalizePhone برمز الدولة الصحيح)
+  if (/^0+[1-9]/.test(digits)) {
+    const withoutZero = digits.replace(/^0+/, "");
+    return withoutZero.length >= 10 ? withoutZero : digits;
+  }
+  return digits;
+}
+/** رقم JID صالح للبحث (7–15 رقماً) أو "" */
+function phoneDigitsOrEmpty(jid) {
+  const d = phoneDigits(jid);
+  return d.length >= 7 && d.length <= 15 ? d : "";
+}
+/** يبني JID صحيحاً من رقم بأي صيغة (يحذف الصفر و+ و00) */
+function jidFromDigits(value, domain = "s.whatsapp.net") {
+  const d = phoneDigits(value);
+  return d ? `${d}@${domain}` : "";
 }
 function getContacts(userId) {
   return inMemoryDB.contacts.get(userId) || [];
@@ -124167,7 +125207,7 @@ var init_database = __esm({
     import_mongoose = __toESM(require_mongoose2(), 1);
     init_logger();
     MONGO_URI = process.env.MONGO_URI || "mongodb://localhost:27017/whatsapp-bot-pro";
-    DATA_DIR = path.join(process.cwd(), "bot-data");
+    DATA_DIR = BOT_DATA_DIR;
     USERS_FILE = path.join(DATA_DIR, "users.json");
     REPLIES_FILE = path.join(DATA_DIR, "replies.json");
     POINTS_FILE = path.join(DATA_DIR, "points.json");
@@ -124206,6 +125246,10 @@ var init_database = __esm({
       reactionEmoji: String,
       rotatingMessages: [String],
       rotatingInterval: Number,
+      // [CMD-OPT-IN v8.83.0] 🎯 مفتاح في إعدادات الرد نفسه: عند تفعيله فقط،
+      // إذا كان نص الرد/الزر أمراً (مثل /mg) يُنفَّذ كأمر بدل إرساله حرفياً.
+      // افتراضي false ⇒ لا تغيير على أي رد قائم.
+      runAsCommand: { type: Boolean, default: false },
       createdAt: { type: Date, default: Date.now }
     });
     PointsLogSchema = new import_mongoose.default.Schema({
@@ -124328,6 +125372,8 @@ var init_constants = __esm({
   "src/bot/core/constants.ts"() {
     "use strict";
     DEVELOPER_ID = "7428421245";
+    // [v8.53.0] المُعرّف الموحّد لسجل المحادثة = مالك البوت
+    try { globalThis.__OWNER_UID__ = String(process.env.DEVELOPER_ID || DEVELOPER_ID || ""); } catch { }
     TIER_NAMES = {
       free: "البداية",
       pro: "الانطلاقة",
@@ -124569,13 +125615,14 @@ function mainMenuKeyboard(points, tier, isDev2 = false) {
     [{ text: "💎 النقاط", callback_data: "menu_points" }],
     [{ text: "\u{1F916} \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A", callback_data: "menu_ai" }],
     [{ text: "\u{1F4AC} \u0627\u0644\u0631\u0633\u0627\u0626\u0644", callback_data: "menu_msgs" }, { text: "\u{1F4E4} \u0631\u0633\u0627\u0621\u0644\u064A", callback_data: "menu_mymsgs" }],
+    [{ text: "\u{1F310} \u0631\u0627\u0628\u0637 \u0627\u0644\u0648\u064A\u0628 \u0622\u0628", callback_data: "menu_webapp_link" }],
     [{ text: "\u2B50 \u0645\u064A\u0632\u0627\u062A\u064A", callback_data: "menu_features" }, { text: "\u2753 \u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0629", callback_data: "menu_help" }],
     [{ text: `\u{1F4B0} ${points.toLocaleString()} \u0646\u0642\u0637\u0629 | ${tierEmojis[tier] || "\u{1F193}"} ${tier.toUpperCase()}`, callback_data: "menu_points" }]
   ];
   if (isDev2) rows.push([{ text: "\u{1F451} \u0644\u0648\u062D\u0629 \u062A\u062D\u0643\u0645 \u0627\u0644\u0645\u0637\u0648\u0631", callback_data: "dev_panel" }]);
   return { inline_keyboard: rows };
 }
-function connectMenuKeyboard(numbers = [], maxNumbers = 1, cleanHours = 0) {
+function connectMenuKeyboard(numbers = [], maxNumbers = 1, cleanHours = 0, processingPaused = false) {
   const schedLabel = cleanHours > 0
     ? `\u23F0 \u062C\u062F\u0648\u0644\u0629 \u0627\u0644\u062A\u0646\u0638\u064A\u0641: \u0643\u0644 ${cleanHours}\u0633\u0627\u0639\u0629 \u2705`
     : "\u23F0 \u062C\u062F\u0648\u0644\u0629 \u0627\u0644\u062A\u0646\u0638\u064A\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A";
@@ -124584,16 +125631,26 @@ function connectMenuKeyboard(numbers = [], maxNumbers = 1, cleanHours = 0) {
       [{ text: "\u{1F4F7} QR Code", callback_data: "connect_qr" }, { text: "\u{1F522} \u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641", callback_data: "connect_pairing" }],
       [{ text: `\u2795 \u0625\u0636\u0627\u0641\u0629 \u0631\u0642\u0645 (${numbers.length}/${maxNumbers})`, callback_data: "connect_add" }, { text: "\u{1F5D1}\uFE0F \u0641\u0635\u0644 \u0631\u0642\u0645", callback_data: "connect_disconnect" }],
       [{ text: "\u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644", callback_data: "connect_reconnect" }, { text: "\u{1F504} \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u062D\u0627\u0644\u0629", callback_data: "connect_refresh" }],
-      [{ text: "\uD83E\uDDF9 \u062A\u0634\u063A\u064A\u0644 \u0646\u0638\u064A\u0641 (\u0625\u0639\u0627\u062F\u0629 \u0628\u062F\u0621 \u0646\u0638\u064A\u0641\u0629)", callback_data: "connect_clean_restart" }],
+      [{ text: "\u{1F4E6} تصدير الجلسة (ملف)", callback_data: "session_export" }, { text: "\u{1F4E5} استيراد جلسة", callback_data: "session_import" }],
+      [{ text: "🧹 تنظيف الرسائل المنتظرة دون فصل واتساب", callback_data: "connect_clean_restart" }],
       [{ text: schedLabel, callback_data: "connect_schedule_clean" }],
+      [{ text: processingPaused ? "▶️ تشغيل معالجة الرسائل" : "⏸ إيقاف معالجة الرسائل", callback_data: processingPaused ? "connect_processing_start" : "connect_processing_stop" }],
       backAndHome()
     ]
   };
 }
 // ── جدولة التنظيف التلقائي — Map لتتبع المؤقتات النشطة ──────────────────
 function _discardOldMessages(userId) {
+  // ═══ [v8.98.9] 🔴 تنظيف آمن — لا يحفظ نقطة قطع دائمة ═══
+  //
+  // كان: advanceMessageCutoff + saveUser({ messageCutoffAt: cutoff })
+  // ⇒ النقطة تُحفظ على القرص وتُستعاد في كل إقلاع ⇒ البوت يُسقط كل رسالة
+  //   طابعها أقدم من لحظة التنظيف (وهي معظم الرسائل المتراكمة).
+  //
+  // الآن: نُفرّغ الطابور والكاش **فقط** بلا أي نقطة قطع. لا شيء يُسقط لاحقاً.
   const cutoff = advanceMessageCutoff(userId);
-  saveUser(userId, { messageCutoffAt: cutoff });
+  try { saveUser(userId, { messageCutoffAt: 0 }); } catch { }
+  process.stderr.write("[CLEAN-QUEUE] نُظّف الطابور بلا نقطة قطع دائمة (userId=" + userId + ")\n");
   try { _pipelineTeardown?.(userId); } catch {}
   for (const cache of [msgCache, userSentMsgCache, userSentMsgIdSet]) {
     if (!cache) continue;
@@ -124614,9 +125671,7 @@ function _startCleanSchedule(userId2, hours, bot2, reconnectFn) {
       const _user = getUser(userId2);
       const _chatId = _user.telegramChatId;
       _discardOldMessages(userId2);
-      if (_chatId && bot2) await bot2.sendMessage(_chatId, "🧹 تم تجاهل الرسائل القديمة، وجارٍ إعادة الاتصال.").catch(() => {});
-      if (typeof reconnectFn === 'function') await reconnectFn(userId2, _chatId);
-      if (_chatId && bot2) await bot2.sendMessage(_chatId, "✅ اكتمل التنظيف التلقائي.").catch(() => {});
+      if (_chatId && bot2) await bot2.sendMessage(_chatId, "✅ اكتمل تنظيف طابور الرسائل دون فصل واتساب. تبقى حالة المعالجة كما هي.").catch(() => {});
     } catch (_e) { logger.warn({ _e, userId2 }, "[clean-schedule] error"); }
   }, ms);
   _cleanScheduleTimers.set(userId2, timer);
@@ -124679,9 +125734,12 @@ function aiMenuKeyboard(hasKey, selectedModel) {
       [{ text: "\u{1F4DD} \u0636\u0628\u0637 \u0627\u0644\u0628\u0631\u0648\u0645\u062A", callback_data: "ai_setprompt" }, { text: "\u23F0 \u062C\u062F\u0648\u0644 \u0627\u0644\u0639\u0645\u0644", callback_data: "ai_schedule" }],
       [{ text: "\u{1F4AC} \u0645\u062D\u0627\u062F\u062B\u0629 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A", callback_data: "ai_contacts" }],
       // [AI-NEW] ميزات جديدة: اختبار حي، إحصائيات، درجة الإبداع، طول الرد، كلما���� ������حظورة، مسح الذاكرة
+      [{ text: "\u{1F916} \u0630\u0643\u0627\u0621 \u0645\u064A\u062A\u0627 (\u0628\u0644\u0627 \u0645\u0641\u062A\u0627\u062D)", callback_data: "ai_metaai" }],
       [{ text: "\u{1F9EA} \u0627\u062E\u062A\u0628\u0627\u0631 \u0627\u0644\u0630\u0643\u0627\u0621", callback_data: "ai_test" }, { text: "\u{1F4CA} \u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A", callback_data: "ai_stats" }],
       [{ text: "\u{1F321}\uFE0F \u062F\u0631\u062C\u0629 \u0627\u0644\u0625\u0628\u062F\u0627\u0639", callback_data: "ai_set_temp" }, { text: "\u{1F4CF} \u0637\u0648\u0644 \u0627\u0644\u0631\u062F", callback_data: "ai_set_maxtok" }],
       [{ text: "\u{1F6AB} \u0643\u0644\u0645\u0627\u062A \u0645\u062D\u0638\u0648\u0631\u0629", callback_data: "ai_set_blacklist" }, { text: "\u{1F9F9} \u0645\u0633\u062D \u0627\u0644\u0630\u0627\u0643\u0631\u0629", callback_data: "ai_clear_memory" }],
+      // [AI-CARD-TOGGLE v8.28.0] زر تشغيل/إيقاف صورة البطاقة مع ردود الذكاء
+      [{ text: (() => { try { return getAiCardConfig().enabled ? "\u{1F3B4} \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0631\u062F\u0648\u062F: \u2705 \u0645\u0641\u0639\u0651\u0644\u0629 \u2014 \u0623\u0648\u0642\u0641\u0647\u0627" : "\u{1F3B4} \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0631\u062F\u0648\u062F: \u274C \u0645\u0648\u0642\u0648\u0641\u0629 \u2014 \u0634\u063A\u0651\u0644\u0647\u0627"; } catch { return "\u{1F3B4} \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0631\u062F\u0648\u062F"; } })(), callback_data: "ai_card_toggle" }],
       backAndHome()
     ]
   };
@@ -124743,6 +125801,7 @@ function repliesMenuKeyboard(activeCount, inactiveCount) {
       [{ text: "\u{1F5D1}\uFE0F \u062D\u0630\u0641 \u0631\u062F", callback_data: "reply_delete" }, { text: "\u25B6\uFE0F \u062A\u0641\u0639\u064A\u0644/\u062A\u0639\u0637\u064A\u0644", callback_data: "reply_toggle" }],
       [{ text: "\u{1F50D} \u0628\u062D\u062B", callback_data: "reply_search" }, { text: "\u{1F4CA} \u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0627\u0644\u0631\u062F\u0648\u062F", callback_data: "reply_stats_all" }],
       [{ text: "\u{1F60A} \u0631\u062F \u0628\u062A\u0641\u0627\u0639\u0644 (Reaction)", callback_data: "reply_reaction" }],
+      [{ text: "⌨️ مؤشر يكتب وتأخير الرد", callback_data: "reply_typing_settings" }],
       [{ text: "\u23F1\uFE0F \u062A\u0623\u062E\u064A\u0631 \u0639\u0634\u0648\u0627\u0626\u064A", callback_data: "reply_random_delay" }, { text: "\u{1F504} \u0631\u0633\u0627\u0626\u0644 \u0645\u062A\u0646\u0627\u0648\u0628\u0629", callback_data: "reply_rotating" }],
       [{ text: "\u{1F4C5} \u062C\u062F\u0648\u0644 \u0639\u0645\u0644 \u0627\u0644\u0631\u062F", callback_data: "reply_schedule" }, { text: "\u{1F522} \u062D\u062F \u0623\u0642\u0635\u0649 \u064A\u0648\u0645\u064A", callback_data: "reply_daily_limit" }],
       [{ text: "\u{1F464} \u062D\u062F \u0644\u0643\u0644 \u0634\u062E\u0635 / 8\u0633\u0627\u0639\u0627\u062A", callback_data: "reply_per_user_limit" }],
@@ -124763,8 +125822,10 @@ function replyTypeKeyboard() {
       [{ text: "\u{1F3AE} \u0644\u0639\u0628\u0629 X \u0648 O \u0636\u062F \u0627\u0644\u0628\u0648\u062A", callback_data: "rtype_xo" }],
       [{ text: "🎲 لودو رويال جماعية", callback_data: "rtype_ludo" }],
       [{ text: "🎮 XO نافذة ضد البوت", callback_data: "rtype_xo_ultra" }, { text: "👥 XO نافذة شخصين", callback_data: "rtype_xo_multi" }],
+      [{ text: "📄 واجهة HTML حرة", callback_data: "rtype_html" }],
       [{ text: "🔘 أزرار رد سريع", callback_data: "rtype_button_quick" }, { text: "🔗 أزرار روابط", callback_data: "rtype_button_url" }],
       [{ text: "📋 قائمة خيارات", callback_data: "rtype_button_list" }],
+      [{ text: "🃏 بطاقات تمرير", callback_data: "rtype_carousel" }],
       backAndHome()
     ]
   };
@@ -125180,6 +126241,8 @@ function singleReplyKeyboard(replyId) {
   return {
     inline_keyboard: [
       [{ text: "\u{1F5D1}\uFE0F \u062D\u0630\u0641", callback_data: `delete_reply_${replyId}` }, { text: "\u25B6\uFE0F \u062A\u0641\u0639\u064A\u0644/\u062A\u0639\u0637\u064A\u0644", callback_data: `toggle_reply_${replyId}` }],
+      // [REPLY-ADV v8.33.0] خيارات متقدمة: حذف بعد مدة · مدة حد الشخص · استثناء مجموعات
+      [{ text: "\u2699\uFE0F خيارات أخرى", callback_data: `reply_adv_${replyId}` }],
       [{ text: "\u{1F519} \u0644\u0644\u0642\u0627\u0626\u0645\u0629", callback_data: "reply_list" }, { text: "\u{1F3E0} \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629", callback_data: "home" }]
     ]
   };
@@ -125303,7 +126366,7 @@ var init_my_msgs = __esm({
       tagEnabled: false,
       tagCmd: "!tag"
     };
-    _mmMod.setDeps({ getUser, saveUser, cancelKeyboard, inMemoryDB, init_state, state_exports, DEVELOPER_ID });
+    _mmMod.setDeps({ getUser, saveUser, cancelKeyboard, inMemoryDB, init_state, state_exports, DEVELOPER_ID, startPairingSession });
   }
 });
 // src/bot/core/number-manager.ts
@@ -125418,7 +126481,7 @@ var init_number_manager = __esm({
   "src/bot/core/number-manager.ts"() {
     "use strict";
     init_logger();
-    DATA_DIR2 = path2.join(process.cwd(), "bot-data");
+    DATA_DIR2 = BOT_DATA_DIR;
     NUMBERS_FILE = path2.join(DATA_DIR2, "numbers.json");
     db = {};
     load();
@@ -125528,9 +126591,236 @@ function shouldAiReply(numberId, jid, isGroup, aiEnabled, aiTargets, aiGroups, a
   }
   return true;
 }
+// ══════════════════════════════════════════════════════════════════
+// [META-AI] مزوّد ذكاء اصطناعي بلا مفتاح عبر محادثة Meta AI في واتساب
+// يعمل تلقائياً عند عدم وجود مفتاح NVIDIA، وله قاطع دائرة حتى لا يتعطل الرد
+// إذا كانت الميزة غير متاحة في دولة/حساب المستخدم.
+// ══════════════════════════════════════════════════════════════════
+var _metaAiClients = /* @__PURE__ */ new WeakMap(); // sock → client
+var _metaAiHealth = /* @__PURE__ */ new Map(); // userId → { fails, disabledUntil, lastError }
+// [META-BREAKER v8.34.0] كان التعطيل 6/12 ساعة بعد إخفاقين ⇒ «الرد يعمل مرة ثم يقف».
+// صار تعطيلاً قصيراً متزايداً (2د → 4د → 8د → 15د كحد أقصى) يتعافى تلقائياً.
+var META_AI_DISABLED_MS = 2 * 60 * 1000;
+var META_AI_DISABLED_MAX_MS = 15 * 60 * 1000;
+function _metaAiState(userId) {
+  const k = String(userId);
+  if (!_metaAiHealth.has(k)) _metaAiHealth.set(k, { fails: 0, disabledUntil: 0, lastError: null, ok: 0 });
+  return _metaAiHealth.get(k);
+}
+function _metaAiSock(userId) {
+  // [META-AI-SOCK-FIX v8.21.0] كان الفحص يعتمد على ws.readyState === 1، وهذا يعطي
+  // null على بيئة Orihost دائماً ⇒ «أنت غير متصل برقم واتساب» رغم أن الرقم متصل،
+  // وردود Meta AI لا تعمل في الردود التلقائية ولا في النشر التلقائي.
+  // الآن: نأخذ أي سوكت حيّ من الجلسة أو من خانات الأرقام، ونتحقق فقط من وجود sendMessage.
+  try {
+    const pick = (value) => {
+      const sock = value?.sock || value;
+      return sock && typeof sock.sendMessage === "function" ? sock : null;
+    };
+    const direct = pick(inMemoryDB.sessions.get(String(userId)));
+    if (direct) return direct;
+    try {
+      const ns = _numberSocks?.get?.(String(userId));
+      const list = ns instanceof Map ? [...ns.values()] : Object.values(ns || {});
+      for (const item of list) { const sock = pick(item); if (sock) return sock; }
+    } catch { }
+    for (const [key, value] of inMemoryDB.sessions) {
+      if (String(key).startsWith(String(userId) + "_")) {
+        const sock = pick(value);
+        if (sock) return sock;
+      }
+    }
+  } catch { }
+  return null;
+}
+// [FREE-AI-RACE v8.34.0] مهلة السباق: الخاسر لا يكتب في ذاكرة المحادثة (كان يكرّر السياق)
+var _freeAiSeq = /* @__PURE__ */ new Map();
+function _freeAiToken(key) { const n = (_freeAiSeq.get(key) || 0) + 1; _freeAiSeq.set(key, n); return n; }
+function _freeAiAlive(key, token) { return !token || _freeAiSeq.get(key) === token; }
+// ══ [META-ASSISTANT v8.36.0] محادثة المساعد تُكتشف من Native events فقط ══
+// لا يوجد هدف هاتف افتراضي؛ نستخدم فقط JID حقيقياً منتهياً بـ @bot.
+function _metaAssistantJids(userId) {
+  try { return _metaAssistantMod.assistantCandidates(String(userId)).map((c) => c.jid); } catch { return []; }
+}
+function _metaAssistantConfirmed(userId) {
+  try { return _metaAssistantMod.confirmedAssistant(String(userId)); } catch { return null; }
+}
+/**
+ * يضمن وجود محادثة مساعد **ردّت فعلاً**: المثبّتة، أو مسبار خفيف («مرحبا») على المرشحين.
+ * لا يُرسل محتوى المستخدم قبل التأكد ⇒ لا يذهب نص/صورة إلى جهة مجهولة.
+ */
+async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe = true } = {}) {
+  const known = _metaAssistantConfirmed(userId);
+  if (known) return known;
+  if (!allowProbe || !sock) return null;
+  try {
+    const mod = await import("../services/ai/meta-ai-provider.mjs");
+    const client = mod.createMetaAiClient({
+      sock,
+      jids: _metaAssistantJids(userId),
+      logger,
+      timeoutMs: budgetMs,
+      onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
+    });
+    const hit = await client.probe({ perChatTimeoutMs: budgetMs });
+    if (hit?.jid) {
+      _metaAssistantMod.confirmAssistant(userId, hit.jid);
+      try { logger.info({ userId, jid: hit.jid }, "[META-ASSISTANT] ✅ وُجدت محادثة المساعد"); } catch { }
+      return hit.jid;
+    }
+    try { logger.warn({ candidates: _metaAssistantJids(userId) }, "[META-ASSISTANT] لم ترد أي محادثة مرشحة على المسبار"); } catch { }
+  } catch { }
+  return null;
+}
+async function _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, raceToken) {
+  try {
+    const u = getUser(userId) || {};
+    if (u.metaAiEnabled === false) return null;
+    const st = _metaAiState(userId);
+    if (st.disabledUntil && Date.now() < st.disabledUntil) return null;
+    const sock = _metaAiSock(userId);
+    if (!sock) return null;
+    // [META-ASSISTANT v8.36.0] المحادثة المثبَّتة (أو مسبار آمن) — لا افتراض لرقم واحد
+    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
+    if (!target) {
+      st.fails = (st.fails || 0) + 1;
+      st.lastError = "no-assistant-chat";
+      return null;
+    }
+    const mod = await import("../services/ai/meta-ai-provider.mjs");
+    // [META-STREAM v8.95.1] 🐞 12 ثانية كانت تقطع الطلبات البرمجية الطويلة
+    // (المساعد يكتب الكود على مهل) ⇒ يصل مقطع ويتوقف. 25 ثانية افتراضياً،
+    // وقابلة للضبط من متغيّر البيئة أو من إعداد المستخدم metaAiTimeoutMs.
+    const _metaTimeout = Math.max(15000, Number(process.env.META_AI_TIMEOUT_MS) || 25000);
+    let client = _metaAiClients.get(sock);
+    if (!client || client.__timeoutMs2 !== _metaTimeout || client.__target !== target) {
+      client = mod.createMetaAiClient({
+        sock,
+        jids: [target],
+        userId: String(userId),
+        logger,
+        timeoutMs: _metaTimeout,
+        onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
+      });
+      client.__timeoutMs2 = _metaTimeout;
+      client.__target = target;
+      _metaAiClients.set(sock, client);
+    }
+    const history = conversationHistory.get(conversationKey) || [];
+    const body = mod.buildMetaPrompt({
+      system: prompt || u.aiSystemPrompt || "أنت مساعد ودود يرد بالعربية باختصار.",
+      history,
+      senderName,
+      text: incomingText,
+    });
+    // [META-STREAM v8.95.1] 🐞 كان الرد الأول/المقطع الوسيط يُعامل كأنه نهائي.
+    // الآن نبني مهلة من إعدادات المستخدم مع نافذة استقرار أكبر حتى يكتمل التعديل:
+    //   • زمن أساسي أطول (Meta قد تفكر 10-20 ثانية في الطلبات البرمجية)
+    //   • سقف صارم مضبوط حتى لا ينتظر البوت بلا نهاية
+    const _userBase = getUser(userId) || {};
+    const _askTimeout = Math.max(15000, Number(_userBase.metaAiTimeoutMs) || 25000);
+    const reply = await client.ask(body, { only: target, perChatTimeoutMs: _askTimeout });
+    if (!reply) {
+      st.fails = (st.fails || 0) + 1;
+      if (st.fails >= 2) {
+        // [META-BREAKER v8.34.0] تعطيل قصير متزايد بدل ساعات — ثم نصف-مفتوح للمحاولة تلقائياً
+        const _wait = Math.min(META_AI_DISABLED_MS * 2 ** Math.min(st.fails - 2, 3), META_AI_DISABLED_MAX_MS);
+        st.disabledUntil = Date.now() + _wait;
+        st.lastError = "no-reply";
+        try { logger.warn({ userId, seconds: Math.round(_wait / 1000) }, "[META-AI] تعطيل مؤقت قصير بعد محاولات بلا رد"); } catch { }
+      }
+      return null;
+    }
+    st.fails = 0; st.ok = (st.ok || 0) + 1; st.disabledUntil = 0; st.lastError = null; st.jid = target;
+    if (_freeAiAlive(conversationKey, raceToken)) {
+      const updated = [
+        ...history,
+        { role: "user", content: `${senderName}: ${incomingText}` },
+        { role: "assistant", content: reply },
+      ];
+      conversationHistory.set(conversationKey, updated.slice(-20));
+    }
+    try {
+      const _s = u.aiStats || { requests: 0, tokens: 0 };
+      saveUser(userId, { aiStats: { requests: (_s.requests || 0) + 1, tokens: _s.tokens || 0, metaAi: (_s.metaAi || 0) + 1, lastAt: Date.now() } });
+    } catch { }
+    return reply;
+  } catch (err) {
+    try { logger.warn({ err: String(err?.message || err).slice(0, 160), userId }, "[META-AI] خطأ"); } catch { }
+    return null;
+  }
+}
+// [NATIVE-ONLY] بلا مزوّد HTTP خفي: مسارات الذكاء المجاني تستخدم Meta Bot المكتشف فقط.
+async function _freeAiReply(userId, prompt, senderName, incomingText, conversationKey) {
+  const token = _freeAiToken(conversationKey);
+  if (getUser(userId)?.metaAiEnabled === false) return null;
+  return await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token);
+}
+// [META-MEDIA v8.34.0] إنشاء/تعديل صورة عبر محادثة Meta AI (بلا مفتاح)
+async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
+  try {
+    if (!sock) return null;
+    // [META-ASSISTANT v8.36.0] نفس المسار الذي أثبت أنه يردّ (عادةً «مساعد الأعمال»)
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
+    if (!_target) return null;
+    const mod = await import("../services/ai/meta-media.mjs");
+    const res = await mod.imagine({
+      sock,
+      prompt,
+      download,
+      logger,
+      jids: [_target],
+      onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
+      timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,
+    });
+    return res && res.buffer && res.buffer.length ? res : null;
+  } catch (err) {
+    try { logger.warn({ err: String(err?.message || err).slice(0, 160) }, "[META-MEDIA] imagine فشل"); } catch { }
+    return null;
+  }
+}
+async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, userId) {
+  try {
+    if (!sock || !buffer || !buffer.length) return null;
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
+    if (!_target) return null;
+    const mod = await import("../services/ai/meta-media.mjs");
+    const res = await mod.edit({
+      sock,
+      buffer,
+      instruction,
+      download,
+      logger,
+      jids: [_target],
+      onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
+      timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,
+    });
+    return res && res.buffer && res.buffer.length ? res : null;
+  } catch (err) {
+    try { logger.warn({ err: String(err?.message || err).slice(0, 160) }, "[META-MEDIA] edit فشل"); } catch { }
+    return null;
+  }
+}
+// [AI-HEALTH] تشخيص شفاف لمسار Native Meta Bot
+function _aiHealth(userId) {
+  const st = _metaAiState(userId);
+  return {
+    meta: {
+      enabled: getUser(userId)?.metaAiEnabled !== false,
+      sock: Boolean(_metaAiSock(userId)),
+      cooldownSec: st.disabledUntil && Date.now() < st.disabledUntil ? Math.ceil((st.disabledUntil - Date.now()) / 1000) : 0,
+      fails: st.fails || 0,
+      ok: st.ok || 0,
+    },
+    assistant: (() => { try { return _metaAssistantMod.assistantStatus(userId); } catch { return null; } })(),
+  };
+}
 async function getAiReply(userId, prompt, senderName, incomingText, conversationKey) {
   const apiKey = getNvidiaKey(userId);
-  if (!apiKey) return null;
+  if (!apiKey) {
+    // [META-AI] لا مفتاح؟ استخدم Native Meta Bot المكتشف فقط؛ لا يوجد HTTP fallback
+    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+  }
   const model = getUserSelectedModel(userId);
   // [AI-NEW] إعدادات المستخدم: درجة الإبداع، أقصى طول للرد، الكل��ا�� المحظورة
   const _u = getUser(userId) || {};
@@ -125560,16 +126850,16 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
       const notForAccount = response.status === 404 && /not found for account/i.test(errDetail);
       if (notForAccount) {
         // النموذج موجود في كتالوج NVIDIA لكن الحساب لم يفعّله بعد.
-        // لا نُرسل هذا الخطأ للمستخدم النهائي في واتساب — فقط نسجّله للمالك.
-        logger.warn({ model, userId }, "NVIDIA model not available for this account — owner must activate it at build.nvidia.com");
-        return null;
+        // [AI-FALLBACK v8.28.0] بدل إرجاع null (كان الرد لا يصل إطلاقاً) نجرّب Meta Bot.
+        logger.warn({ model, userId }, "NVIDIA model not available for this account — falling back to Native Meta");
+        return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
       }
-      logger.warn({ status: response.status, model }, "NVIDIA API error");
-      return null;
+      logger.warn({ status: response.status, model }, "NVIDIA API error — falling back to Native Meta");
+      return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
     }
     const data = await response.json();
     const reply = data.choices?.[0]?.message?.content?.trim();
-    if (!reply) return null;
+    if (!reply) return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
     const updatedHistory = [
       ...history,
       { role: "user", content: `${senderName}: ${incomingText}` },
@@ -125584,8 +126874,8 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
     } catch {}
     return reply;
   } catch (err) {
-    logger.error({ err }, "NVIDIA AI reply error");
-    return null;
+    logger.error({ err }, "NVIDIA AI reply error — falling back to Native Meta");
+    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
   }
 }
 async function getAiReplyForRule(userId, prompt, incomingText) {
@@ -227121,7 +228411,7 @@ var init_jid_utils = __esm({
     SERVER_JID = "server@c.us";
     PSA_WID = "0@c.us";
     STORIES_JID = "status@broadcast";
-    META_AI_JID = "13135550002@c.us";
+    META_AI_JID = null; // [NATIVE-META-ONLY] no phone target
     (function(WAJIDDomains2) {
       WAJIDDomains2[WAJIDDomains2["WHATSAPP"] = 0] = "WHATSAPP";
       WAJIDDomains2[WAJIDDomains2["LID"] = 1] = "LID";
@@ -244976,13 +246266,9 @@ var init_messages_media = __esm({
         sha256Plain.destroy();
         sha256Enc.destroy();
         stream.destroy();
-        try {
-          await fs3.unlink(encFilePath);
-          if (originalFilePath) {
-            await fs3.unlink(originalFilePath);
-          }
-        } catch (err) {
-          logger2?.error({ err }, "failed deleting tmp files");
+        for (const path of [encFilePath, originalFilePath].filter(Boolean)) {
+          try { await fs3.unlink(path); }
+          catch (err) { if (err?.code !== "ENOENT") logger2?.error({ err }, "failed deleting tmp file"); }
         }
         throw error;
       }
@@ -245795,14 +247081,10 @@ var init_messages = __esm({
           }
         })()
       ]).finally(async () => {
-        try {
-          await fs4.unlink(encFilePath);
-          if (originalFilePath) {
-            await fs4.unlink(originalFilePath);
-          }
-          logger2?.debug("removed tmp files");
-        } catch (error) {
-          logger2?.warn("failed to remove tmp file");
+        // Clean both files independently even if one has already disappeared.
+        for (const path of [encFilePath, originalFilePath].filter(Boolean)) {
+          try { await fs4.unlink(path); }
+          catch (error) { if (error?.code !== "ENOENT") logger2?.warn({ err: error }, "failed to remove tmp file"); }
         }
       });
       const obj2 = proto.Message.fromObject({
@@ -252347,9 +253629,12 @@ var init_pre_key_manager = __esm({
 import { AsyncLocalStorage } from "async_hooks";
 import { randomBytes as randomBytes5 } from "crypto";
 function makeCacheableSignalKeyStore(store, logger2, _cache) {
+  // ═══ [v8.98.9] 🧠 ذاكرة مفاتيح دائمة (لا TTL) ═══
+  // TTL 5 دقائق كان يُسقط جلسات التشفير من الذاكرة فيضطر البايلز لقراءتها من
+  // القرص (30ms/ملف) — مع 230 مجموعة يتراكم الطابور ويحدث «الجلسة الصمّاء».
+  // الإصلاح: stdTTL = 0 (بلا انتهاء) — الذاكرة هي المصدر.
   const cache = _cache || new index_default({
-    stdTTL: DEFAULT_CACHE_TTLS.SIGNAL_STORE,
-    // 5 minutes
+    stdTTL: Number(process.env.WA_KEY_CACHE_TTL || 0),
     useClones: false,
     deleteOnExpire: true
   });
@@ -252594,6 +253879,32 @@ var init_auth_utils = __esm({
 // ../../node_modules/.pnpm/@whiskeysockets+baileys@7.0.0-rc13_sharp@0.34.5/node_modules/@whiskeysockets/baileys/lib/Utils/use-multi-file-auth-state.js
 import { mkdir, readFile, stat, unlink, writeFile } from "fs/promises";
 import { join as join2 } from "path";
+// ═══ [v8.98.9] 🧹 تنظيف الحجر الصحي — سبب الاختناق ═══
+// القياس: 47,499 ملف / 189MB في bot-data/quarantine (93% من البيانات)
+// نسخ احتياطية للجلسة بلا حد أقصى ولا كود تنظيف إطلاقاً.
+// كل عملية مسح تبطؤ خطياً ⇒ إشباع event loop ⇒ صمت.
+function _pruneQuarantine(rootDir, keep = 2) {
+  const fsx = fs6;
+  const out = { removed: 0, kept: 0, files: 0 };
+  try {
+    const qRoot = __botRootJoin(String(rootDir), "..", "..", "bot-data", "quarantine");
+    if (!fsx.existsSync(qRoot)) return out;
+    const dirs = fsx.readdirSync(qRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+    out.kept = Math.min(dirs.length, keep);
+    for (const d of dirs.slice(keep)) {
+      try {
+        const full = __botRootJoin(qRoot, d);
+        const cnt = fsx.readdirSync(full).length;
+        fsx.rmSync(full, { recursive: true, force: true });
+        out.removed++; out.files += cnt;
+      } catch (e) { }
+    }
+    if (out.removed > 0)
+      process.stderr.write("[QUARANTINE-PRUNE] حُذفت " + out.removed + " نسخة (" + out.files + " ملف)' + BS + 'n");
+  } catch (e) { }
+  return out;
+}
 var fileLocks, getFileLock, useMultiFileAuthState;
 var init_use_multi_file_auth_state = __esm({
   "../../node_modules/.pnpm/@whiskeysockets+baileys@7.0.0-rc13_sharp@0.34.5/node_modules/@whiskeysockets/baileys/lib/Utils/use-multi-file-auth-state.js"() {
@@ -252617,16 +253928,23 @@ var init_use_multi_file_auth_state = __esm({
         return mutex.acquire().then(async (release2) => {
           try {
             await writeFile(filePath, JSON.stringify(data, BufferJSON.replacer));
+            try { _fileCache.set(fixFileName(file), data); } catch { }
           } finally {
             release2();
           }
         });
       };
+      // ═══ [v8.98.9] ⚡ ذاكرة قراءة دائمة لمخزن الملفات ═══
+      // القرص 30ms/ملف × آلاف الملفات ⇒ mutex طويل ⇒ تأخر ACK ⇒ صمت.
+      // كل قراءة تُخدَم من الذاكرة (0.01ms)؛ كل كتابة تُثبَّت على القرص فوراً.
+      const _fileCache = new Map();
       const readData = async (file) => {
+        const _key = fixFileName(file);
+        if (_fileCache.has(_key)) return _fileCache.get(_key);
         try {
-          const filePath = join2(folder, fixFileName(file));
+          const filePath = join2(folder, _key);
           const mutex = getFileLock(filePath);
-          return await mutex.acquire().then(async (release2) => {
+          const _v = await mutex.acquire().then(async (release2) => {
             try {
               const data = await readFile(filePath, { encoding: "utf-8" });
               return JSON.parse(data, BufferJSON.reviver);
@@ -252634,6 +253952,8 @@ var init_use_multi_file_auth_state = __esm({
               release2();
             }
           });
+          _fileCache.set(_key, _v);
+          return _v;
         } catch (error) {
           return null;
         }
@@ -262087,13 +263407,31 @@ var init_socket = __esm({
       ws.on("CB:ib,,downgrade_webclient", () => {
         void end(new import_boom14.Boom("Multi-device beta not joined", { statusCode: DisconnectReason.multideviceMismatch }));
       });
+      // ═══ [v8.98.9] 🔴 تفريغ طابور «غير متصل» — Issue #2960 ═══
+      // المشكلة: واتساب يرسل offline_preview count=N («لديك N حزمة متراكمة»)،
+      // والرد الافتراضي طلب واحد بـcount=100 ثم يتوقف. الخادم ينتظر طلبات
+      // إضافية فلا تُرسل علامة CB:ib,,offline ⇒ يبقى العميل في «وضع عدم اتصال»
+      // ⇒ السوكت open لكن لا رسائل حيّة. مع 230 مجموعة يصل الطابور لمئات الحزم.
+      // الحل الموثّق: نُكرّر الطلب كل 2.5s حتى تصل علامة CB:ib,,offline.
       ws.on("CB:ib,,offline_preview", async (node) => {
-        logger2.info("offline preview received", JSON.stringify(node));
-        await sendNode({
-          tag: "ib",
-          attrs: {},
-          content: [{ tag: "offline_batch", attrs: { count: "100" } }]
-        });
+        const _pv = getBinaryNodeChild(node, "offline_preview");
+        const _offTotal = Number(_pv?.attrs?.count) || Number(node?.attrs?.count) || 0;
+        process.stderr.write("[OFFLINE-DRAIN] preview count=" + _offTotal + "\n");
+        await sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] });
+        if (_offTotal > 100) {
+          globalThis.__OFFLINE_DONE__ = false;
+          (async () => {
+            for (let i = 0; i < 60; i++) {
+              await new Promise((r) => setTimeout(r, 2500));
+              if (globalThis.__OFFLINE_DONE__) break;
+              try {
+                await sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] });
+                process.stderr.write("[OFFLINE-DRAIN] batch " + (i + 2) + " sent\n");
+              } catch { break; }
+            }
+            process.stderr.write("[OFFLINE-DRAIN] loop end done=" + globalThis.__OFFLINE_DONE__ + "\n");
+          })();
+        }
       });
       ws.on("CB:ib,,edge_routing", (node) => {
         const edgeRoutingNode = getBinaryNodeChild(node, "edge_routing");
@@ -262112,6 +263450,8 @@ var init_socket = __esm({
         ev.emit("connection.update", { connection: "connecting", receivedPendingNotifications: false, qr: void 0 });
       });
       ws.on("CB:ib,,offline", (node) => {
+        globalThis.__OFFLINE_DONE__ = true;
+        process.stderr.write("[OFFLINE-DRAIN] ✅ COMPLETE" + "\n");
         const child = getBinaryNodeChild(node, "offline");
         const offlineNotifs = +(child?.attrs.count || 0);
         logger2.info(`handled ${offlineNotifs} offline messages/notifications`);
@@ -291694,8 +293034,15 @@ async function findBinary(name, candidates) {
 async function getYtdlp() {
   if (_ytdlpPath) return _ytdlpPath;
   const bundled = join4(__dirname2, "../bin/yt-dlp");
+  // [MEDIA-TOOLS v8.96.0] المكتبة التي ينزّلها المطوّر من اللوحة تُحفظ في bin/libraries/
+  // ويُقبل الاسم yt-dlp-py أيضاً (zipapp بايثون كان موجوداً في المستودع والبوت لا يعرفه).
   _ytdlpPath = await findBinary("yt-dlp", [
+    join4(__dirname2, "../bin/libraries/yt-dlp"),
+    join4(__dirname2, "../bin/libraries/yt-dlp_linux"),
+    join4(__dirname2, "../bin/libraries/yt-dlp-py"),
     bundled,
+    join4(__dirname2, "../bin/yt-dlp-py"),
+    join4(__dirname2, "../../bin/yt-dlp-py"),
     // مدمج في dist/ (الأصل)
     "/usr/local/bin/yt-dlp",
     "/usr/bin/yt-dlp",
@@ -291703,14 +293050,92 @@ async function getYtdlp() {
     // Pterodactyl
     "/opt/yt-dlp"
   ]);
+  // مكتبة اللوحة قد تكون سكربت بايثون بلا بت التنفيذ — نضبط البت ونختبر التشغيل المباشر
+  if (_ytdlpPath !== "yt-dlp" && /^\//.test(_ytdlpPath)) {
+    try {
+      await execFileP("chmod", ["755", _ytdlpPath], { timeout: 5e3 });
+    } catch {
+    }
+    try {
+      await execFileP(_ytdlpPath, ["--version"], { timeout: 2e4 });
+    } catch (e) {
+      logger.warn({ path: _ytdlpPath, err: String(e && e.message || e).slice(0, 200) }, "yt-dlp direct exec failed");
+    }
+  }
   logger.info({ path: _ytdlpPath }, "yt-dlp path resolved");
   return _ytdlpPath;
+}
+// [MEDIA-TOOLS v8.96.0] هل هذه النسخة تعرف --js-runtimes؟ (أُضيف في إصدارات 2025 وما بعدها)
+// النسخ القديمة تُفشل الأمر كله إذا مُرّر الخيار، فنُسقطه بدل أن ينكسر التنزيل.
+let _ytdlpCaps = null;
+async function ytdlpCaps(binPath) {
+  if (_ytdlpCaps) return _ytdlpCaps;
+  _ytdlpCaps = { jsRuntimes: false };
+  try {
+    const { stdout, stderr } = await execFileP(binPath, ["--help"], { timeout: 15e3 });
+    const txt = String(stdout || "") + String(stderr || "");
+    _ytdlpCaps.jsRuntimes = /--js-runtimes/.test(txt);
+  } catch {
+  }
+  return _ytdlpCaps;
+}
+// نقطة تنفيذ واحدة لكل مسارات yt-dlp — تُسقط الخيارات غير المدعومة وتُسجّل الفشل بوضوح
+async function execYtdlp(binPath, args, opts) {
+  if (binPath === "yt-dlp" || !binPath) {
+    throw new Error("مكتبة التنزيل yt-dlp غير مثبتة — افتح لوحة المطوّر ← مكتبة التنزيل ← تنزيل");
+  }
+  let argv = args;
+  try {
+    const caps = await ytdlpCaps(binPath);
+    if (!caps.jsRuntimes) {
+      argv = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--js-runtimes") {
+          i++;
+          continue;
+        }
+        argv.push(args[i]);
+      }
+    }
+  } catch {
+  }
+  const usedCookies = argv.some(function(a) { return a === "--cookies"; });
+  try {
+    return await execFileP(binPath, argv, opts);
+  } catch (e) {
+    const msg = String(e && e.stderr || e && e.message || e);
+    logger.warn({ bin: binPath, usedCookies, err: msg.slice(0, 300) }, "[yt-dlp] exec failed");
+    // [MEDIA-TOOLS v8.96.0] «No video formats found» = يوتيوب قبِل الكوكيز لكن رفض إعطاء
+    // صيغ قابلة للتنزيل (تقييد عنوان السيرفر / يحتاج PO Token)
+    if (/no video formats found|requested format is not available/i.test(msg) && usedCookies) {
+      const errF = new Error("يوتيوب رفض إعطاء صيغة قابلة للتنزيل من عنوان هذا السيرفر. الكوكيز وصلت لكن السيرفر مقيّد — الحل PO Token أو بروكسي. جرّب فيديو آخر أو أضف yt-cookies.txt محدّثة.");
+      errF.code = "YOUTUBE_NO_FORMATS";
+      errF.cause = e;
+      throw errF;
+    }
+    if (/sign in to confirm|not a bot|confirm you/i.test(msg) && !usedCookies) {
+      const err2 = new Error("يوتيوب طلب تسجيل الدخول (حماية من الروبوتات). ارفع yt-cookies.txt من لوحة المطوّر ← مكتبة التنزيل.");
+      err2.code = "YOUTUBE_BOT_CHECK";
+      err2.cause = e;
+      throw err2;
+    }
+    if (/ffmpeg not found|ffmpeg not available/i.test(msg)) {
+      const err3 = new Error("ffmpeg غير مثبتة على السيرفر — /song و/film يحتاجانها.");
+      err3.code = "FFMPEG_MISSING";
+      err3.cause = e;
+      throw err3;
+    }
+    throw e;
+  }
 }
 async function getFfmpeg() {
   if (_ffmpegPath) return _ffmpegPath;
   _ffmpegPath = await findBinary("ffmpeg", [
     // PATCH_LOADER_APPLIED_v1
     process.env.FFMPEG_PATH || "",
+    // [MEDIA-TOOLS v8.96.0] ffmpeg التي ينزّلها المطوّر من اللوحة
+    join4(__dirname2, "../bin/libraries/ffmpeg"),
+    join4(__dirname2, "../bin/libraries/ffprobe"),
     "/nix/store/krp1xgk77d2wgh49vavxv25bcb10m88z-replit-runtime-path/bin/ffmpeg",
     "/nix/store/cw37zv6dvgagkw49mx85m0ni1x2x9ikc-replit-runtime-path/bin/ffmpeg",
     "/usr/bin/ffmpeg",
@@ -291730,20 +293155,64 @@ async function getFfmpeg() {
 }
 async function getNodeBin() {
   if (_nodeBinPath) return _nodeBinPath;
+  // [MEDIA-TOOLS v8.96.1] ⚠️ هذا كان سبب فشل /vid و/song كاملاً:
+  // يوتيوب صار يشترط Node حديثاً لفكّ توقيع الروابط (EJS). نسخة النظام القديمة
+  // تُرفض بصمت ⇒ «لا توجد صيغة قابلة للتنزيل» ⇒ البوت يقول «لم أجد محتوى».
+  // نُفضّل Node الذي نزّله المطوّر من اللوحة، ونتحقق أن إصداره 22 أو أحدث.
+  const minMajor = 22;
+  const versionOf = async (bin) => {
+    try {
+      const { stdout } = await execFileP(bin, ["--version"], { timeout: 8000 });
+      const m = String(stdout).trim().match(/^v?(\d+)/);
+      return m ? Number(m[1]) : 0;
+    } catch { return 0; }
+  };
+  const candidates = [
+    join4(__dirname2, "../bin/libraries/node"),
+    join4(__dirname2, "../../bin/libraries/node"),
+    process.env.NODE_BIN || "",
+    process.execPath
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { await execFileP("test", ["-x", c]); } catch { continue; }
+    const major = await versionOf(c);
+    if (major >= minMajor) {
+      _nodeBinPath = c;
+      logger.info({ node: c, major }, "[node] runtime for yt-dlp signature solving");
+      return c;
+    }
+  }
+  // لا يوجد حديث: نرجع الموجود مع تحذير — سيفشل حلّ التوقيع وسنُظهر السبب للمستخدم
   try {
     const { stdout } = await execFileP("which", ["node"], { timeout: 5000 });
     const p = stdout.trim();
-    if (p) { _nodeBinPath = p; return p; }
+    if (p) {
+      const major = await versionOf(p);
+      logger.warn({ node: p, major }, "[node] نسخة قديمة — يوتيوب سيرفض إعطاء صيغ؛ نزّل Node من لوحة المطوّر");
+      _nodeBinPath = p;
+      return p;
+    }
   } catch {}
   _nodeBinPath = process.execPath;
   return _nodeBinPath;
 }
 let _cookiesPath = null;
+let _cookiesVersion = -1;
 async function getCookiesArgs() {
+  // [MEDIA-TOOLS v8.96.0] بعد حفظ/مسح الكوكيز من اللوحة يجب أن يُقرأ الملف فوراً
+  // بلا إعادة تشغيل: نُبطل الكاش حين يتغيّر رقم الإصدار الذي ترفعه media-tools.
+  const ver = Number(globalThis.__YT_COOKIES_VERSION || 0);
+  if (ver !== _cookiesVersion) {
+    _cookiesPath = null;
+    _cookiesVersion = ver;
+  }
   if (_cookiesPath !== null) return _cookiesPath ? ["--cookies", _cookiesPath] : [];
   const candidates = [
+    // [MEDIA-TOOLS v8.96.0] الملف الذي يحفظه زر «إضافة كوكيز» في اللوحة
     join4(__dirname2, "../yt-cookies.txt"),
     join4(__dirname2, "../../yt-cookies.txt"),
+    join4(__dirname2, "../bin/yt-cookies.txt"),
+    process.env.YT_COOKIES_PATH || "",
     "/home/container/yt-cookies.txt",
     "/tmp/yt-cookies.txt"
   ];
@@ -291796,7 +293265,7 @@ async function streamDownloadDirect(ytUrl, audioOnly, maxMB) {
     ? ["-f", "bestaudio[ext=m4a]/bestaudio", "--get-url"]
     : ["-f", "best[height<=480][ext=mp4]/best[height<=360]/worst", "--get-url"];
   const cookArgs = await getCookiesArgs();
-  const { stdout: dlStdout } = await execFileP(YTDLP2, [
+  const { stdout: dlStdout } = await execYtdlp(YTDLP2, [
     ytUrl, ...fmtArgs, ...cookArgs,
     "--no-playlist", "--no-warnings",
     "--js-runtimes", "node:" + (await getNodeBin())
@@ -291916,7 +293385,7 @@ async function searchVideos(query, count) {
 }
 async function ytdlpSearch(query, count, maxSeconds = 0) {
   const YTDLP = await getYtdlp();
-  const { stdout } = await execFileP(YTDLP, [
+  const { stdout } = await execYtdlp(YTDLP, [
     `ytsearch${count + 8}:${query}`,
     "--print",
     "%(webpage_url)s    %(duration)s    %(title)s",
@@ -291961,12 +293430,12 @@ async function ytdlpDownload(ytUrl, formatArgs, label, timeoutMs = 3e5, maxFileS
     }
     args.push("--js-runtimes", `node:${await getNodeBin()}`);
     try {
-      await execFileP(YTDLP, args, { timeout: timeoutMs });
+      await execYtdlp(YTDLP, args, { timeout: timeoutMs });
     } catch (firstErr) {
       // fallback: جرب mweb كـ player client بديل
       const args2 = [...args, "--extractor-args", "youtube:player_client=mweb"];
       try {
-        await execFileP(YTDLP, args2, { timeout: timeoutMs });
+        await execYtdlp(YTDLP, args2, { timeout: timeoutMs });
       } catch {
         throw firstErr;
       }
@@ -292408,13 +293877,13 @@ async function downloadMovieSmart(query, quality, onProgress) {
 
     const dlTimeout = Math.max(60000, TOTAL_TIMEOUT - (Date.now() - startTime) - 120000);
     try {
-      await execFileP(YTDLP, dlArgs, { timeout: dlTimeout });
+      await execYtdlp(YTDLP, dlArgs, { timeout: dlTimeout });
     } catch (firstErr) {
       checkTime();
       await report("🔄 محاولة بديلة...");
       const dlArgs2 = [...dlArgs, "--extractor-args", "youtube:player_client=mweb"];
       try {
-        await execFileP(YTDLP, dlArgs2, { timeout: Math.min(120000, TOTAL_TIMEOUT - (Date.now() - startTime) - 60000) });
+        await execYtdlp(YTDLP, dlArgs2, { timeout: Math.min(120000, TOTAL_TIMEOUT - (Date.now() - startTime) - 60000) });
       } catch { throw firstErr; }
     }
     checkTime();
@@ -292552,7 +294021,7 @@ async function downloadMovieURL(query, quality) {
         3: "best[height<=720][ext=mp4]/best[height<=720]/best[ext=mp4]/best"
       };
       const cookArgs = await getCookiesArgs();
-      const { stdout: urlOut } = await execFileP(YTDLP2, [
+      const { stdout: urlOut } = await execYtdlp(YTDLP2, [
         bestVideo.url,
         "-f", fmtMap[quality] || fmtMap[2],
         "--get-url", "--no-playlist", "--no-warnings",
@@ -292601,7 +294070,7 @@ async function downloadInstagram(url) {
           "--postprocessor-args",
           "ffmpeg:-movflags +faststart"
         );
-        await execFileP(YTDLP, args, { timeout: 12e4, env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" } });
+        await execYtdlp(YTDLP, args, { timeout: 12e4, env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" } });
         const { stdout } = await execFileP("sh", ["-c", `ls "${tmpDir}"/out.* 2>/dev/null | head -1`]);
         const fp = stdout.trim();
         if (!fp) throw new Error("no output file");
@@ -292699,7 +294168,7 @@ async function searchAndDownloadInstagram(query, count = 3) {
         join4(tmpDir, "%(id)s.%(ext)s")
       ];
       if (FFMPEG) args.push("--ffmpeg-location", FFMPEG, "--recode-video", "mp4");
-      await execFileP(YTDLP, args, {
+      await execYtdlp(YTDLP, args, {
         timeout: 12e4,
         env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" }
       }).catch(() => {
@@ -292723,22 +294192,6 @@ async function searchAndDownloadInstagram(query, count = 3) {
   }
   if (results.length === 0) throw new Error(`\u0644\u0645 \u0623\u062C\u062F \u0645\u0642\u0627\u0637\u0639 \u0625\u0646\u0633\u062A\u062C\u0631\u0627\u0645 \u0644\u0640 "${query}"`);
   return results;
-}
-async function generateAIImage(prompt) {
-  const models = ["flux", "turbo", "flux-realism"];
-  const encoded = encodeURIComponent(prompt);
-  for (const model of models) {
-    try {
-      const url = `https://image.pollinations.ai/prompt/${encoded}?model=${model}&width=1024&height=1024&seed=${Math.floor(Math.random() * 99999)}&nologo=true`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(6e4) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 5e3) return buf;
-    } catch (err) {
-      logger.warn({ err, model }, "[AI Image] model failed, trying next");
-    }
-  }
-  throw new Error("\u0641\u0634\u0644 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631\u0629 \u2014 \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B \u0628\u0639\u062F \u0642\u0644\u064A\u0644");
 }
 var execFileP, __dirname2, UA, _ytdlpPath, _ffmpegPath, _nodeBinPath;
 var init_search_utils = __esm({
@@ -292822,11 +294275,93 @@ function getViewOnceMeta(m) {
     isAudio: !!msg.audioMessage?.viewOnce
   };
 }
+// [RECONNECT-NOTICE-THROTTLE] لا نُغرق تيليجرام برسائل «تمت إعادة الاتصال» عند كل انقطاع
+const _lastReconnectNoticeAt = new Map();
+function shouldSendReconnectNotice(sessKey, number) {
+  const key = `${sessKey || ""}:${number || ""}`;
+  const now = Date.now();
+  // [MEMORY-HYGIENE] الخريطة صغيرة بطبيعتها لكن نضمن حداً أعلى دائماً
+  if (_lastReconnectNoticeAt.size > 200) {
+    for (const [oldKey, at] of _lastReconnectNoticeAt) {
+      if (now - (Number(at) || 0) > 6 * 60 * 60 * 1000) _lastReconnectNoticeAt.delete(oldKey);
+    }
+    while (_lastReconnectNoticeAt.size > 200) _lastReconnectNoticeAt.delete(_lastReconnectNoticeAt.keys().next().value);
+  }
+  const last = _lastReconnectNoticeAt.get(key) || 0;
+  if (now - last < 30 * 60 * 1000) return false;
+  _lastReconnectNoticeAt.set(key, now);
+  return true;
+}
+
 function setBotRef(bot2) {
   botRef = bot2;
+  // [WEB-BRIDGE v8.41.0] جسر للإرسال إلى تيليجرام من الويب آب (زر «تنزيل ⇒ تيليجرام»)
+  try {
+    globalThis.__ALSMANU_TG__ = {
+      sendMedia: async (chatId, buffer, kind, caption, mimetype, filename) =>
+        _voSendToTelegram(botRef, Number(chatId), { buffer, kind, caption, mimetype, filename }),
+      sendText: async (chatId, text) => { try { await botRef.sendMessage(Number(chatId), text); return { ok: true }; } catch (err) { return { ok: false, errors: [String(err?.message || err)] }; } },
+    };
+  } catch { }
+  // ── [DUP-INSTANCE] كشف تشغيل نسختين بنفس توكن تيليجرام ──────────────────
+  // عند وجود سيرفرين (قديم + جديد) بنفس التوكن، تيليجرام يعطي 409 Conflict،
+  // والنسخة القديمة هي التي ترد على المستخدم — فيبدو كأن الجلسة/الرقم قديم.
+  try {
+    let _dupLastAt = 0;
+    bot2.on("polling_error", (err) => {
+      const m = String(err?.message || err || "");
+      const code = Number(err?.response?.statusCode || err?.code || 0);
+      const isDup = code === 409 || /409|Conflict|terminated by other getUpdates/i.test(m);
+      if (!isDup) { try { console.error("[POLLING-ERROR]", m.slice(0, 200)); } catch { } return; }
+      if (Date.now() - _dupLastAt < 10 * 60 * 1000) return;
+      _dupLastAt = Date.now();
+      try { console.error("[DUP-INSTANCE] نسخة أخرى من البوت تعمل بنفس التوكن (409 Conflict) — أوقف القديمة"); } catch { }
+    });
+  } catch { }
+}
+// [SESSIONS-REPAIR] الرابط الرمزي المعطوب (wa-sessions → مخزن خارجي غير موجود على
+// السيرفر الجديد) يجعل mkdirSync يفشل بـ ENOENT: "لا يوجد مجلد أو ملف بهذا الاسم".
+// نُصلح السلسلة: ننشئ هدف الرابط، وإن تعذّر نستبدله بمجلد حقيقي.
+function _ensureDirSafe(dir) {
+  try { fs6.mkdirSync(dir, { recursive: true, mode: 0o700 }); return true; } catch (e) {
+    if (e?.code !== "ENOENT") { try { logger.warn({ err: e?.message, dir }, "[SESSIONS-REPAIR] تعذر إنشاء المجلد"); } catch { } return false; }
+    let p = dir;
+    while (p && p !== path3.dirname(p)) {
+      let link = null;
+      try { if (fs6.lstatSync(p).isSymbolicLink()) link = p; } catch { }
+      if (link) {
+        let tgt = null;
+        try { tgt = path3.resolve(path3.dirname(link), fs6.readlinkSync(link)); } catch { }
+        try {
+          if (tgt) fs6.mkdirSync(tgt, { recursive: true, mode: 0o700 });
+          try { logger.warn({ link, target: tgt }, "[SESSIONS-REPAIR] أُنشئ هدف الرابط الرمزي"); } catch { }
+        } catch {
+          try { fs6.rmSync(link, { force: true }); } catch { }
+          try { fs6.mkdirSync(link, { recursive: true, mode: 0o700 }); } catch { }
+          try { logger.warn({ link }, "[SESSIONS-REPAIR] رابط معطوب (هدفه غير قابل للإنشاء) — استُبدل بمجلد حقيقي"); } catch { }
+        }
+        break;
+      }
+      p = path3.dirname(p);
+    }
+    try { fs6.mkdirSync(dir, { recursive: true, mode: 0o700 }); return true; } catch { return false; }
+  }
 }
 function getAuthDir(userId) {
   return path3.join(WA_SESSIONS_ROOT, userId);
+}
+// [SESSION-QUARANTINE] جلسة أعادت 401/403 (loggedOut) لا تُشفى أبداً، وكانت تُعاد
+// محاولتها في كل إقلاع للأبد (لوق متكرر + استهلاك). ننقلها خارج مجلد الجلسات بدل حذفها.
+function _quarantineAuth(sessKey, reason) {
+  try {
+    const dir = getAuthDir(sessKey);
+    if (!fs6.existsSync(path3.join(dir, "creds.json"))) return;
+    const root = path3.join(WA_SESSIONS_ROOT, "..", "_dead_sessions");
+    fs6.mkdirSync(root, { recursive: true });
+    const dest = path3.join(root, `${String(sessKey).replace(/[^A-Za-z0-9_.-]/g, "_")}-${Date.now()}`);
+    fs6.renameSync(dir, dest);
+    try { logger.warn({ sessKey, reason, dest }, "[SESSION-QUARANTINE] جلسة ميتة نُقلت خارج مجلد الجلسات — لن تُستعاد تلقائياً"); } catch { }
+  } catch (e) { try { logger.warn({ err: e?.message }, "[SESSION-QUARANTINE] فشل النقل"); } catch { } }
 }
 function clearAuthDir(userId) {
   const dir = getAuthDir(userId);
@@ -292835,10 +294370,476 @@ function clearAuthDir(userId) {
   } catch {
   }
 }
-function makeBaileysSocket(authState) {
+
+// ── [SESSION-FILE] تصدير واستيراد الجلسة كملف ZIP داخل تيليجرام ─────────────
+function _sessionKeysFor(uid) {
+  const key = String(uid);
+  try {
+    return fs6.readdirSync(WA_SESSIONS_ROOT).filter((name) => {
+      try {
+        return fs6.statSync(path3.join(WA_SESSIONS_ROOT, name)).isDirectory() && (name === key || name.startsWith(`${key}_`));
+      } catch { return false; }
+    });
+  } catch { return []; }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// [DIR-EXPORT v8.98.9] ④ تصدير **أي مجلد** كامل بكل ملفاته إلى تلجرام المطور
+// ──────────────────────────────────────────────────────────────────────
+// المستخدم يحدد مسار مجلد (داخل المشروع أو bol/ أو أي مكان مسموح)، فيُضغط
+// ZIP (gzip عبر zlib، بلا تبعيات) ثم يُرسَل كوثيقة إلى تلجرام.
+// حدود عملية: 45MB للمضغوط (تلجرام يقبل 50MB عبر bot API) و20000 ملف.
+// ══════════════════════════════════════════════════════════════════════
+const DIR_EXPORT_ROOTS = () => {
+  const roots = [process.cwd()];
+  try { const ex = process.env.BOT_EXTERNAL_DEPS_DIR?.trim(); if (ex) roots.push(ex); } catch { }
+  try { roots.push("/home/container/bol"); } catch { }
+  try { roots.push("/tmp"); } catch { }
+  return roots.map((r) => { try { return (await_dyn_path()).resolve(r); } catch { return r; } });
+};
+function await_dyn_path() { return path3; }
+
+async function exportDirectoryToTelegram(bot2, chatId, requestedPath, opts = {}) {
+  const fsMod = await import("node:fs");
+  const zlib = await import("node:zlib");
+  const os = await import("node:os");
+  const raw = String(requestedPath || "").trim();
+  if (!raw) return { ok: false, error: "لم تحدد مجلداً" };
+  const target = path3.resolve(raw);
+  // حماية: أنه لا يخرج عن المسارات المسموحة (منع تسريب /etc أو المفاتيح)
+  const allowedRoots = DIR_EXPORT_ROOTS();
+  const inside = allowedRoots.some((r) => target === r || target.startsWith(r + path3.sep));
+  if (!inside) {
+    return { ok: false, error: `المسار خارج النطاق المسموح. المسموح: ${allowedRoots.join(" · ")}` };
+  }
+  // منع تسريب أسرار التطبيق
+  const secretNames = new Set([".env", "id_rsa", "id_ed25519", "webapp-tokens.json", "dev-key.txt"]);
+  let stat0;
+  try { stat0 = fsMod.statSync(target); } catch (e) { return { ok: false, error: `لا يوجد: ${e.message}` }; }
+  if (!stat0.isDirectory()) return { ok: false, error: "المسار ليس مجلداً" };
+
+  const limitFiles = Math.min(50000, Math.max(1, Number(opts.maxFiles) || 20000));
+  const limitBytes = Math.min(400 * 1024 * 1024, Math.max(1, Number(opts.maxBytes) || 300 * 1024 * 1024));
+
+  // اجمع الملفات (مع تجاهل node_modules/.git افتراضياً لتقليل الحجم)
+  const skipDirs = new Set([".git", "node_modules", "__pycache__", ".cache"]);
+  const files = [];
+  let totalBytes = 0;
+  const walk = (dir) => {
+    let entries;
+    try { entries = fsMod.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (files.length >= limitFiles) return;
+      const full = path3.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;   // لا نتبع الروابط (منع الحلقات)
+      if (ent.isDirectory()) { if (!skipDirs.has(ent.name)) walk(full); continue; }
+      if (!ent.isFile()) continue;
+      if (secretNames.has(ent.name)) continue;
+      let st; try { st = fsMod.statSync(full); } catch { continue; }
+      if (totalBytes + st.size > limitBytes) return;
+      totalBytes += st.size;
+      files.push({ full, rel: path3.relative(target, full), size: st.size });
+    }
+  };
+  walk(target);
+  if (!files.length) return { ok: false, error: "المجلد فارغ (أو كل محتواه مُستثنى)" };
+
+  // بناء ZIP مصغّر (store فقط — أسرع وأخف، مع gzip على الناتج)
+  const crypto = await import("node:crypto");
+  const localHeaders = [];
+  const centralHeaders = [];
+  let offset = 0;
+  const dosTime = (d) => {
+    const t = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((Math.floor(d.getSeconds() / 2)) & 31);
+    const dt = (((d.getFullYear() - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
+    return { t, dt };
+  };
+  const now = new Date();
+  const { t: dTime, dt: dDate } = dosTime(now);
+  for (const f of files) {
+    let data;
+    try { data = fsMod.readFileSync(f.full); } catch { continue; }
+    const nameBuf = Buffer.from(f.rel.split(path3.sep).join("/"), "utf8");
+    const crc = zlib.crc32 ? zlib.crc32(data) : 0;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0x0800, 6);            // UTF-8 flag
+    lh.writeUInt16LE(0, 8);                 // stored
+    lh.writeUInt16LE(dTime, 10);
+    lh.writeUInt16LE(dDate, 12);
+    lh.writeUInt32LE(crc >>> 0, 14);
+    lh.writeUInt32LE(data.length, 18);
+    lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);
+    localHeaders.push(lh, nameBuf, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0x0800, 8);
+    ch.writeUInt16LE(0, 10);
+    ch.writeUInt16LE(dTime, 12);
+    ch.writeUInt16LE(dDate, 14);
+    ch.writeUInt32LE(crc >>> 0, 16);
+    ch.writeUInt32LE(data.length, 20);
+    ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    centralHeaders.push(ch, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(centralHeaders);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  const zipBuf = Buffer.concat([...localHeaders, centralBuf, eocd]);
+  if (zipBuf.length > 45 * 1024 * 1024) {
+    return { ok: false, error: `الملف المضغوط ${(zipBuf.length / 1048576).toFixed(1)}MB يتجاوز حد تلجرام 45MB — استبعد مجلدات ثقيلة` };
+  }
+  const safeName = path3.basename(target).replace(/[^\w.-]/g, "_").slice(0, 60) || "folder";
+  const tmpFile = path3.join(os.tmpdir(), `export-${safeName}-${Date.now()}.zip`);
+  try { fsMod.writeFileSync(tmpFile, zipBuf); } catch (e) { return { ok: false, error: `تعذر الكتابة: ${e.message}` }; }
+
+  const caption = `📦 تصدير مجلد\n${target}\n${files.length} ملف · ${(zipBuf.length / 1048576).toFixed(2)}MB`;
+  let sent = false;
+  try {
+    await bot2.sendDocument(chatId, { source: tmpFile, filename: `${safeName}.zip` }, { caption });
+    sent = true;
+  } catch (e1) {
+    try {
+      await bot2.sendDocument(chatId, { source: fsMod.createReadStream(tmpFile), filename: `${safeName}.zip` }, { caption });
+      sent = true;
+    } catch (e2) {
+      try { fsMod.unlinkSync(tmpFile); } catch { }
+      return { ok: false, error: `تعذر إرسال الملف لتلجرام: ${String(e2?.message || e2).slice(0, 160)}` };
+    }
+  }
+  try { fsMod.unlinkSync(tmpFile); } catch { }
+  return { ok: sent, files: files.length, bytes: zipBuf.length, path: target };
+}
+
+async function exportSessionFile(bot2, chatId, userId) {
+  // [v8.98.3] 🔴 سبب «أضغط تصدير فلا يصل أي ملف»:
+  //   الكود كان يقول «❌ لا توجد جلسة محفوظة» أو يفشل **بصمت**. ثلاثة أسباب:
+  //   ① `_sessionKeysFor` يقارن اسم المجلد بـ String(userId) بينما مجلدات
+  //      الجلسات تُسمّى بـ `<uid>_<رقم>` أو بمعرّف آخر ⇒ لا يجد شيئاً.
+  //   ② لو فشل `bot2.sendDocument` (حجم/شبكة/قيود تلجرام) لا يصل أي تنبيه.
+  //   ③ لا تقرير مرحلي ⇒ المستخدم لا يعرف أين توقف.
+  //
+  //   الآن: نتائج صريحة في كل مرحلة + إرسال الملف من **مسار** بدل Buffer
+  //   (أسرع وأقل ذاكرة) + خطط احتياطية للإرسال + تقرير نهائي.
+  const Vault = await import("../services/developer/session-vault.mjs");
+  const fsMod = await import("node:fs");
+
+  // ① اجمع الجلسات بعدة طرق — لا نعتمد على صيغة اسم واحدة
+  let keys = [];
+  try { keys = _sessionKeysFor(userId) || []; } catch { keys = []; }
+  if (!keys.length) {
+    // ابحث عن أي مجلد جلسة يحتوي creds.json (حتى لو اختلفت صيغة الاسم)
+    try {
+      keys = fsMod.readdirSync(WA_SESSIONS_ROOT).filter((n) => {
+        if (n.startsWith(".") || n.startsWith("_")) return false;
+        try {
+          const st = fsMod.statSync(path3.join(WA_SESSIONS_ROOT, n));
+          return st.isDirectory() && fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, n, "creds.json"));
+        } catch { return false; }
+      });
+    } catch { }
+  }
+  // ② لو ما زال فارغاً: جرّب البحث بالرقم من ملف المستخدم
+  if (!keys.length) {
+    try {
+      const u = getUser(String(userId));
+      const phones = (u?.whatsappNumbers || []).map((x) => String(x.number || "").replace(/\D/g, "")).filter(Boolean);
+      for (const ph of phones) {
+        for (const cand of [`${userId}_${ph}`, `${userId}_cod_${ph}`, ph]) {
+          if (fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, cand, "creds.json"))) keys.push(cand);
+        }
+      }
+    } catch { }
+  }
+
+  if (!keys.length) {
+    await bot2.sendMessage(chatId, "❌ لا توجد جلسة واتساب محفوظة على السيرفر لهذا الحساب.\nاربط رقماً أولاً ثم أعد المحاولة.").catch(() => { });
+    return { ok: false, reason: "no-session" };
+  }
+
+  const results = [];
+  for (const sessionKey of keys) {
+    const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
+    const r = { sessionKey, stage: "build", ok: false };
+    try {
+      // ── ③ البناء ──────────────────────────────────────────────
+      const built = Vault.buildBackup(base, { label: `تصدير ${new Date().toISOString().slice(0, 10)}` });
+      if (!built.ok) {
+        r.error = built.error || (built.inspect?.problems?.[0]) || "الجلسة غير مكتملة";
+        results.push(r);
+        continue;
+      }
+      const phone = built.inspect.phone || (sessionKey.includes("_") ? sessionKey.split("_").pop() : sessionKey);
+      r.phone = phone;
+      r.files = built.manifest.fileCount;
+      r.bytes = built.zip.length;
+
+      // ── ④ التحقق ──────────────────────────────────────────────
+      r.stage = "verify";
+      const verify = Vault.verifyBackup(built.zip);
+      if (!verify.ok) { r.error = (verify.problems[0] || "فشل التحقق"); results.push(r); continue; }
+
+      // ── ⑤ نسخة على القرص (لا تُفقد أبداً) ──────────────────────
+      r.stage = "save";
+      let onDisk = null;
+      try { onDisk = Vault.saveBackupToDisk(BOT_DATA_DIR, built.zip, { sessionKey, phone }); } catch { }
+
+      // ── ⑥ الإرسال: من مسار ملف أولاً، ثم Buffer، ثم رابط ──────
+      r.stage = "send";
+      const filename = `wa-session-${phone}.zip`;
+      const caption = `📦 *نسخة جلسة واتساب — كاملة*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount}\nالحجم: ${(built.zip.length / 1024).toFixed(1)} KB\n✅ اجتازت التحقق الذاتي\n${onDisk ? `💾 محفوظة على السيرفر: \`${String(onDisk.file).split("/").pop()}\`\n` : ""}\n⚠️ تحتوي مفاتيح رقمك — لا تشاركها.\nلاستعادتها: أرسل الملف للبوت في أي وقت.`;
+
+      let sentMsg = null;
+      let sendError = null;
+
+      // ⑥-أ: من مسار الملف (الأخف والأسرع)
+      if (onDisk?.file && fsMod.existsSync(onDisk.file)) {
+        try {
+          sentMsg = await bot2.sendDocument(
+            chatId,
+            { source: fsMod.createReadStream(onDisk.file), filename },
+            { caption, parse_mode: "Markdown" },
+            { filename, contentType: "application/zip" },
+          );
+        } catch (e1) { sendError = e1; }
+      }
+      // ⑥-ب: Buffer مباشرة
+      if (!sentMsg) {
+        try {
+          sentMsg = await bot2.sendDocument(
+            chatId, built.zip,
+            { caption, parse_mode: "Markdown" },
+            { filename, contentType: "application/zip" },
+          );
+          sendError = null;
+        } catch (e2) { sendError = sendError || e2; }
+      }
+      // ⑥-ج: بلا خيارات (بعض إصدارات تلجرام ترفض الشكل الكامل)
+      if (!sentMsg) {
+        try {
+          sentMsg = await bot2.sendDocument(chatId, built.zip, { caption });
+          sendError = null;
+        } catch (e3) { sendError = sendError || e3; }
+      }
+
+      if (!sentMsg) {
+        // لم يُرسل — لكن النسخة على القرص موجودة. نُبلّغ بالمسار وسبب الفشل.
+        r.stage = "send-failed";
+        r.error = String(sendError?.message || sendError || "أرسل تلجرام رفضاً بلا سبب").slice(0, 160);
+        const diskPath = onDisk?.file || "";
+        await bot2.sendMessage(
+          chatId,
+          `⚠️ *تعذّر إرسال الملف إلى تلجرام*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount} · ${(built.zip.length / 1024).toFixed(1)} KB\n\n🔧 السبب: ${r.error}\n\n${diskPath ? `💾 النسخة محفوظة على السيرفر:\n\`${diskPath}\`\n\nنزّلها من: لوحة المطور → 📦 خزنة الجلسات → ⬇ تنزيل` : "لم تُحفظ نسخة على القرص — أبلغ المطوّر."}`,
+          { parse_mode: "Markdown" },
+        ).catch(() => { });
+        results.push(r);
+        continue;
+      }
+
+      r.stage = "sent";
+      r.ok = true;
+      r.onDisk = onDisk?.file || null;
+      results.push(r);
+    } catch (error) {
+      r.stage = "exception";
+      r.error = String(error?.message || error).slice(0, 180);
+      results.push(r);
+      await bot2.sendMessage(chatId, `❌ تعذر تصدير الجلسة ${sessionKey}:\n${r.error}`).catch(() => { });
+    }
+  }
+
+  // ── ⑦ تقرير نهائي صريح ──────────────────────────────────────
+  const okCount = results.filter((x) => x.ok).length;
+  if (okCount === 0 && results.length > 0) {
+    const lines = results.map((x) => `• \`${x.sessionKey}\`: ${x.stage}${x.error ? " — " + x.error : ""}`).join("\n");
+    await bot2.sendMessage(chatId, `❌ لم تُصدَّر أي جلسة.\n\n${lines}\n\nأرسل هذه الرسالة للمطوّر.`, { parse_mode: "Markdown" }).catch(() => { });
+  } else if (results.length > 1) {
+    await bot2.sendMessage(chatId, `📦 أُرسلت ${okCount} من ${results.length} جلسة.`).catch(() => { });
+  }
+  return { ok: okCount > 0, sent: okCount, results };
+}
+
+async function importSessionFile(bot2, chatId, userId, buffer) {
+  // [v8.97.8] 🛡️ الاستيراد الآمن — العطل الذي كان «يكسر الجلسة»:
+  //   القديم: يحذف المجلد المستهدف **قبل** أن يعرف أن الأرشيف سليم.
+  //   الجديد: تحقق أولاً ← فكّ إلى مجلد مؤقت ← تحقق ثانياً ← نقل الحالي للحجر
+  //            ← تثبيت ← فحص نهائي ← رجوع كامل عند أي فشل.
+  //   بيانات المستخدم (`BOT_DATA_DIR/users` ...) في مسار مختلف تماماً ولا تُمس.
+  const Vault = await import("../services/developer/session-vault.mjs");
+  const { digitsFromJid } = await import("./lib/number-intel.mjs");
+  const zipBuf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (zipBuf.length < 22) {
+    await bot2.sendMessage(chatId, "❌ الملف فارغ أو صغير جداً.").catch(() => { });
+    return { ok: false };
+  }
+
+  // ① تحقق قبل أي تعديل — لا نلمس شيئاً حتى نتأكد
+  let phone = "";
+  let pre = null;
+  try { pre = Vault.verifyBackup(zipBuf); } catch (e) {
+    await bot2.sendMessage(chatId, `❌ تعذر فحص الأرشيف: ${String(e?.message || e).slice(0, 140)}`).catch(() => { });
+    return { ok: false };
+  }
+  if (pre.ok && pre.manifest?.phone) {
+    phone = String(pre.manifest.phone).replace(/\D/g, "");
+  } else {
+    // أرشيف قديم بلا بيان ⇒ نقرأ creds.json مباشرة (ويُقبل لأنه مقروء فقط)
+    const creds = (pre.entries || []).find((f) => f.name === "creds.json" || String(f.name).endsWith("/creds.json"));
+    if (!creds) {
+      await bot2.sendMessage(chatId, `❌ الملف تالف أو لا يحتوي جلسة (creds.json مفقود).\n${(pre.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
+      return { ok: false };
+    }
+    try {
+      const parsed = JSON.parse(creds.toString("utf8"));
+      phone = digitsFromJid(String(parsed?.me?.id || "")).replace(/\D/g, "");
+    } catch { }
+  }
+  if (!phone || phone.length < 8) {
+    await bot2.sendMessage(chatId, "❌ تعذر قراءة رقم الجلسة من الملف — لم يُلمس أي شيء.").catch(() => { });
+    return { ok: false };
+  }
+
+  // ② فكّ إلى مجلد مؤقت **بجوار** الهدف (لضمان rename ذرّي)
+  const sessionKey = `${userId}_${phone}`;
+  const target = path3.join(WA_SESSIONS_ROOT, sessionKey);
+  const staging = path3.join(WA_SESSIONS_ROOT, `.staging-${sessionKey}-${Date.now()}`);
+  const staged = Vault.restoreToStaging(zipBuf, staging);
+  if (!staged.ok) {
+    try { fs6.rmSync(staging, { recursive: true, force: true }); } catch { }
+    await bot2.sendMessage(chatId, `❌ الجلسة في الملف ناقصة — لم يُلمس شيء.\n${(staged.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
+    return { ok: false };
+  }
+
+  // ③ نسخة أمان من الجلسة الحالية على القرص (قبل الاستبدال) — تُحفظ دائمًا
+  let safety = null;
+  if (fs6.existsSync(target)) {
+    try {
+      const cur = Vault.buildBackup(target, { label: "قبل-الاستيراد" });
+      if (cur.ok) safety = Vault.saveBackupToDisk(BOT_DATA_DIR, cur.zip, { sessionKey, phone });
+    } catch { }
+  }
+
+  // ④ التثبيت الآمن (نقل الحالي إلى الحجر بدل حذفه)
+  const installed = Vault.installFromStaging(staging, target, {
+    quarantineRoot: path3.join(WA_SESSIONS_ROOT, "..", "_dead_sessions"),
+  });
+  if (!installed.ok) {
+    await bot2.sendMessage(
+      chatId,
+      `❌ فشل الاستيراد في مرحلة «${installed.stage}» — الجلسة السابقة سليمة كما كانت.\n${(installed.problems?.[0] || "").slice(0, 150)}`,
+    ).catch(() => { });
+    return { ok: false };
+  }
+
+  await bot2.sendMessage(
+    chatId,
+    `✅ *تم استيراد الجلسة بأمان*\n\nالرقم: \`${phone}\`\nالملفات: ${installed.files}\n${installed.quarantined ? "🗄️ الجلسة السابقة محفوظة (لا تُحذف)\n" : ""}${safety ? "💾 نسخة أمان على القرص\n" : ""}⏳ جارٍ الاتصال بواتساب...`,
+    { parse_mode: "Markdown" },
+  ).catch(() => { });
+
+  try {
+    await reconnectSession(String(userId), null);
+  } catch (error) {
+    await bot2.sendMessage(chatId, `⚠️ استُوردت الجلسة لكن تعذر بدء الاتصال: ${String(error?.message || error).slice(0, 140)}\nاضغط «إعادة الاتصال» أو أعد تشغيل البوت.`).catch(() => { });
+  }
+  return { ok: true, phone, written: installed.files, quarantined: installed.quarantined, safety };
+}
+// [WA-VERSION] إصدار WhatsApp Web: لو كان قديماً يقبل واتساب كود الربط ثم يفشل
+// إكمال المصافحة بصمت ⇒ يبقى الهاتف على «جاري تسجيل الدخول». نجلب الأحدث ونمرّره.
+let _waVersion = null;
+let _waVersionAt = 0;
+let _skewChecked = false;
+async function _getWaVersion() {
+  // ═══ [v8.98.9] 🔴 الاحتياطي الحاسم: الإصدار المدمج [2,3000,1043857760] قديم
+  // وواتساب يرفضه بـ405 (client_too_old). الجلب من sw.js قد يفشل (شبكة/حجب).
+  // الإصدار المُختبَر على هذا السيرفر: [2,3000,1058544755] ⇒ SOCKET OPEN.
+  const KNOWN_GOOD_VERSION = (process.env.WA_FALLBACK_VERSION || "2,3000,1058544755")
+    .split(",").map(Number).filter((x) => Number.isFinite(x));
+  // [WA-VERSION-LIVE] إصلاح موثّق في Baileys: الإصدار المدمج/`fetchLatestBaileysVersion`
+  // يصبح قديماً وواتساب يرفضه بـ405 (client_too_old) فيمنع إكمال ربط الجهاز.
+  // الحل الموثّق: `fetchLatestWaWebVersion()` لأنه يقرأ client_revision من
+  // https://web.whatsapp.com/sw.js — نفس ما يتوقعه الخادم فعلاً.
+  // (WhiskeySockets/Baileys#2679 و#2691). للعودة للسلوك القديم: WA_VERSION_MODE=bundled
+  if (String(process.env.WA_VERSION_MODE || "").toLowerCase() === "bundled") {
+    try { logger.info({ mode: "bundled" }, "[WA-VERSION] استخدام الإصدار المدمج (WA_VERSION_MODE=bundled)"); } catch { }
+    return null;
+  }
+  if (_waVersion && Date.now() - _waVersionAt < 6 * 3600e3) return _waVersion;
+  const timeoutMs = Math.max(1e3, Number(process.env.WA_VERSION_TIMEOUT_MS) || 8e3);
+  const withTimeout = (p) => Promise.race([
+    p,
+    new Promise((resolve) => { const t = setTimeout(() => resolve(null), timeoutMs); t.unref?.(); }),
+  ]);
+  const pick = (r) => (Array.isArray(r?.version) && r.version.length === 3 ? r.version : null);
+  try {
+    let version = null;
+    if (typeof installedBaileys.fetchLatestWaWebVersion === "function") {
+      try { version = pick(await withTimeout(installedBaileys.fetchLatestWaWebVersion())); } catch { }
+    }
+    if (!version && typeof installedBaileys.fetchLatestBaileysVersion === "function") {
+      try { version = pick(await withTimeout(installedBaileys.fetchLatestBaileysVersion())); } catch { }
+    }
+    if (!version && KNOWN_GOOD_VERSION.length === 3) {
+      version = KNOWN_GOOD_VERSION;
+      try { logger.warn({ version }, "[WA-VERSION] الجلب فشل — استخدام الاحتياطي المُختبَر"); } catch { }
+    }
+    if (version) {
+      _waVersion = version;
+      _waVersionAt = Date.now();
+      process.stderr.write("[WA-VERSION] FINAL=[" + _waVersion.join(",") + "]" + "\n");
+      try { logger.info({ version: _waVersion, source: "sw.js" }, "[WA-VERSION] استخدام إصدار WhatsApp Web الحيّ"); } catch { }
+    }
+  } catch (e) {
+    try { logger.warn({ err: e?.message }, "[WA-VERSION] تعذر جلب الإصدار الحيّ — سنستخدم المدمج"); } catch { }
+  }
+  return _waVersion;
+}
+function _invalidateWaVersion(reason) {
+  // 405 = الإصدار قديم؛ نُسقط الكاش ليُعاد الجلب في الاتصال القادم.
+  _waVersion = null;
+  _waVersionAt = 0;
+  try { logger.warn({ reason }, "[WA-VERSION] أُسقط الإصدار المخزّن لإعادة الجلب"); } catch { }
+}
+// [CLOCK-SKEW] فرق ساعة السيرفر عن واتساب يمنع إكمال الربط بصمت
+async function _checkClockSkew() {
+  try {
+    const r = await fetch("https://web.whatsapp.com/", { method: "HEAD" });
+    const h = r.headers.get("date");
+    if (!h) return 0;
+    const skew = Math.round((Date.now() - new Date(h).getTime()) / 1000);
+    if (Math.abs(skew) > 60) {
+      try { logger.error({ skew }, "[CLOCK-SKEW] ساعة السيرفر غير مضبوطة — الربط سيفشل بصمت. اضبط NTP"); } catch { }
+    }
+    return skew;
+  } catch { return 0; }
+}
+function makeBaileysSocket(authState, version) {
+  // [STEAM-LEARN] بوت STEAM يلفّ مخزن المفاتيح بـmakeCacheableSignalKeyStore —
+  // يقلل قراءة/كتابة الملفات ويمنع أخطاء «Key used already» أثناء الربط.
+  let _auth = authState;
+  try {
+    if (typeof installedBaileys.makeCacheableSignalKeyStore === "function" && authState?.keys) {
+      _auth = { ...authState, keys: installedBaileys.makeCacheableSignalKeyStore(authState.keys, baileysLogger) };
+    }
+  } catch { _auth = authState; }
   return installedBaileys.makeWASocket({
-    auth: authState,
+    auth: _auth,
+    ...(version ? { version } : {}),
     printQRInTerminal: false,
+    // Use the same Web companion identity as alsmanu5. Android browser mode is
+    // experimental in Baileys and makes WhatsApp reject the pairing-code flow.
     browser: installedBaileys.Browsers.ubuntu("Chrome"),
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
@@ -292852,6 +294853,14 @@ function makeBaileysSocket(authState) {
 }
 async function sendQrToTelegram(chatId, qrRaw, session, userId) {
   if (!botRef) return;
+  if (!session || session.cancelled) return; // [FIX-QR-FLOOD] لا صور QR لجلسة ملغاة
+  // [QR-ON-DEMAND] لا نُرسل QR إلا عندما يطلبه المستخدم صراحةً («ربط QR»).
+  // كان QR يصل تلقائياً عند كل إقلاع (استعادة صامتة/جلسة ميتة) بلا أي داعٍ.
+  if (!session.qrRequested) {
+    try { logger.info({ userId, sessKey: session.sessKey || null }, "[QR-ON-DEMAND] تم كتم QR — لم يطلبه المستخدم"); } catch { }
+    return;
+  }
+  if (_isCancelledKey(userId)) return;
   try {
     const qrImageBuffer = await import_qrcode.default.toBuffer(qrRaw, {
       type: "png",
@@ -292891,6 +294900,7 @@ async function sendQrToTelegram(chatId, qrRaw, session, userId) {
 // ولا يُلمس أي سوكت أو مجلد لرقم شقيق أبداً.
 // ══════════════════════════════════════════════════════════════════
 var _pendingConnect = /* @__PURE__ */ new Map(); // userId → sessKey (آخر عملية ربط جارية)
+var _pairingStartInFlight = /* @__PURE__ */ new Map(); // sessKey → unified start promise
 function _sessKeyForNewQr(userId) {
   return `${userId}_q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -292898,6 +294908,25 @@ function _userIdFromSessKey(sessKey) {
   const m = String(sessKey).match(/^(\d+)/);
   return m ? m[1] : String(sessKey);
 }
+// ══════════════════════════════════════════════════════════════════
+// [FIX-CANCEL-RESURRECT] شواهد إلغاء (tombstones) — كانت الجلسة الملغاة
+// تُحيا من جديد عند وصول حدث connection.update متأخر من السوكت المُغلَق،
+// فيستمر البوت بإرسال QR ويصبح زر الإلغاء بلا أثر.
+// ══════════════════════════════════════════════════════════════════
+var _pairingCodeInFlight = /* @__PURE__ */ new Map(); // [FIX-DUP-CODE] sessKey → socket
+var _cancelledSessKeys = /* @__PURE__ */ new Map(); // sessKey → ts
+var _CANCEL_TOMBSTONE_TTL = 6e4; // الشاهدة تعيش دقيقة فقط: تمنع الإحياء الفوري ولا تحجب محاولة جديدة
+function _markCancelled(key) {
+  _cancelledSessKeys.set(String(key), Date.now());
+  if (_cancelledSessKeys.size > 300) { const k0 = _cancelledSessKeys.keys().next().value; _cancelledSessKeys.delete(k0); }
+}
+function _isCancelledKey(key) {
+  const ts = _cancelledSessKeys.get(String(key));
+  if (!ts) return false;
+  if (Date.now() - ts > _CANCEL_TOMBSTONE_TTL) { _cancelledSessKeys.delete(String(key)); return false; }
+  return true;
+}
+function _clearCancelledKey(key) { _cancelledSessKeys.delete(String(key)); }
 // ── [MULTI-NUM] سجل سوكتات كل رقم + الرقم النشط (مصدر الحقيقة الوحيد) ──
 var _numberSocks = /* @__PURE__ */ new Map();      // userId → Map(phone → sock)
 var _activeNumberPhone = /* @__PURE__ */ new Map(); // userId → phone (+E164)
@@ -292907,6 +294936,8 @@ function _registerNumberSock(userId, phone, sock) {
   const uid = String(userId);
   if (!_numberSocks.has(uid)) _numberSocks.set(uid, /* @__PURE__ */ new Map());
   _numberSocks.get(uid).set(phone, sock);
+  // [WA-SOCK v8.30.0] سجل عام احتياطي حتى تجد لوحة التشخيص السوكت من أي مكان
+  try { _waSockMod.registerGlobalSock(uid, phone, sock); } catch { }
 }
 function getSockForPhone(userId, phone) {
   const byUser = _numberSocks.get(String(userId));
@@ -292958,19 +294989,16 @@ async function disconnectNumberSession(userId, phone) {
     } catch {}
   }
   const sock = getSockForPhone(uid, phone);
+  const wasActive = getActiveNumberPhone(uid) === phone || (sock && inMemoryDB.sessions.get(uid) === sock);
   // ألغِ أي جلسة ربط/استعادة جارية لهذا المفتاح
   if (sessKey) {
     const pend = sessions.get(sessKey);
-    if (pend) { pend.cancelled = true; try { pend.sock?.ws?.close?.(); } catch {} sessions.delete(sessKey); }
+    if (pend) { pend.cancelled = true; if (pend.sock) _teardownSock(pend.sock, { userId: uid, sessKey, reason: "cancel-pending-number" }); sessions.delete(sessKey); }
     inMemoryDB.sessions.delete(`sess_${sessKey}`);
     clearAuthDir(sessKey); // امسح ملفات جلسة هذا ��لرقم حتى لا يُستعاد تلقائياً
   }
-  // أغلق سوكت هذا الرقم بالذات
-  if (sock) {
-    try { sock.ev?.removeAllListeners?.(); } catch {}
-    try { sock.ws?.close?.(); } catch {}
-    try { sock.end?.(); } catch {}
-  }
+  // أغلق سوكت هذا الرقم بالذات عبر teardown مركزي idempotent
+  if (sock) _teardownSock(sock, { userId: uid, sessKey, reason: "disconnect-number" });
   // ن��ّ�� السجلات الخاصة بهذا الرقم فقط
   const byUser = _numberSocks.get(uid);
   if (byUser) byUser.delete(phone);
@@ -292984,9 +295012,9 @@ async function disconnectNumberSession(userId, phone) {
   inMemoryDB.groupsCache?.delete(String(uid));
   inMemoryDB.groupsCache?.delete(Number(uid));
   // إن كان هو الرقم النشط: وجّه المؤشر لرقم آخر ما زال حياً (أو احذفه)
-  if (getActiveNumberPhone(uid) === phone || (sock && inMemoryDB.sessions.get(uid) === sock)) {
+  if (wasActive) {
     _activeNumberPhone.delete(uid);
-    if (sock && inMemoryDB.sessions.get(uid) === sock) inMemoryDB.sessions.delete(uid);
+    inMemoryDB.sessions.delete(uid);
     const remaining = _numberSocks.get(uid);
     if (remaining && remaining.size > 0) {
       const [ph, s] = remaining.entries().next().value;
@@ -293002,52 +295030,284 @@ async function startQrSession(userId, chatId) {
   const prevPending = _pendingConnect.get(String(userId));
   if (prevPending) await cancelSession(prevPending); // ألغِ فقط عملية رب�� سابقة لم تكتمل
   const sessKey = _sessKeyForNewQr(userId);
+  _clearCancelledKey(sessKey);
+  _clearCancelledKey(userId);
   const session = {
     state: "qr_pending",
     chatId,
     userId,
     sessKey,
+    qrRequested: true, // [QR-ON-DEMAND] طلب صريح من المستخدم
     retries: 0,
     wasEverConnected: false,
-    cancelled: false
+    cancelled: false,
+    startedAt: Date.now()
   };
   sessions.set(sessKey, session);
   _pendingConnect.set(String(userId), sessKey);
   workerManager.setWorkerStatus(userId, "connecting");
   await _connectQr(sessKey, chatId, userId);
 }
+// ══ [WA-NO-PINGPONG] ══════════════════════════════════════════════════
+// 440 (connectionReplaced) كان يتكرر كل 5 ثوانٍ: كل إعادة اتصال تنشئ سوكتاً
+// جديداً بينما سوكت الإغلاق القديم ما زال حياً ويُطلق أحداثه، فيستبدل كل واحد
+// الآخر إلى ما لا نهاية — ويتضاعف استهلاك الرام (Signal stores + caches).
+// الحل: تفكيك السوكت السابق بالكامل + تجاهل أحداث السوكتات القديمة
+// + فاصل تعارض متزايد لـ440 + منع اتصالين متزامنين لنفس الجلسة.
+const _waConnecting = new Set();
+const _waConnectingAt = new Map();
+// [SOCKET-LIFECYCLE] سجل idempotent لعمر كل سوكت. لا نعتمد على حدث close
+// للتنظيف، لأن terminate/removeAllListeners قد يمنع وصوله أصلاً.
+const _socketLifecycle = new WeakMap();
+function _socketLife(sock, userId = null, sessKey = null) {
+  if (!sock) return null;
+  let life = _socketLifecycle.get(sock);
+  if (!life) {
+    life = { userId: userId == null ? null : String(userId), sessKey: sessKey == null ? null : String(sessKey), cleaned: false, cleanups: new Set() };
+    _socketLifecycle.set(sock, life);
+  } else {
+    if (userId != null && life.userId == null) life.userId = String(userId);
+    if (sessKey != null && life.sessKey == null) life.sessKey = String(sessKey);
+  }
+  return life;
+}
+function _ensureSocketListenerCleanup(sock, life) {
+  if (!life || life.listenerCleanupRegistered) return;
+  life.listenerRefs ||= [];
+  life.listenerCleanupRegistered = true;
+  life.cleanups.add(() => {
+    for (const [event, fn] of life.listenerRefs.splice(0)) {
+      try { sock.ev?.off?.(event, fn); } catch { }
+    }
+  });
+}
+function _listenSocket(sock, userId, event, fn) {
+  if (!sock?.ev?.on || typeof fn !== "function") return fn;
+  const life = _socketLife(sock, userId);
+  _ensureSocketListenerCleanup(sock, life);
+  sock.ev.on(event, fn);
+  life.listenerRefs.push([event, fn]);
+  return fn;
+}
+function _clearViewOnceSocketState(userId) {
+  const uid = userId == null ? "" : String(userId);
+  if (!uid) return;
+  for (const key of [..._voPending.keys()]) if (String(key).startsWith(`${uid}|`)) _voPending.delete(key);
+  for (const key of [..._voInFlight.keys()]) if (String(key).startsWith(`${uid}|`)) _voInFlight.delete(key);
+  for (const key of [..._voSentIds.keys()]) if (String(key).startsWith(`${uid}|`)) _voSentIds.delete(key);
+}
+function _hasLiveSocketForUser(userId) {
+  const uid = String(userId ?? "");
+  if (!uid) return false;
+  try {
+    for (const [key, value] of sessions.entries()) {
+      if (!value?.sock || _socketLifecycle.get(value.sock)?.cleaned) continue;
+      if (String(value.userId ?? "") === uid || String(key) === uid || String(key).startsWith(`${uid}_`)) return true;
+    }
+  } catch { }
+  try {
+    for (const [key, value] of inMemoryDB.sessions.entries()) {
+      if (!value || _socketLifecycle.get(value)?.cleaned) continue;
+      const skey = String(key);
+      if (skey === uid || skey.startsWith(`${uid}_`) || skey.startsWith(`sess_${uid}`)) return true;
+    }
+  } catch { }
+  try {
+    const byPhone = _numberSocks.get(uid);
+    if (byPhone) for (const value of byPhone.values()) if (value && !_socketLifecycle.get(value)?.cleaned) return true;
+  } catch { }
+  return false;
+}
+function _teardownSock(sock, { userId = null, sessKey = null, reason = "" } = {}) {
+  if (!sock) return false;
+  const life = _socketLife(sock, userId, sessKey);
+  if (life.cleaned) return false;
+  life.cleaned = true;
+  const uid = life.userId || (userId == null ? null : String(userId));
+  try { for (const cleanup of [...life.cleanups]) { try { cleanup(); } catch { } } life.cleanups.clear(); } catch { }
+  // pipeline cleanup يجب أن يسبق removeAllListeners حتى يلغي timerه ومهامه المعلّقة.
+  try { _pipelineTeardownSocket?.(sock, uid); } catch { }
+  try { _reactCopyMod.detachReactCopy?.({ userId: uid, sock }); } catch { }
+  try { _chatLogMod.detachSocket?.(sock); } catch { }
+  try { detachGroupGuard?.({ userId: uid, sock }); } catch { }
+  try { setupMsgPipeline_registered.delete(String(uid)); } catch { }
+  // احذف مراجع السوكت القديمة فقط؛ لا نحذف خانة الجلسة نفسها كي يقرر مسار
+  // close/المشرف إن كان سيعيد الاتصال أو ينهيها نهائياً.
+  try {
+    for (const [key, value] of [...sessions.entries()]) {
+      if (value?.sock === sock) {
+        value.sock = null;
+        if (value.connState === "open") value.connState = "close";
+        sessions.set(key, value);
+      }
+    }
+  } catch { }
+  try {
+    for (const [key, value] of [...inMemoryDB.sessions.entries()]) if (value === sock) inMemoryDB.sessions.delete(key);
+  } catch { }
+  try {
+    for (const [uidKey, byPhone] of [..._numberSocks.entries()]) {
+      for (const [phone, value] of [...byPhone.entries()]) if (value === sock) byPhone.delete(phone);
+      if (!byPhone.size) _numberSocks.delete(uidKey);
+    }
+  } catch { }
+  if (uid && !_hasLiveSocketForUser(uid)) _clearViewOnceSocketState(uid);
+  // cleanup متزامن إن كانت الوحدات محمّلة؛ إن لم تكن فالوعد يضمن التنظيف بعد تحميلها.
+  try {
+    import("./forward.mjs").then((m) => {
+      try { m.unregisterForwardSockForSocket?.(sock, uid); } catch { }
+    }).catch(() => { });
+  } catch { }
+  try {
+    import("./handlers/groups-handler.mjs").then((m) => {
+      try { m.detachSocket?.({ userId: uid, sock }); } catch { }
+    }).catch(() => { });
+  } catch { }
+  try { sock.ev?.removeAllListeners?.(); } catch { }
+  try { sock.ws?.terminate?.(); } catch { }
+  try { sock.ws?.close?.(); } catch { }
+  try { sock.end?.(undefined); } catch { }
+  try { logger.debug?.({ userId: uid, sessKey: life.sessKey || sessKey || null, reason }, "[WA] socket teardown complete"); } catch { }
+  return true;
+}
+function _socketTimeout(sock, fn, ms) {
+  const life = _socketLife(sock);
+  let timer = null;
+  const cancel = () => { try { if (timer) clearTimeout(timer); } catch { } };
+  timer = setTimeout(async () => {
+    try { life?.cleanups?.delete(cancel); } catch { }
+    if (life?.cleaned) return;
+    try { await fn(); } catch { }
+  }, ms);
+  try { timer.unref?.(); } catch { }
+  try { life?.cleanups?.add(cancel); } catch { }
+  return timer;
+}
+function _sockIsStale(sessKey, sock) {
+  const cur = sessions.get(sessKey);
+  return !!(cur?.sock && cur.sock !== sock);
+}
+
 async function _connectQr(sessKey, chatId, userId) {
   userId = userId || _userIdFromSessKey(sessKey); // [MULTI-NUM] المعرّف الحقيق�� لتيليجرام
   const s = sessions.get(sessKey);
   if (!s || s.cancelled) return;
+  // [WA-SINGLE-FLIGHT] اتصالان لنفس الجلسة يُفسدان تشفير Signal (Key used already) ويُغلق واتساب الاتصال بـ428
+  {
+    const _st = s.sock?.ws?.readyState;
+    if (_st === 0 || _st === 1) {
+      try { logger.warn({ userId, sessKey, readyState: _st }, "[WA] تم تجاهل اتصال مكرر لنفس الجلسة"); } catch { }
+      return;
+    }
+  }
+  if (_waConnecting.has(sessKey)) {
+    try { logger.warn({ userId, sessKey }, "[WA] اتصال قيد التنفيذ لنفس الجلسة — تم تجاهل الطلب"); } catch { }
+    return;
+  }
+  _waConnecting.add(sessKey);
+  _waConnectingAt.set(sessKey, Date.now());
+  // [WA-NO-PINGPONG] سوكت سابق (CLOSING/ميت) يُفكَّك قبل إنشاء الجديد
+  if (s.sock) {
+    try { logger.warn({ userId, sessKey, readyState: s.sock?.ws?.readyState ?? null }, "[WA] تفكيك السوكت السابق قبل اتصال جديد"); } catch { }
+    _teardownSock(s.sock);
+    s.sock = null;
+  }
   const authDir = getAuthDir(sessKey);
   try {
     const { useMultiFileAuthState: useMultiFileAuthState2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
-    fs6.mkdirSync(authDir, { recursive: true });
+    _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
-    const sock = makeBaileysSocket(authState);
+    const _vq = await _getWaVersion();
+    const sock = makeBaileysSocket(authState, _vq);
     s.sock = sock;
+    _socketLife(sock, userId, sessKey);
     sessions.set(sessKey, s);
+    _waConnecting.delete(sessKey);
     sock.ev.on("creds.update", saveCreds);
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
-      const cur = sessions.get(sessKey);
-      if (!cur || cur.cancelled) {
-        sock.ws?.close?.();
+      // [WA-NO-PINGPONG] حدث من سوكت استُبدل بسوكت أحدث ⇒ تجاهله تماماً
+      if (_sockIsStale(sessKey, sock)) {
+        try { logger.info({ userId, sessKey, connection: connection || null }, "[WA] حدث من سوكت قديم — تم تجاهله"); } catch { }
         return;
       }
+      // [WA-ALIVE-FIX] نحفظ حالة الاتصال الحقيقية — readyState يكون null في بعض
+      // إصدارات Baileys، فكان المشرف يظنه ميتاً ويقتل اتصالاً سليماً كل 30 ثانية.
+      try {
+        const _st0 = sessions.get(sessKey);
+        if (_st0 && connection) { _st0.connState = connection; _st0.connAt = Date.now(); sessions.set(sessKey, _st0); }
+      } catch { }
+      try { logger.info({ userId, sessKey, connection: connection || null, statusCode: lastDisconnect?.error?.output?.statusCode ?? null, hasQr: !!qr }, "[WA] connection update"); } catch { }
+      _diagPush(_diag.conn, { t: Date.now(), userId, sessKey, connection: connection || null, statusCode: lastDisconnect?.error?.output?.statusCode ?? null, reason: lastDisconnect?.error?.message ? String(lastDisconnect.error.message).slice(0, 160) : null });
+      // [WA-VERSION-LIVE] 405 = client_too_old ⇒ نُسقط الإصدار المخزّن ليُجلب الحيّ.
+      if (Number(lastDisconnect?.error?.output?.statusCode || 0) === 405) _invalidateWaVersion("405-client-too-old");
+      let cur = sessions.get(sessKey);
+      if (cur?.cancelled) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-event" }); return; }
+      if (!cur) {
+        // [FIX-CANCEL-RESURRECT] جلسة ملغاة/محذوفة لا تُحيا (كان هذا سبب تدفّق QR بعد الإلغاء)
+        if (_isCancelledKey(sessKey)) { try { sock.ws?.close?.(); } catch { } return; }
+        cur = { state: "reconnecting", chatId: chatId || null, userId, sessKey, retries: 1, wasEverConnected: true, cancelled: false, sock };
+        sessions.set(sessKey, cur);
+        try { logger.warn({ userId, sessKey }, "[WA] خانة جلسة مفقودة عند حدث الاتصال — أُعيد بناؤها"); } catch { }
+      }
       if (qr) {
+        // [FIX-PAIRING-NO-QR] جلسة «ربط برقم الهاتف» لا ترسل QR أبداً
+        if (cur.phoneNumber || cur.state === "pairing_pending") {
+          // كود ساري → تجاهل الـQR تماماً وانتظر إدخال الكود؛ لا نبدّل السوكت
+          // ولا نطلب كوداً آخر أثناء مهلة الكود الرسمي.
+          if (cur.pairingCode && !_pairingCodeExpired(cur)) {
+            try { logger.info({ userId, sessKey, ageMs: _pairingCodeAge(cur) }, "[WA] تجاهل QR: كود ربط سارٍ"); } catch { }
+            return;
+          }
+          if (cur.pairingCode && _pairingCodeExpired(cur)) {
+            _expirePairingSession(sessKey, cur);
+            return;
+          }
+          cur.codeReq = (cur.codeReq || 0) + 1;
+          sessions.set(sessKey, cur);
+          _teardownSock(sock, { userId, sessKey, reason: "pairing-qr-restart" });
+          const _ph = String(cur.phoneNumber || "").replace(/\D/g, "");
+          if (cur.codeReq > 5) {
+            // [FIX-CODE-LOOP] توقف بدل حلقة طلب أكواد لا نهائية
+            cur.cancelled = true; sessions.delete(sessKey); _markCancelled(sessKey);
+            try { if (_pendingConnect.get(String(userId)) === sessKey) _pendingConnect.delete(String(userId)); } catch { }
+            if (botRef) await botRef.sendMessage(chatId, "\u26D4 \u062A\u0648\u0642\u0641\u062A \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u0631\u0628\u0637 \u0628\u0627\u0644\u0643\u0648\u062F \u0628\u0639\u062F 5 \u0645\u062D\u0627\u0648\u0644\u0627\u062A.\n\u062A\u0623\u0643\u062F \u0645\u0646 \u0627\u0644\u0631\u0642\u0645 \u0648\u0643\u0648\u062F \u0627\u0644\u062F\u0648\u0644\u0629\u060C \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0631\u0628\u0637 \u0628\u0627\u0644QR.", { reply_markup: { inline_keyboard: [[{ text: "\u{1F522} \u0631\u0628\u0637 \u0628\u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641", callback_data: "connect_pairing" }], [{ text: "\u{1F4F7} \u0631\u0628\u0637 \u0628\u0627\u0644QR", callback_data: "connect_qr" }]] } }).catch(() => { });
+            return;
+          }
+          try { logger.warn({ userId, sessKey, n: cur.codeReq }, "[WA] QR في جلسة ربط بالرقم — أُعيد طلب كود جديد"); } catch { }
+          if (_ph) setTimeout(() => { _connectPairing(sessKey, chatId, _ph, true, userId).catch(() => { }); }, 1500);
+          return;
+        }
+        cur.qrCount = (cur.qrCount || 0) + 1;
+        sessions.set(sessKey, cur);
+        if (cur.qrCount > 4) {
+          // [FIX-QR-FLOOD] سقف 4 صور QR ثم إغلاق وإرشاد المستخدم لكود الرقم
+          cur.cancelled = true;
+          sessions.delete(sessKey);
+          _markCancelled(sessKey);
+          try { if (_pendingConnect.get(String(userId)) === sessKey) _pendingConnect.delete(String(userId)); } catch { }
+          _teardownSock(sock, { userId, sessKey, reason: "qr-limit" });
+          if (botRef) await botRef.sendMessage(chatId, "\u26D4 \u062A\u0648\u0642\u0641\u062A \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u0631\u0628\u0637 \u0628\u0627\u0644QR \u0628\u0639\u062F 4 \u0645\u0631\u0627\u062A.\n\u0627\u0633\u062A\u062E\u062F\u0645 \u0631\u0628\u0637 \u0628\u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641 \u0644\u0644\u062D\u0635\u0648\u0644 \u0639\u0644\u0649 \u0643\u0648\u062F \u0628\u062F\u0644 \u0627\u0644QR.", { reply_markup: { inline_keyboard: [[{ text: "\u{1F522} \u0631\u0628\u0637 \u0628\u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641", callback_data: "connect_pairing" }], [{ text: "\u{1F4F7} \u0631\u0628\u0637 \u0628\u0627\u0644QR", callback_data: "connect_qr" }]] } }).catch(() => { });
+          return;
+        }
         await sendQrToTelegram(chatId, qr, cur, sessKey);
       }
       if (connection === "open") {
         cur.wasEverConnected = true;
         cur.retries = 0;
+        cur.conflicts = 0;
+        delete cur.pairingCode;
+        delete cur.codeDisplay;
+        delete cur.codeAt;
+        _pairingCodeInFlight.delete(sessKey);
         sessions.set(sessKey, cur);
         // [FIX-AUTO-RESTORE-SPAM] تمرير علامة isAutoRestore لمنع إرسال رسالة إعادة الاتصال عند الاستعادة الصامتة
         await _handleConnected(sock, userId, chatId, cur.qrMsgId, !!cur.isAutoRestore, sessKey);
         return;
       }
-      if (connection === "close") {
+      if (connection === "close") { try {
+        // [SOCKET-LIFECYCLE] cleanup لا يعتمد على أن close سيصل لاحقاً.
+        _teardownSock(sock);
         const { DisconnectReason: DR } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
@@ -293055,6 +295315,9 @@ async function _connectQr(sessKey, chatId, userId) {
         if (statusCode === DR.loggedOut || statusCode === 401) {
           // [FIX_8H_SESSION] لا نحذف ملفات الجلسة فوراً — نحفظها ونُخطر المستخدم
           // عند إعادة الاتصال ستُستخدم الملفات المحفوظة أولاً، فإن فشلت يعاد الربط يدوياً
+          // [SESSION-QUARANTINE] لكن 401 = خروج نهائي: نحفظها جانباً حتى لا يعيد
+          // البوت محاولتها في كل إقلاع إلى ما لا نهاية.
+          _quarantineAuth(sessKey, "401");
           sessions.delete(sessKey);
           workerManager.setWhatsAppConnected(userId, false);
           workerManager.setWorkerStatus(userId, "stopped");
@@ -293075,53 +295338,185 @@ async function _connectQr(sessKey, chatId, userId) {
           }
           return;
         }
-        if (cur.retries < 15) {
-          cur.retries++;
+        // [WA-NO-PINGPONG] 440 = استُبدلت الجلسة باتصال آخر. إعادة المحاولة السريعة
+        // تعني استبدالاً مضاداً كل 5 ثوانٍ؛ لذلك فاصل تصاعدي طويل + تنبيه واحد.
+        if (statusCode === 440) {
+          cur.conflicts = (cur.conflicts || 0) + 1;
           sessions.set(sessKey, cur);
-          // [FIX-408-DELAY] 408=timeout شبكي مؤقت → retry أسرع (max 8s)
-          // غيره → backoff تدريجي (max 60s) لتجنب الحظر
+          if (cur.conflicts === 3 && botRef) {
+            await botRef.sendMessage(
+              chatId,
+              "\u26A0\uFE0F *\u062A\u0639\u0627\u0631\u0636 \u0641\u064A \u0627\u0644\u062C\u0644\u0633\u0629*\n\n\u0627\u0644\u0631\u0642\u0645 \u0645\u0641\u062A\u0648\u062D \u0641\u064A \u0645\u0643\u0627\u0646 \u0622\u062E\u0631 (\u062C\u0647\u0627\u0632 \u0622\u062E\u0631 \u0623\u0648 \u0646\u0633\u062E\u0629 \u0623\u062E\u0631\u0649 \u0645\u0646 \u0627\u0644\u0628\u0648\u062A).\n\u0623\u063A\u0644\u0642 \u0627\u0644\u0646\u0633\u062E\u0629 \u0627\u0644\u0623\u062E\u0631\u0649 \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0645 \u00AB\u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644\u00BB \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629.",
+              { parse_mode: "Markdown" },
+            ).catch(() => { });
+          }
+          const delayConflict = Math.min(15000 * cur.conflicts, 120000);
+          try { logger.warn({ userId, sessKey, conflicts: cur.conflicts, delay: delayConflict }, "[WA] تعارض جلسة (440) — إعادة اتصال مؤجلة"); } catch { }
+          setTimeout(() => _connectQr(sessKey, chatId, userId), delayConflict);
+          return;
+        }
+        // ═══ [v8.98.9] 🔴 العطل: «بعد إعادة تشغيل البوت تتوقف المعالجة» ═══
+        //
+        // كان: عند استنفاد المحاولات (عدّاد 15) ⇒ حذف الجلسة ⇒ توقف نهائي.
+        // المستخدم يرى البوت حياً (تلجرام يعمل) لكن واتساب لا يعالج أي رسالة،
+        // وحلّه الوحيد إعادة ربط يدوية. والسبب أن الجلسة عند الإقلاع تواجه
+        // سلسلة إغلاقات (408/503/515/connectionClosed) خلال أول دقيقة بينما
+        // واتساب لا يزال يرى النسخة القديمة متصلة — فتستنفد الـ15 بسرعة.
+        //
+        // الإصلاح بثلاث طبقات:
+        //   ① سقف **زمني** (30 دقيقة) لا عددي: تُعاد دورة جديدة تلقائياً.
+        //   ② لا حذف للجلسة عند الاستسلام — تبقى وتُحاوَل بعد 10 دقائق.
+        //   ③ cur.retries=0 عند أول اتصال ناجح (انظر _handleConnected).
+        const _maxRetries = 15;
+        if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+        const _sinceFirst = Date.now() - cur.firstFailAt;
+        const _giveUpWindowMs = 30 * 60 * 1000;
+
+        if (cur.retries < _maxRetries || _sinceFirst < _giveUpWindowMs) {
+          cur.retries = (cur.retries || 0) + 1;
+          if (cur.retries > _maxRetries) {
+            cur.retries = 0;
+            cur.cycles = (cur.cycles || 0) + 1;
+            try { logger.warn({ userId, sessKey, cycles: cur.cycles }, "[v8.98.9] دورة إعادة اتصال جديدة — لا توقف تلقائي"); } catch { }
+          }
+          sessions.set(sessKey, cur);
           const delay2 = (statusCode === 408 || statusCode === 503)
             ? Math.min(cur.retries * 1e3 + 1e3, 8e3)
             : Math.min(cur.retries * 5e3, 6e4);
-          logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting QR session");
+          try { logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2, windowLeftMs: Math.max(0, _giveUpWindowMs - _sinceFirst) }, "Reconnecting QR session"); } catch { }
           setTimeout(() => _connectQr(sessKey, chatId, userId), delay2);
         } else {
+          // استسلام بعد 30 دقيقة فقط — والجلسة تبقى، وتُحاوَل بعد 10 دقائق
           if (botRef) await botRef.sendMessage(
             chatId,
-            "\u26A0\uFE0F \u0627\u0646\u0642\u0637\u0639 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0639\u062F \u0639\u062F\u0629 \u0645\u062D\u0627\u0648\u0644\u0627\u062A.\n\n\u062C\u0644\u0633\u062A\u0643 *\u0645\u062D\u0641\u0648\u0638\u0629* \u2014 \u0627\u0636\u063A\u0637 \u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628 \u0644\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u062C\u062F\u062F\u0627\u064B.",
+            "\u26A0\uFE0F تعذّر الاتصال لمدة 30 دقيقة.\n\nجلستك *محفوظة* — اضغط 🔄 إعادة الاتصال.\nسنُعيد المحاولة تلقائياً بعد 10 دقائق.",
             { parse_mode: "Markdown" }
-          );
-          sessions.delete(sessKey);
-          workerManager.setWorkerStatus(userId, "stopped");
+          ).catch(() => {});
+          cur.retries = 0;
+          cur.cycles = (cur.cycles || 0) + 1;
+          cur.firstFailAt = Date.now();
+          sessions.set(sessKey, cur);
+          setTimeout(() => {
+            try { if (!_isCancelledKey(sessKey)) _connectQr(sessKey, chatId, userId); } catch { }
+          }, 10 * 60 * 1000);
+          workerManager.setWorkerStatus(userId, "connecting");
         }
+      } catch (_closeErr) {
+        logger.error({ err: _closeErr?.message, userId, sessKey }, "[WA] فشل معالج إغلاق الاتصال");
+        try {
+          const _rc = sessions.get(sessKey);
+          if (!_rc || _rc.cancelled) throw new Error("cancelled");
+          _rc.retries = (_rc.retries || 0) + 1;
+          sessions.set(sessKey, _rc);
+          setTimeout(() => _connectQr(sessKey, chatId, userId), Math.min(5000 * _rc.retries, 60000));
+        } catch (_e2) { logger.warn({ err: _e2?.message, sessKey }, "[v8.98.9] تخطّي إعادة الاتصال (جلسة ملغاة أو مفقودة)"); }
+      }
       }
     });
   } catch (err) {
+    _waConnecting.delete(sessKey);
     logger.error({ err }, "Error in _connectQr");
     const cur = sessions.get(sessKey);
     if (!cur || cur.cancelled) return;
-    if (cur.retries < 4) {
-      cur.retries++;
-      sessions.set(sessKey, cur);
-      setTimeout(() => _connectQr(sessKey, chatId, userId), 5e3);
-    } else {
-      sessions.delete(sessKey);
-      if (botRef) await botRef.sendMessage(chatId, "\u274C \u062E\u0637\u0623 \u0641\u064A \u0628\u062F\u0621 \u0627\u0644\u062C\u0644\u0633\u0629:\n" + err.message);
+    // [v8.98.9] 🔴 عطل ثانٍ: «بتخرب الجلسة بعد إعادة التشغيل»
+    // كان: 4 محاولات ×5s ثم sessions.delete(sessKey) + لا إعادة محاولة أبداً.
+    // وuseMultiFileAuthState يفشل عند الإقلاع لو كان creds.json نصف مكتوب
+    // (إعادة تشغيل أثناء الكتابة) ⇒ حذف الجلسة = «خربت الجلسة» حرفياً.
+    // الإصلاح: لا حذف إطلاقاً — backoff تصاعدي بسقف 60s ومحاولات غير محدودة،
+    // وإن فشل تحميل creds نُصلح المجلد ونعيد المحاولة.
+    cur.retries = (cur.retries || 0) + 1;
+    cur.cycles = cur.cycles || 0;
+    if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+    const _errDelay = Math.min(5000 * cur.retries, 60000);
+    try { logger.warn({ userId, sessKey, retries: cur.retries, delay: _errDelay, err: err?.message }, "[v8.98.9] فشل بدء الجلسة — إعادة محاولة (لا حذف)"); } catch { }
+    // [SESSIONS-REPAIR] إصلاح ملفات الجلسة التالفة قبل المحاولة التالية
+    if (/creds|JSON|Unexpected|ENOENT/i.test(String(err?.message || ""))) {
+      try {
+        const _ad = typeof getAuthDir === "function" ? getAuthDir(sessKey) : null;
+        if (_ad && typeof _ensureDirSafe === "function") _ensureDirSafe(_ad);
+        try { logger.info({ sessKey, authDir: _ad }, "[v8.98.9] أُصلح مجلد الجلسة قبل إعادة المحاولة"); } catch { }
+      } catch { }
+    }
+    sessions.set(sessKey, cur);
+    setTimeout(() => _connectQr(sessKey, chatId, userId), _errDelay);
+    if (botRef && cur.retries === 3) {
+      await botRef.sendMessage(chatId, "\u26A0\uFE0F تعذّر بدء جلسة واتساب — البوت يعيد المحاولة تلقائياً.\nجلستك محفوظة ولم تُحذف.").catch(() => {});
     }
   }
 }
+// [NUMBER-CHECK] الجوالات السودانية تبدأ بـ9 بعد 249. رقم يبدأ بـ1 = خط أرضي أو رقم
+// غير مسجّل على واتساب ⇒ واتساب يرفض الاقتران بـ401 فوراً بعد إصدار الكود.
+function _checkPhoneShape(digits) {
+  const d = String(digits || "");
+  if (/^249/.test(d)) {
+    const nat = d.slice(3);
+    if (nat.length !== 9) return { ok: false, hint: "الرقم السوداني يجب أن يكون 249 + 9 أرقام (12 رقماً)." };
+    // [ITU-E164] خطة ترقيم السودان: الجوالات تبدأ بـ9 (90/91/92/93/96/99) أو بـ1 (11/12 سوداتل)
+    if (!/^[91]/.test(nat)) return { ok: false, hint: "الجوالات السودانية تبدأ بـ 9 أو 1 بعد 249 (مثال 249912345678). رقمك يبدأ بـ " + nat[0] + " وهو ليس جوالاً." };
+    return { ok: true };
+  }
+  if (d.length < 10 || d.length > 15) return { ok: false, hint: "طول الرقم غير معتاد — أرسل الرقم بصيغة دولية بدون +." };
+  return { ok: true };
+}
 async function startPairingSession(userId, chatId, phoneNumber) {
-  const cleanPhone = phoneNumber.replace(/\D/g, "");
+  const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
+  const sessKey = `${String(userId)}_${cleanPhone}`;
+  if (_pairingStartInFlight.has(sessKey)) {
+    try { logger.info({ userId, sessKey }, "[PAIRING-SINGLETON] جلسة الربط الموحدة قيد التنفيذ — إعادة استخدام نفس الوعد"); } catch { }
+    return _pairingStartInFlight.get(sessKey);
+  }
+  const run = _startPairingSessionOnce(userId, chatId, phoneNumber);
+  _pairingStartInFlight.set(sessKey, run);
+  try { return await run; }
+  finally { if (_pairingStartInFlight.get(sessKey) === run) _pairingStartInFlight.delete(sessKey); }
+}
+async function _startPairingSessionOnce(userId, chatId, phoneNumber) {
+  const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
   if (!/^\d{7,15}$/.test(cleanPhone)) {
-    if (botRef) await botRef.sendMessage(chatId, "\u274C \u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D. \u0645\u062B\u0627\u0644: 249960506662");
+    if (botRef) await botRef.sendMessage(chatId, "❌ رقم الهاتف غير صحيح. مثال: 249960506662");
     return;
+  }
+  {
+    const _chk = _checkPhoneShape(cleanPhone);
+    try { logger.info({ cleanPhone, ok: _chk.ok, hint: _chk.hint || null }, "[NUMBER-CHECK] فحص شكل الرقم"); } catch { }
+    if (!_chk.ok) {
+      if (botRef) {
+        await botRef.sendMessage(chatId,
+          "⚠️ *الرقم لا يبدو جوالاً صحيحاً*\n\n`+" + cleanPhone + "`\n\n" + String(_chk.hint || "") +
+          "\n\n📱 أرسل رقم الواتساب الصحيح بصيغة دولية بدون + وبدون صفر بادئ (مثال: 249912345678).",
+          { parse_mode: "Markdown" });
+      }
+      return;
+    }
+  }
+  // [PAIRING-COOLDOWN] واتساب يقيّد محاولات الاقتران المتكررة من نفس IP: بعد فشلين
+  // متتاليين نمنع محاولات جديدة 30 دقيقة (المحاولة أثناء التقييد = 401 فوري دائماً).
+  {
+    const _cdFile = path3.join(BOT_DATA_DIR || "data", "pairing-401.json");
+    let _cd = { fails: 0, until: 0 };
+    try { _cd = { ..._cd, ...(JSON.parse(fs6.readFileSync(_cdFile, "utf8")) || {}) }; } catch { }
+    if (Number(_cd.until) > Date.now()) {
+      const mins = Math.ceil((Number(_cd.until) - Date.now()) / 60000);
+      try { logger.warn({ mins }, "[PAIRING-COOLDOWN] محاولات الربط مقيّدة مؤقتاً"); } catch { }
+      if (botRef) await botRef.sendMessage(chatId,
+        "⏳ *واتساب يقيّد محاولات الربط الآن*\n\n" +
+        "محاولات كثيرة فاشلة من نفس الشبكة تجعل واتساب يرفض فوراً (401).\n" +
+        "انتظر **" + mins + " دقيقة** ثم جرّب **مرة واحدة فقط**.\n\n" +
+        "📷 أو استخدم *ربط QR* (زر مستقل ولا يعتمد على الرقم).",
+        { parse_mode: "Markdown" }).catch(() => { });
+      return;
+    }
   }
   // [MULTI-NUM] مفتاح حتمي لهذا الرقم بالذات — إلغاء/مسح خانة هذا الرقم فقط،
   // وجلسات الأرقام الأخرى لا تُمسّ إطلاقاً (الرقم القديم يظل شغالاً)
   const sessKey = `${userId}_${cleanPhone}`;
+  _clearPairingFailure(sessKey);
+  _pairingCodeInFlight.delete(sessKey);
+  _clearCancelledKey(sessKey);
   const prevPending = _pendingConnect.get(String(userId));
   if (prevPending && prevPending !== sessKey) await cancelSession(prevPending);
   await cancelSession(sessKey);
+  _clearCancelledKey(sessKey); // [FIX-NO-CODE] cancelSession يسجّل شاهدة — نمسحها لأن هذه محاولة جديدة مقصودة
   clearAuthDir(sessKey);
   const session = {
     state: "pairing_pending",
@@ -293131,16 +295526,156 @@ async function startPairingSession(userId, chatId, phoneNumber) {
     sessKey,
     retries: 0,
     wasEverConnected: false,
-    cancelled: false
+    cancelled: false,
+    startedAt: Date.now()
   };
   sessions.set(sessKey, session);
   _pendingConnect.set(String(userId), sessKey);
   workerManager.setWorkerStatus(userId, "connecting");
+  // [FIX-NO-CODE] تأكيد فوري للمستخدم + سجل واضح: كان أي فشل صامت هنا يعني «لا شيء يصل»
+  try { logger.info({ userId, sessKey, phone: `+${cleanPhone}` }, "[PAIRING] بدء طلب كود الربط"); } catch { }
+  if (botRef) {
+    // [PAIRING-NO-BLOCK] رسالة الحالة لا تُعطّل المسار: تأخير Telegram كان يضيف
+    // ثواني قبل إنشاء السوكت أصلاً.
+    void botRef.sendMessage(chatId, `\u23F3 \u062C\u0627\u0631\u064D \u0637\u0644\u0628 \u0643\u0648\u062F \u0627\u0644\u0631\u0628\u0637 \u0644\u0644\u0631\u0642\u0645 +${cleanPhone}...\n\u064A\u0638\u0647\u0631 \u0627\u0644\u0643\u0648\u062F \u0647\u0646\u0627 \u062E\u0644\u0627\u0644 \u062B\u0648\u0627\u0646\u064D. \u0625\u0646 \u0644\u0645 \u064A\u0638\u0647\u0631 \u062E\u0644\u0627\u0644 \u062F\u0642\u064A\u0642\u0629\u060C \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0648\u0623\u0631\u0633\u0644 \u0627\u0644\u0631\u0642\u0645 \u0645\u062C\u062F\u062F\u0627\u064B.`, {}).catch(() => { });
+  }
   await _connectPairing(sessKey, chatId, cleanPhone, true, userId);
 }
 
 // ── startCodSession / _connectCodSession ──
 const _codSessions = new Map();
+// ═══════════════════════════════════════════════════════════════════
+// [v8.89.0] 🎛️ أزرار تحت صور /img — «المزيد» و«إيقاف»
+// طلب المستخدم: زر يجيب 3 صور مختلفة من نفس النوع، وزر الإيقاف لا يغلقه
+// إلا صاحب الأمر نفسه. الجلسة تحمل هوية المُرسل وتُقارن في كل ضغطة.
+// ═══════════════════════════════════════════════════════════════════
+/**
+ * [v8.90.0] 🖼️ كل صورة تُرسل **بأزرارها داخلها** — رسالة تفاعلية واحدة:
+ * الصورة في الرأس والأزرار تحتها مباشرة.
+ * أزرار كل صورة:
+ *   • 🖼️ المزيد (3 صور) — من نفس نوع الاستعلام
+ *   • 🔍 صورة شبيهة   — بحث Google Lens عن هذه الصورة تحديداً ⇒ 3 نتائج
+ *   • ✋ إيقاف          — لصاحب الأمر فقط
+ */
+async function _sendImageCard(sock, jid, { session, imageUrl, index, total, query }) {
+  const IB = await import("../services/img-buttons.mjs");
+  const { quickReply, sendInteractive } = await import("../services/interactive.js");
+  const tools = await import("../services/image-tools.mjs");
+  const buf = await tools.safeImageDownload(imageUrl).catch(() => null);
+  if (!buf) return false;
+  const imgId = IB.registerImage(session, imageUrl);
+  const similarBtn = quickReply("🔍 صورة شبيهة", IB.IMG_BTN.similar + "__" + imgId);
+  const more = quickReply("🖼️ المزيد (3 صور)", IB.IMG_BTN.more);
+  const stop = quickReply("✋ إيقاف", IB.IMG_BTN.stop);
+  const text = "🖼️ *" + (query || "صورة") + "*" + (total ? " — " + index + "/" + total : "") +
+    "\n«صورة شبيهة» تبحث عن هذه الصورة نفسها وترجع " + IB.SIMILAR_COUNT + " نتائج.";
+  await sendInteractive(sock, jid, {
+    headerTitle: "نتيجة بحث",
+    text,
+    footer: "الأزرار لصاحب الأمر فقط",
+    image: buf,
+    buttons: [similarBtn, more, stop],
+  });
+  return true;
+}
+
+/** يرسل قائمة روابط كصور، كل واحدة بأزرارها. */
+async function _sendImageCards(sock, jid, { session, urls, query, limit }) {
+  let sent = 0;
+  const usable = (urls || []).slice(0, limit || 20);
+  for (let i = 0; i < usable.length; i++) {
+    const ok = await _sendImageCard(sock, jid, {
+      session, imageUrl: usable[i], index: i + 1, total: usable.length, query,
+    }).catch(() => false);
+    if (ok) { sent++; session.seen.add(usable[i]); }
+  }
+  session.sent = session.seen.size;
+  return sent;
+}
+
+/** يعالج ضغطة زر صورة. يعيد true إن استُهلكت الرسالة. */
+async function _handleImgButton(sock, msg, jid, buttonId, userId) {
+  const IB = await import("../services/img-buttons.mjs");
+  const senderJid = String(msg.key?.participant || msg.key?.remoteJid || "");
+  const session = IB.getSession({ jid, senderJid });
+  const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
+
+  // ═══ 🔍 صورة شبيهة — بحث Google Lens عن الصورة التي ضُغط زرها ═══
+  if (buttonId.startsWith(IB.IMG_BTN.similar)) {
+    // [v8.91.0] الصورة قد تكون مصغّرة صغيرة جداً لـLens ⇒ نجرّب الأصل أيضاً
+    const imageUrl = IB.imageUrlOf(session, buttonId);
+    const plan = IB.planSimilar(session, senderJid, imageUrl);
+    if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
+    try {
+      await reply("🔍 أبحث عن صور شبيهة لهذه الصورة (" + plan.count + " نتائج)…");
+      const tools = await import("../services/image-tools.mjs");
+      const buf = await tools.safeImageDownload(imageUrl);
+      if (!buf || !buf.length) { await reply("⚠️ تعذّر تنزيل الصورة لبحث مشابه — جرّب «المزيد» بدلاً منها."); return true; }
+      const urls = await tools.searchSimilarImages(buf);
+      const fresh = (urls || []).filter((u) => !session.seen.has(u));
+      if (!fresh.length) { await reply("⚠️ لم أجد صوراً شبيهة جديدة."); return true; }
+      const sent = await _sendImageCards(sock, jid, {
+        session, urls: fresh, query: "صور شبيهة", limit: plan.count,
+      });
+      if (!sent) await reply("⚠️ تعذّر إرسال نتائج البحث المشابه.");
+    } catch (e) {
+      await reply("⚠️ تعذّر البحث عن صورة شبيهة: " + String(e?.message || e).slice(0, 140));
+    }
+    return true;
+  }
+
+  // ═══ 🖼️ المزيد — 3 صور من نفس نوع الاستعلام ═══
+  if (buttonId === IB.IMG_BTN.more) {
+    const plan = IB.planMore(session, senderJid);
+    if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
+    try {
+      await reply("🔍 أجلب " + plan.count + " صور أخرى من «" + session.query + "»…");
+      const tools = await import("../services/image-tools.mjs");
+      // [v8.92.0] نجلب مجموعة كبيرة ونتخطى كل ما رُئي. البحث الثابت يعيد نفس
+      // النتائج، لذلك الاعتماد على الترتيب وحده كان يُكرّر الصور الثلاث.
+      // أولاً: من بركة الجلسة (نتائج البحث الأول التي لم تُرسل بعد)
+      let fresh = Array.isArray(session.pool) ? session.pool.filter((u) => !session.seen.has(u)) : [];
+      let found = [];
+      // ثانياً: بحث جديد إن نفدت البركة
+      if (fresh.length < plan.count) {
+        found = await tools.searchImageCandidates(session.query, { target: 180 });
+        const extra = found.filter((u) => !session.seen.has(u) && !fresh.includes(u));
+        fresh = [...fresh, ...extra];
+        session.pool = [...(session.pool || []), ...found];
+      }
+      if (!fresh.length) {
+        // احتياط: نجرّب عبارة أوسع (كلمة أقل) عن نفس الموضوع
+        const broader = String(session.query || "").trim().split(/\s+/).filter(Boolean).slice(0, -1).join(" ");
+        if (broader) {
+          found = await tools.searchImageCandidates(broader, { target: 180 });
+          fresh = found.filter((u) => !session.seen.has(u));
+        }
+      }
+      if (!fresh.length) { await reply("⚠️ لم أجد صوراً جديدة لهذا النوع — جرّب كلمة أخرى."); return true; }
+      const sent = await _sendImageCards(sock, jid, {
+        session, urls: fresh, query: session.query, limit: plan.count,
+      });
+      // نُعلّم ما أُرسل فقط (لا كل النتائج) كي تبقى البركة للضغطات القادمة
+      IB.registerMorePress(session);
+      if (!sent) await reply("⚠️ تعذّر تنزيل صور جديدة الآن — حاول بعد قليل.");
+    } catch (e) {
+      await reply("⚠️ تعذّر جلب المزيد: " + String(e?.message || e).slice(0, 120));
+    }
+    return true;
+  }
+
+  // ═══ ✋ إيقاف — لصاحب الأمر فقط ═══
+  if (buttonId === IB.IMG_BTN.stop) {
+    const plan = IB.planStop(session, senderJid);
+    if (plan.action === "not-owner") { await reply("🔒 " + plan.reason); return true; }
+    if (plan.action !== "stop") { await reply("ℹ️ " + plan.reason); return true; }
+    IB.stopSession(session);
+    await reply("✋ أوقفت جلب الصور لهذه الجلسة. أرسل الأمر من جديد لبدء بحث جديد.");
+    return true;
+  }
+  return false;
+}
+
 async function startCodSession(userId, waSock, waJid, phone) {
   const cleanPhone = phone.replace(/\D/g, "");
   if (!cleanPhone || cleanPhone.length < 7) {
@@ -293148,14 +295683,15 @@ async function startCodSession(userId, waSock, waJid, phone) {
     return;
   }
   const key = userId + "_" + cleanPhone;
+  _clearCancelledKey(key);
   const existing = _codSessions.get(key);
   if (existing) {
     existing.cancelled = true;
-    try { existing.sock?.ws?.close?.(); } catch {}
+    if (existing.sock) _teardownSock(existing.sock, { userId, sessKey: key, reason: "replace-cod-session" });
     _codSessions.delete(key);
   }
   const authDir2 = path3.join(WA_SESSIONS_ROOT, userId + "_cod_" + cleanPhone);
-  const sd = { sock: null, cancelled: false, retries: 0, authDir: authDir2 };
+  const sd = { sock: null, cancelled: false, retries: 0, authDir: authDir2, userId, phone: cleanPhone, wasEverConnected: false };
   _codSessions.set(key, sd);
   try { await waSock.sendMessage(waJid, { text: "\u23F3 \u062C\u0627\u0631\u064D \u0625\u0646\u0634\u0627\u0621 \u062C\u0644\u0633\u0629 \u0631\u0628\u0637..." }); } catch {}
   _connectCodSession(userId, waSock, waJid, cleanPhone, key, true).catch((e) => logger.warn({ e }, "[/cod] connect error"));
@@ -293164,17 +295700,23 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
   const sd = _codSessions.get(key);
   if (!sd || sd.cancelled) return;
   try {
+    if (isFirstTime) {
+      try { if (fs6.existsSync(sd.authDir)) fs6.renameSync(sd.authDir, sd.authDir + ".stale-" + Date.now()); } catch { try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {} }
+    }
     const { useMultiFileAuthState: umfa2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
     fs6.mkdirSync(sd.authDir, { recursive: true });
     const { state: authState2, saveCreds: saveCreds2 } = await umfa2(sd.authDir);
     const tmpSock = makeBaileysSocket(authState2);
     sd.sock = tmpSock;
+    _socketLife(tmpSock, userId, key);
     tmpSock.ev.on("creds.update", saveCreds2);
     tmpSock.ev.on("connection.update", async (upd) => {
       const { connection: conn2, lastDisconnect: ld2 } = upd;
       const cur = _codSessions.get(key);
-      if (!cur || cur.cancelled) { tmpSock.ws?.close?.(); return; }
+      if (!cur || cur.cancelled || cur.sock !== tmpSock || _socketLifecycle.get(tmpSock)?.cleaned) { _teardownSock(tmpSock, { userId, sessKey: key, reason: "stale-cod-event" }); return; }
       if (conn2 === "open") {
+        cur.wasEverConnected = true;
+        delete cur.pairingCode; delete cur.codeAt;
         _codSessions.delete(key);
         const numFull = "+" + (tmpSock.user?.id?.split(":")[0] || cleanPhone);
         // HOTFIX-005: نتحقق من الربط الأول قبل addNumber (كما يفعل _handleConnected)
@@ -293222,7 +295764,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
         try { await waSock.sendMessage(waJid, { text: "\u2705 *+" + cleanPhone + "* \u062A\u0645 \u0631\u0628\u0637\u0647 \u0628\u0646\u062C\u0627\u062D!" }); } catch {}
         if (botRef) { try { init_text_editor();const custom=_isFirstEverCod && texts.link_success!==undefined;await botRef.sendMessage(Number(userId),custom?getText('link_success',{number:numFull}):_connMsgCod, custom?{}:{parse_mode:'Markdown'}); } catch {} }
         // HOTFIX-004: مزامنة جهات الاتصال والمجموعات في الخلفية لجلسة COD
-        setTimeout(async () => {
+        _socketTimeout(tmpSock, async () => {
           try {
             const rawContacts = tmpSock.contacts || {};
             let synced = 0;
@@ -293238,10 +295780,19 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
         return;
       }
       if (conn2 === "close") {
+        _teardownSock(tmpSock, { userId, sessKey: key, reason: "cod-close" });
         const statusCode = ld2?.error?.output?.statusCode;
+        if (statusCode === 515 && !cur.wasEverConnected && !authState2?.creds?.registered) {
+          const cod515 = _pairingFailureText(515, ld2?.error, "لم يثبت واتساب تسجيل الجهاز");
+          _writePairDiag({ sessKey: key, event: "pairing-not-registered", statusCode: 515, error: cod515 });
+          _codSessions.delete(key); cur.cancelled = true; _markCancelled(key);
+          try { _quarantineAuth(key, "cod-pairing-515-unregistered"); } catch {}
+          try { await waSock.sendMessage(waJid, { text: "❌ " + cod515 + "\nاطلب /cod مرة أخرى بكود جديد." }); } catch {}
+          return;
+        }
         if (statusCode === 401 || statusCode === 403) {
           _codSessions.delete(key);
-          try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {}
+          try { _quarantineAuth(key, String(statusCode)); } catch {}
           try { await waSock.sendMessage(waJid, { text: "\u274C \u0627\u0646\u062A\u0647\u062A \u0635\u0644\u0627\u062D\u064A\u0629 \u0627\u0644\u0643\u0648\u062F. \u0627\u0633\u062A\u062E\u062F\u0645 /cod \u0645\u0631\u0629 \u0623\u062E\u0631\u0649." }); } catch {}
           return;
         }
@@ -293260,24 +295811,33 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
       const cur = _codSessions.get(key);
       if (!cur || cur.cancelled) return;
       try {
-        const pairCode = await tmpSock.requestPairingCode(cleanPhone);
-        const formatted = String(pairCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-        try { await waSock.sendMessage(waJid, { text: formatted }); } catch {}
-        if (botRef) { try { await botRef.sendMessage(Number(userId), "\uD83D\uDD17 \u0643\u0648\u062F \u0631\u0628\u0637 *+" + cleanPhone + "*\n```\n" + formatted + "\n```", { parse_mode: "Markdown" }); } catch {} }
+        const pairCode = await _requestPairingCodeSafe(tmpSock, cleanPhone, 1, 0);
+        const formatted = _normalizePairingCode(pairCode);
+        const displayCode = _displayPairingCode(formatted);
+        const liveCod = _codSessions.get(key);
+        if (!liveCod || liveCod.cancelled || liveCod.sock !== tmpSock || _socketLifecycle.get(tmpSock)?.cleaned) return;
+        liveCod.pairingCode = formatted; liveCod.codeDisplay = displayCode; liveCod.codeAt = Date.now();
+        _writePairDiag({ sessKey: key, event: "code-issued", code: formatted, displayCode, phone: cleanPhone });
+        _socketTimeout(tmpSock, async () => { _expireCodSession(key, liveCod); }, _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS);
+        try { await waSock.sendMessage(waJid, { text: displayCode }); } catch {}
+        if (botRef) { try { await botRef.sendMessage(Number(userId), "\uD83D\uDD17 \u0643\u0648\u062F \u0631\u0628\u0637 *+" + cleanPhone + "*\n```\n" + displayCode + "\n```", { parse_mode: "Markdown" }); } catch {} }
       } catch (pe) {
         const cur2 = _codSessions.get(key);
         if (!cur2 || cur2.cancelled) return;
-        const isTimeout = pe.message?.includes("timed out") || pe.message?.includes("408") || pe.message?.includes("timeout");
+        const codStatus = Number(pe?.output?.statusCode || pe?.statusCode || 0) || null;
+        const codFailure = _pairingFailureText(codStatus, pe, "تعذر إصدار كود ربط واتساب");
+        _writePairDiag({ sessKey: key, event: "request-failed", statusCode: codStatus, error: codFailure, phone: cleanPhone });
+        const isTimeout = ![401, 403, 515].includes(codStatus) && (pe.message?.includes("timed out") || pe.message?.includes("408") || pe.message?.includes("timeout"));
         if (isTimeout && cur2.retries < 3) {
           cur2.retries++;
-          try { tmpSock.ws?.close?.(); } catch {}
+          _teardownSock(tmpSock, { userId, sessKey: key, reason: "cod-pairing-timeout" });
           setTimeout(() => _connectCodSession(userId, waSock, waJid, cleanPhone, key, true), 4e3);
           try { await waSock.sendMessage(waJid, { text: "\u23F3 \u0645\u0647\u0644\u0629 \u0627\u0646\u062A\u0647\u062A\u060C \u062C\u0627\u0631\u064D \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629..." }); } catch {}
           return;
         }
-        _codSessions.delete(key);
-        try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {}
-        try { await waSock.sendMessage(waJid, { text: "\u274C \u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u062D\u0635\u0648\u0644 \u0639\u0644\u0649 \u0643\u0648\u062F \u0627\u0644\u0631\u0628\u0637: " + pe.message }); } catch {}
+        _codSessions.delete(key); cur.cancelled = true; _markCancelled(key);
+        try { _quarantineAuth(key, codStatus ? String(codStatus) : "cod-request-failed"); } catch {}
+        try { await waSock.sendMessage(waJid, { text: "\u274C " + codFailure }); } catch {}
       }
     }
   } catch (err2) {
@@ -293292,24 +295852,331 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
     }
   }
 }
+// [PAIRING-CODE-LIFETIME] كود واتساب قصير العمر. لا نعرضه بعد انتهاء المهلة
+// ولا نعيد فتح جلسة تحمل creds.me/pairingCode قديمين؛ إعادة المحاولة تكون بطلب صريح
+// من المستخدم، على جلسة جديدة ومفاتيح جديدة.
+const _PAIRING_CODE_TTL_MS = 60e3;
+const _PAIRING_CODE_GRACE_MS = 2e3;
+const _pairingFailures = new Map();
+
+function preserveOfficialPairingCode(raw) {
+  // [PAIRING-CODE-EXACT] WhatsApp/Baileys يحددان القيمة الرسمية؛ لا نغيّرها.
+  const code = typeof raw === "string" ? raw : String(raw ?? "");
+  if (!/^[A-Za-z0-9]{8}$/.test(code)) throw new Error("WhatsApp returned an invalid pairing code");
+  return code;
+}
+function displayOfficialPairingCode(raw) {
+  // [PAIRING-CODE-EXACT] العرض مطابق للقيمة الرسمية، بلا uppercase أو شرطة.
+  return preserveOfficialPairingCode(raw);
+}
+function _normalizePairingCode(raw) { return preserveOfficialPairingCode(raw); }
+function _displayPairingCode(raw) { return displayOfficialPairingCode(raw); }
+function _pairingCodeAge(session) {
+  return session?.codeAt ? Math.max(0, Date.now() - Number(session.codeAt)) : Infinity;
+}
+function _pairingCodeExpired(session) {
+  return !!session?.pairingCode && _pairingCodeAge(session) >= _PAIRING_CODE_TTL_MS;
+}
+function _pairingFailureText(statusCode, raw, fallback) {
+  const code = Number(statusCode || 0);
+  const detail = String(raw?.message || raw || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  const suffix = detail && !/^connection (closed|terminated|failure)$/i.test(detail)
+    ? ` — ${detail}` : "";
+  return `${fallback}${code ? ` (status ${code})` : ""}${suffix}`;
+}
+function _recordPairingFailure(sessKey, details = {}) {
+  const key = String(sessKey || "");
+  if (!key) return;
+  const statusCode = Number(details.statusCode || 0) || null;
+  const error = _pairingFailureText(statusCode, details.raw || details.error, details.fallback || "تعذر إكمال ربط واتساب");
+  _pairingFailures.set(key, {
+    at: Date.now(), statusCode, error,
+    reason: String(details.reason || "pairing-failed").slice(0, 80),
+    phone: details.phone ? String(details.phone).replace(/\D/g, "").slice(0, 15) : null
+  });
+  for (const [oldKey, value] of _pairingFailures) {
+    if (Date.now() - Number(value?.at || 0) > 10 * 60e3) _pairingFailures.delete(oldKey);
+  }
+  while (_pairingFailures.size > 200) _pairingFailures.delete(_pairingFailures.keys().next().value);
+  return _pairingFailures.get(key);
+}
+function _getPairingFailure(sessKey) {
+  const key = String(sessKey || "");
+  const value = _pairingFailures.get(key);
+  if (!value) return null;
+  if (Date.now() - Number(value.at || 0) > 10 * 60e3) { _pairingFailures.delete(key); return null; }
+  return value;
+}
+function _clearPairingFailure(sessKey) { _pairingFailures.delete(String(sessKey || "")); }
+function _failPairingSession(sessKey, session, details = {}) {
+  const cur = session || sessions.get(sessKey);
+  _recordPairingFailure(sessKey, details);
+  if (!cur) return;
+  const sock = cur.sock;
+  cur.cancelled = true;
+  cur.state = "failed";
+  cur.failureAt = Date.now();
+  cur.failureReason = _getPairingFailure(sessKey)?.error || "تعذر إكمال ربط واتساب";
+  cur.connState = "close";
+  delete cur.pairingCode;
+  delete cur.codeDisplay;
+  delete cur.codeAt;
+  _markCancelled(sessKey);
+  try { if (sock) _teardownSock(sock, { userId: cur.userId, sessKey, reason: details.reason || "pairing-failed" }); } catch { }
+  try { _quarantineAuth(sessKey, details.reason || "pairing-failed"); } catch { }
+  cur.sock = null;
+  sessions.set(sessKey, cur);
+}
+function _expirePairingSession(sessKey, session, reason = "انتهت صلاحية كود الربط؛ اطلب كوداً جديداً") {
+  _writePairDiag({ sessKey, event: "code-expired", ageMs: _pairingCodeAge(session), statusCode: 408 });
+  _failPairingSession(sessKey, session, {
+    statusCode: 408, reason: "code-expired", fallback: reason,
+    phone: String(session?.phoneNumber || "").replace(/\D/g, "")
+  });
+}
+function _expireCodSession(key, entry, reason = "انتهت صلاحية كود الربط؛ استخدم /cod مرة أخرى") {
+  const cur = _codSessions.get(key);
+  if (!cur || (entry && cur !== entry) || cur.cancelled || cur.wasEverConnected) return;
+  cur.cancelled = true;
+  delete cur.pairingCode;
+  delete cur.codeAt;
+  _codSessions.delete(key);
+  _markCancelled(key);
+  _writePairDiag({ sessKey: key, event: "code-expired", statusCode: 408, phone: cur.phone || null });
+  try { _teardownSock(cur.sock, { userId: cur.userId, sessKey: key, reason: "cod-code-expired" }); } catch { }
+  try { _quarantineAuth(key, "cod-code-expired"); } catch { }
+  try { cur.reply?.(reason); } catch { }
+}
+
+// [PAIR-DIAG-FILE] سجل تشخيصي على القرص لكل محاولة ربط — يُقرأ من لوحة السيرفر
+// بدون الحاجة للوق الطويل:  data/wa-pairing-diag.json
+function _writePairDiag(entry) {
+  try {
+    const f = path3.join(BOT_DATA_DIR || "data", "wa-pairing-diag.json");
+    let arr = [];
+    try { arr = JSON.parse(fs6.readFileSync(f, "utf8")) || []; } catch { arr = []; }
+    arr.push({ at: new Date().toISOString(), ...entry });
+    if (arr.length > 25) arr = arr.slice(-25);
+    fs6.mkdirSync(path3.dirname(f), { recursive: true });
+    fs6.writeFileSync(f, JSON.stringify(arr, null, 1));
+  } catch { }
+}
+// [PAIRING-WAIT-OPEN] لا تطلب الكود قبل أن يفتح WebSocket فعلاً.
+// لا نعتبر connection="connecting" أو readyState مفقوداً دليلاً على الجاهزية؛
+// نستخدم lifecycle الرسمي الذي تعرضه Baileys: waitForSocketOpen/isOpen.
+const _pairingSocketStartedAt = new WeakMap();
+// [PAIRING-TIMING] قياس كل مرحلة بالميلي ثانية حتى يُعرف أين يذهب الوقت.
+// العتبة قابلة للضبط من متغير البيئة بلا إعادة بناء.
+// [PAIRING-QR-TRIGGER] الوثائق الرسمية: اطلب الكود **بعد أول حدث qr** في
+// connection.update، لأن ذلك يثبت انتهاء مصافحة الدخول. طلب الكود بعد فتح
+// WebSocket وحده يجعل واتساب يُغلق الاتصال بـ428 (WhiskeySockets/Baileys#2590،
+// وkattakath/ircc-whatsapp-bot#10). لذلك الأرضية الافتراضية صفر، وتُستخدم فقط
+// في مسار الاحتياط حين لا يصل حدث qr.
+const _PAIRING_READY_FLOOR_MS = (() => {
+  const raw = Number(process.env.PAIRING_READY_FLOOR_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+})();
+const _pairingT0 = new Map();
+function _pairingMarkStart(sessKey) {
+  try { if (!_pairingT0.has(String(sessKey))) _pairingT0.set(String(sessKey), Date.now()); } catch { }
+}
+function _pairingTiming(sessKey, stage, extra) {
+  try {
+    const startedAt = _pairingT0.get(String(sessKey));
+    logger.info({ sessKey, stage, elapsedMs: startedAt ? Date.now() - startedAt : null, ...(extra || {}) }, "[PAIRING-TIMING]");
+  } catch { }
+}
+function _pairingSocketStartTime(sock) {
+  let startedAt = _pairingSocketStartedAt.get(sock);
+  if (!startedAt) { startedAt = Date.now(); _pairingSocketStartedAt.set(sock, startedAt); }
+  return startedAt;
+}
+function _waitPairingReadyFloor(startedAt, minimumMs = _PAIRING_READY_FLOOR_MS) {
+  const remaining = Math.max(0, (Number(minimumMs) || 0) - (Date.now() - startedAt));
+  if (!remaining) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, remaining));
+}
+async function waitForOfficialSocketOpen(sock, ms = 15e3) {
+  if (!sock) return false;
+  if (sock.ws?.isOpen === true || sock.ws?.readyState === 1) return true;
+  if (typeof sock.waitForSocketOpen !== "function") return false;
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(() => sock.waitForSocketOpen()).then(() => true),
+      new Promise((resolve) => { const timer = setTimeout(() => resolve(false), ms); timer.unref?.(); })
+    ]);
+    return result !== false;
+  } catch { return false; }
+}
+async function _waitSocketOpen(sessKey, sock, ms = 15e3) {
+  if (!sock) return false;
+  const startedAt = _pairingSocketStartTime(sock);
+  const ready = await waitForOfficialSocketOpen(sock, ms);
+  if (!ready) return false;
+  if (sessions.get(sessKey)?.cancelled || _socketLifecycle.get(sock)?.cleaned) return false;
+  _pairingTiming(sessKey, "ws-ready", { openMs: Date.now() - startedAt, floorMs: _PAIRING_READY_FLOOR_MS });
+  await _waitPairingReadyFloor(startedAt, _PAIRING_READY_FLOOR_MS);
+  return true;
+}
+// [PAIRING-SAME-SOCKET] إعادة المحاولة على **نفس** السوكت فقط أثناء مهلة الطلب؛
+// لا نولّد كوداً مخصصاً من التطبيق. Baileys/WhatsApp يولّدان الكود الرسمي معاً.
+async function _requestPairingCodeSafe(sock, phone, tries = 1, gapMs = 3000) {
+  // [PAIRING-ONE-CODE] الوثائق والمنفّذون الناجحون: كود واحد لكل سوكت، مرة واحدة.
+  // كل طلب إضافي على نفس السوكت يبطل الكود السابق وقد يُغلق الاتصال.
+  if (sock?.__pairingCodeRequested) throw Object.assign(new Error("pairing code already requested on this socket"), { statusCode: 409 });
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      if (!sock || _socketLifecycle.get(sock)?.cleaned) throw new Error("pairing socket is no longer active");
+      const owner = [...sessions.entries()].find(([, entry]) => entry?.sock === sock);
+      const codOwner = [..._codSessions.entries()].find(([, entry]) => entry?.sock === sock);
+      const sessKey = owner?.[0] || codOwner?.[0] || "";
+      if (!await _waitSocketOpen(sessKey, sock, 15e3)) throw Object.assign(new Error("WhatsApp socket is not open"), { statusCode: 408 });
+      const code = await sock.requestPairingCode(phone);
+      sock.__pairingCodeRequested = true;
+      const normalized = _normalizePairingCode(code);
+      try { logger.info({ attempt: i + 1, code: normalized }, "[PAIRING-CODE-TRY] تم إصدار كود WhatsApp الرسمي"); } catch { }
+      return normalized;
+    } catch (e) {
+      lastErr = e;
+      const statusCode = Number(e?.output?.statusCode || e?.statusCode || 0) || null;
+      try { logger.warn({ attempt: i + 1, statusCode, err: String(e?.message || e).slice(0, 160) }, "[PAIRING-CODE-TRY] فشل — إعادة المحاولة على نفس السوكت"); } catch { }
+      if ([401, 403, 515].includes(statusCode)) break;
+      // [PAIRING-FAST-FIRST] أول محاولتين بفاصل قصير: معظم حالات «السوكت لم يفتح بعد»
+      // تُحل خلال أقل من ثانية، وكان الفاصل الثابت 3 ثوانٍ يضاعف زمن ظهور الكود.
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, i < 2 ? Math.min(800, gapMs) : gapMs));
+    }
+  }
+  throw lastErr || new Error("requestPairingCode failed");
+}
+const requestOfficialPairingCodeSafe = _requestPairingCodeSafe;
+function _pairingNeedsNewCode(cur, authState) {
+  try { if (authState?.creds?.registered) return false; } catch { }
+  // [PAIRING-CODE-LIFETIME] لا نعيد استخدام كود منتهي أو جلسة تحمل creds.me قديمة؛
+  // بـ isFirstTime=false فقط عندما يكون الكود ما زال سارياً.
+  return !cur?.pairingCode || _pairingCodeExpired(cur);
+}
 async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId) {
   userId = userId || _userIdFromSessKey(sessKey); // [MULTI-NUM] المعرّف الحقيقي لتيليجرام
   const s = sessions.get(sessKey);
   if (!s || s.cancelled) return;
+  if (_waConnecting.has(sessKey)) {
+    try { logger.warn({ userId, sessKey }, "[WA] اتصال قيد التنفيذ لنفس الجلسة — تم تجاهل الطلب"); } catch { }
+    return;
+  }
+  // [PAIRING-SINGLE] سوكت ثانٍ لنفس الرقم أثناء الربط يُفسد مصافحة الجهاز ويترك
+  // واتساب على «جاري تسجيل الدخول» للأبد ⇒ لا نُنشئ واحداً وسوكت حيّ/قيد الربط.
+  if (s.sock && s.sockAt && Date.now() - s.sockAt < 120e3 &&
+      !_socketLifecycle.get(s.sock)?.cleaned &&
+      (s.sock?.ws?.readyState === 0 || s.sock?.ws?.readyState === 1) &&
+      s.connState !== "close" && s.connState !== "closed") {
+    try { logger.warn({ userId, sessKey, connState: s.connState || null }, "[PAIRING-SINGLE] سوكت قائم — لن نُنشئ آخر"); } catch { }
+    return;
+  }
+  _waConnecting.add(sessKey);
+  _waConnectingAt.set(sessKey, Date.now());
+  // [WA-NO-PINGPONG] تفكيك السوكت السابق قبل إنشاء الجديد (منع 440 المتبادل)
+  if (s.sock) {
+    try { logger.warn({ userId, sessKey, readyState: s.sock?.ws?.readyState ?? null }, "[WA] تفكيك السوكت السابق قبل اتصال جديد"); } catch { }
+    _teardownSock(s.sock);
+    s.sock = null;
+  }
   const authDir = getAuthDir(sessKey);
   try {
     const { useMultiFileAuthState: useMultiFileAuthState2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
-    fs6.mkdirSync(authDir, { recursive: true });
-    const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
-    const sock = makeBaileysSocket(authState);
+    _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
+    let { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
+    // [PAIRING-CLEAN] بقايا محاولة فاشلة (creds.json ناقص) تمنع إكمال المصافحة
+    // ⇒ عند أول محاولة ربط جديدة نُنظّف المجلد مرة واحدة فقط.
+    // [PAIRING-CORRUPT] creds.json ناقص يقول registered=true مع أن الجلسة لم تُفتح أبداً
+    // ⇒ ربط مستحيل. ننقل المجلد جانباً ونبدأ نظيفاً مرة واحدة.
+    if (isFirstTime && authState?.creds?.registered && !s.wasEverConnected && !s.cleaned) {
+      try {
+        const bak = authDir + ".bak-" + Date.now();
+        fs6.renameSync(authDir, bak);
+        _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
+        s.cleaned = true;
+        sessions.set(sessKey, s);
+        try { logger.warn({ userId, sessKey, bak }, "[PAIRING-CORRUPT] جلسة تالفة (registered بلا اتصال) — نُقلت جانباً ونبدأ من جديد"); } catch { }
+        const _fresh0 = await useMultiFileAuthState2(authDir);
+        authState = _fresh0.state;
+        saveCreds = _fresh0.saveCreds; // [PAIRING-SAVECREDS]
+      } catch (e) { try { logger.warn({ err: e?.message }, "[PAIRING-CORRUPT] تعذر إعادة التهيئة"); } catch { } }
+    }
+    // [PAIRING-POISON v8.19.2] requestPairingCode يكتب creds.me في creds.json. إن فشل
+    // الطلب وبقي الملف، فالمصافحة التالية ترى me ⇒ تُرسل login لجهاز غير مسجّل ⇒ 401 أبدي.
+    if (!authState?.creds?.registered && authState?.creds?.me && !s.cleaned) {
+      try {
+        const bak = authDir + ".poison-" + Date.now();
+        fs6.renameSync(authDir, bak);
+        _ensureDirSafe(authDir);
+        s.cleaned = true;
+        sessions.set(sessKey, s);
+        const _f2 = await useMultiFileAuthState2(authDir);
+        authState = _f2.state;
+        saveCreds = _f2.saveCreds;
+        try { logger.warn({ userId, sessKey, bak }, "[PAIRING-POISON] creds.me بلا تسجيل (بقايا محاولة فاشلة) — بدأنا بمفاتيح جديدة"); } catch { }
+      } catch (e) { try { logger.warn({ err: e?.message }, "[PAIRING-POISON] تعذر إعادة التهيئة"); } catch { } }
+    }
+    if (isFirstTime && !authState?.creds?.registered && !s.cleaned) {
+      try {
+        for (const f of fs6.readdirSync(authDir)) {
+          try { fs6.rmSync(path3.join(authDir, f), { recursive: true, force: true }); } catch { }
+        }
+        s.cleaned = true;
+        sessions.set(sessKey, s);
+        try { logger.info({ userId, sessKey }, "[PAIRING-CLEAN] تم تنظيف بقايا جلسة قديمة قبل الربط"); } catch { }
+        const _fresh = await useMultiFileAuthState2(authDir);
+        authState = _fresh.state;
+        // [PAIRING-SAVECREDS] كان saveCreds يشير إلى كائن الحالة القديم ⇒ عند اكتمال
+        // الربط تُحفظ creds بلا registered، فيُعاد توليد QR ولا يكتمل الربط أبداً.
+        saveCreds = _fresh.saveCreds;
+        try { logger.info({ userId, sessKey }, "[PAIRING-DIAG] registered=" + String(authState?.creds?.registered)); } catch { }
+      } catch { }
+    }
+    const _v = await _getWaVersion();
+    if (!_skewChecked) { _skewChecked = true; _checkClockSkew().catch(() => { }); }
+    const sock = makeBaileysSocket(authState, _v);
     s.sock = sock;
+    _socketLife(sock, userId, sessKey);
+    s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
+    _pairingMarkStart(sessKey);
+    _pairingTiming(sessKey, "socket-created");
     sessions.set(sessKey, s);
+    _waConnecting.delete(sessKey);
     sock.ev.on("creds.update", saveCreds);
+    // [STEAM-LEARN] كود الربط يُطلب **بعد** حدث الاتصال (connecting أو أول QR) لا بعد
+    // تأخير أعمى — وهذا ما يفعله بوت STEAM الناجح.
+    let _pairReadyResolve = null;
+    let _pairReadySignal = null;
+    const _pairReadyAt0 = Date.now();
+    const _pairReady = new Promise((res) => { _pairReadyResolve = res; });
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect } = update;
+      try {
+        // [PAIRING-READY-FIX v8.19.2] لا نعتمد على connection==="connecting": المكتبة
+        // تُصدره في nextTick **قبل** فتح السوكت وقبل مصافحة Noise إطلاقاً، فالطلب حينها
+        // يرسل companion_hello باكراً + يضبط creds.me قبل validateConnection فيرسل
+        // تسجيل دخول لجهاز غير مسجّل ⇒ الخادم يغلق فوراً بـ401 (وهذا بالضبط ما كان يحدث).
+        // الإشارة الصحيحة: حدث qr (يأتي بعد <success>) أو open.
+        if ((update?.qr || connection === "open") && !authState?.creds?.registered && _pairReadyResolve) {
+          _pairReadySignal = update?.qr ? "qr" : "open";
+          const r = _pairReadyResolve; _pairReadyResolve = null; r();
+        }
+      } catch { }
+      if (update?.qr) { try { const _q = sessions.get(sessKey); if (_q) { _q.sawQr = true; sessions.set(sessKey, _q); } } catch { } }
+      // [WA-NO-PINGPONG] حدث من سوكت قديم ⇒ تجاهُله
+      if (_sockIsStale(sessKey, sock)) {
+        try { logger.info({ userId, sessKey, connection: connection || null }, "[WA] حدث من سوكت قديم — تم تجاهله"); } catch { }
+        return;
+      }
+      try {
+        const _st1 = sessions.get(sessKey);
+        if (_st1 && connection) { _st1.connState = connection; _st1.connAt = Date.now(); sessions.set(sessKey, _st1); }
+      } catch { }
       const cur = sessions.get(sessKey);
       if (!cur || cur.cancelled) {
-        sock.ws?.close?.();
+        _teardownSock(sock, { userId, sessKey, reason: "stale-pairing-event" });
         return;
       }
       if (connection === "open") {
@@ -293320,14 +296187,49 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
         return;
       }
       if (connection === "close") {
-        // [PIPELINE-FIX v2] إلغاء المهام المعلّقة في الـ pipeline لهذا المستخدم فوراً
-        try { if (_pipelineTeardown) _pipelineTeardown(userId); } catch {}
+        // [SOCKET-LIFECYCLE] cleanup لا يعتمد على أن close سيصل لاحقاً.
+        try { _teardownSock(sock); } catch { }
         const { DisconnectReason: DR } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
         logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "Pairing connection closed");
-        if (statusCode === DR.loggedOut || statusCode === 401) {
+        if (statusCode === 401 || statusCode === 403) {
+          const _pairRejectStatus = Number(statusCode || 401);
+          const _pairRejectRaw = String(lastDisconnect?.error?.message || "").slice(0, 180);
+          const _pairRejectText = _pairingFailureText(_pairRejectStatus, _pairRejectRaw, "واتساب رفض طلب ربط هذا الرقم");
+          _recordPairingFailure(sessKey, { statusCode: _pairRejectStatus, raw: _pairRejectRaw, reason: "whatsapp-rejected", fallback: "واتساب رفض طلب ربط هذا الرقم", phone: cleanPhone });
+          _writePairDiag({ sessKey, event: "disconnect-rejected", statusCode: _pairRejectStatus, error: _pairRejectText, phone: cleanPhone });
+        }
+        if (statusCode === DR.loggedOut || statusCode === 401 || statusCode === 403) {
+          // [PAIRING-401] رفض فوري بعد إصدار الكود = واتساب رفض اقتران هذا الرقم
+          // (رقم غير مسجّل على واتساب / خط أرضي / أجهزة مرتبطة مكتملة).
+          if (!cur.wasEverConnected && cur.pairingCode) {
+            try { logger.error({ sessKey, phone: cleanPhone, code: cur.pairingCode }, "[PAIRING-401] واتساب رفض اقتران هذا الرقم"); } catch { }
+            _writePairDiag({ sessKey, event: "401-rejected", phone: cleanPhone, code: cur.pairingCode });
+            // [PAIRING-COOLDOWN] فشلان خلال 15 دقيقة ⇒ تهدئة 30 دقيقة (تقييد IP من واتساب)
+            try {
+              const _f = path3.join(BOT_DATA_DIR || "data", "pairing-401.json");
+              let _st = { fails: 0, until: 0, at: 0 };
+              try { _st = { ..._st, ...(JSON.parse(fs6.readFileSync(_f, "utf8")) || {}) }; } catch { }
+              if (Date.now() - Number(_st.at || 0) > 15 * 60e3) _st.fails = 0;
+              _st.fails = Number(_st.fails || 0) + 1;
+              _st.at = Date.now();
+              if (_st.fails >= 2) _st.until = Date.now() + 30 * 60e3;
+              fs6.mkdirSync(path3.dirname(_f), { recursive: true });
+              fs6.writeFileSync(_f, JSON.stringify(_st));
+              try { logger.warn({ fails: _st.fails, until: _st.until }, "[PAIRING-COOLDOWN] سجل فشل الاقتران"); } catch { }
+            } catch { }
+            try {
+              if (botRef) await botRef.sendMessage(chatId,
+                "❌ *واتساب رفض اقتران هذا الرقم*\n\n`+" + cleanPhone + "`\n\n" +
+                "أسباب شائعة:\n• الرقم وصل حد الأجهزة المرتبطة (4) — احذف جهازاً من «الأجهزة المرتبطة»\n• الرقم غير مسجّل/غير مفعّل على واتساب\n" +
+                "• الرقم مرتبط بأربعة أجهزة (احذف جهازاً من «الأجهزة المرتبطة»)\n• الرقم جديد ولم يُفعّل واتساب بعد\n\n" +
+                "📷 استخدم *ربط QR* فهو لا يعتمد على الرقم في الخادم.",
+                { parse_mode: "Markdown" }).catch(() => { });
+            } catch { }
+          }
           // [FIX_8H_SESSION] حفاظ على ملفات الجلسة لإتاحة إعادة الاتصال
+          _quarantineAuth(sessKey, "401");
           sessions.delete(sessKey);
           workerManager.setWhatsAppConnected(userId, false);
           workerManager.setWorkerStatus(userId, "stopped");
@@ -293347,44 +296249,162 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
           }
           return;
         }
-        if (cur.retries < 15) {
-          cur.retries++;
+        // [PAIRING-515] بعد إدخال الكود، واتساب يغلق الاتصال بطلب «إعادة تشغيل» (515).
+        // هذا **نجاح جزئي** ويجب إعادة الاتصال بالبيانات المحفوظة فوراً وبدون طلب كود
+        // جديد — وإلا يبقى الهاتف على «جاري تسجيل الدخول» والكود المُدخل يُلغى.
+        if (statusCode === 515) {
+          cur.retries = 0;
+          cur.connState = "close";
+          // [PAIRING-515] السوكت ميت فعلاً — نُفكّكه ونُلغي مرجع الجلسة حتى لا يمنع
+          // حرس [PAIRING-SINGLE] إعادة الاتصال (كان يمنعها فعلياً في 8.16.6).
+          try { _teardownSock(sock); } catch { }
+          if (sessions.get(sessKey)?.sock === sock) { const _c = sessions.get(sessKey); _c.sock = null; sessions.set(sessKey, _c); }
+          const _reg = !!authState?.creds?.registered;
+          try { logger.info({ userId, sessKey, registered: _reg }, "[PAIRING-515] حالة التسجيل بعد الربط"); } catch { }
+          _writePairDiag({ sessKey, event: "close515", statusCode: 515, registered: _reg });
+          if (_reg) {
+            // بعد نجاح pairing لا يجوز عرض الكود القديم أو إعادة طلبه.
+            delete cur.pairingCode;
+            delete cur.codeDisplay;
+            delete cur.codeAt;
+            cur.state = "reconnecting";
+          }
+          if (!_reg) {
+            // [PAIRING-515-UNREGISTERED] لا نحوّل جلسة كود ميتة إلى QR فوق creds.me قديمة.
+            const _pair515Raw = String(lastDisconnect?.error?.message || "").slice(0, 180);
+            const _pair515Text = _pairingFailureText(515, _pair515Raw, "لم يثبت واتساب تسجيل الجهاز");
+            _writePairDiag({ sessKey, event: "pairing-not-registered", statusCode: 515, error: _pair515Text });
+            _failPairingSession(sessKey, cur, { statusCode: 515, raw: _pair515Raw, reason: "pairing-515-unregistered", fallback: "لم يثبت واتساب تسجيل الجهاز", phone: cleanPhone });
+            try { logger.error({ userId, sessKey, statusCode: 515, error: _pair515Raw || null }, "[PAIRING-REJECT] 515 بدون تسجيل — أُغلقت الجلسة القديمة"); } catch { }
+            if (botRef) await botRef.sendMessage(Number(chatId), "❌ *لم يكتمل ربط واتساب*\n\n" + _pair515Text + "\n\nاطلب كوداً جديداً لاحقاً؛ لن نعيد استخدام الكود السابق.", { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }], [{ text: "📷 ربط QR", callback_data: "connect_qr" }]] } }).catch(() => { });
+            return;
+          }
           sessions.set(sessKey, cur);
-          // [FIX-408-DELAY] نفس المنطق: 408/503 → retry أسرع
+          try { logger.info({ userId, sessKey }, "[PAIRING-515] واتساب يطلب إعادة الاتصال بعد الربط — اتصال فوري بدون كود جديد"); } catch { }
+          setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, false, userId), 2e3);
+          return;
+        }
+        // [WA-NO-PINGPONG] تعارض 440: فاصل تصاعدي طويل بدل حلقة 5 ثوانٍ
+        if (statusCode === 440) {
+          cur.conflicts = (cur.conflicts || 0) + 1;
+          sessions.set(sessKey, cur);
+          const delayConflict = Math.min(15000 * cur.conflicts, 120000);
+          try { logger.warn({ userId, sessKey, conflicts: cur.conflicts, delay: delayConflict }, "[WA] تعارض جلسة (440) — إعادة اتصال مؤجلة"); } catch { }
+          setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, _pairingNeedsNewCode(cur, authState), userId), delayConflict);
+          return;
+        }
+        // [v8.98.9] 🔴 نفس عطل «توقف المعالجة بعد إعادة التشغيل» في مسار الربط بالرقم
+        // كان: 15 محاولة ثم sessions.delete(sessKey) + status=stopped ⇒ توقف نهائي.
+        if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+        const _pSinceFirst = Date.now() - cur.firstFailAt;
+        const _pMaxRetries = 15;
+        const _pWindowMs = 30 * 60 * 1000;
+        if (cur.retries < _pMaxRetries || _pSinceFirst < _pWindowMs) {
+          cur.retries = (cur.retries || 0) + 1;
+          if (cur.retries > _pMaxRetries) {
+            cur.retries = 0;
+            cur.cycles = (cur.cycles || 0) + 1;
+          }
+          sessions.set(sessKey, cur);
           const delay2 = (statusCode === 408 || statusCode === 503)
             ? Math.min(cur.retries * 1e3 + 1e3, 8e3)
             : Math.min(cur.retries * 5e3, 6e4);
-          logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting pairing session");
-          setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, false, userId), delay2);
+          try { logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting pairing session"); } catch { }
+          setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, _pairingNeedsNewCode(cur, authState), userId), delay2);
         } else {
           if (botRef) await botRef.sendMessage(
             chatId,
-            "\u26A0\uFE0F \u0627\u0646\u0642\u0637\u0639 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0639\u062F \u0639\u062F\u0629 \u0645\u062D\u0627\u0648\u0644\u0627\u062A.\n\n\u062C\u0644\u0633\u062A\u0643 *\u0645\u062D\u0641\u0648\u0638\u0629* \u2014 \u0627\u0636\u063A\u0637 \u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628.",
+            "\u26A0\uFE0F تعذّر الاتصال لمدة 30 دقيقة.\n\nجلستك *محفوظة* — اضغط 🔄 إعادة الاتصال.\nسنُعيد المحاولة تلقائياً.",
             { parse_mode: "Markdown" }
-          );
-          sessions.delete(sessKey);
-          workerManager.setWorkerStatus(userId, "stopped");
+          ).catch(() => {});
+          cur.retries = 0;
+          cur.cycles = (cur.cycles || 0) + 1;
+          cur.firstFailAt = Date.now();
+          sessions.set(sessKey, cur);
+          setTimeout(() => {
+            try { if (!_isCancelledKey(sessKey)) _connectPairing(sessKey, chatId, cleanPhone, true, userId); } catch { }
+          }, 10 * 60 * 1000);
+          workerManager.setWorkerStatus(userId, "connecting");
         }
       }
     });
     if (isFirstTime && !authState.creds.registered) {
-      await new Promise((r) => setTimeout(r, 5e3));
+      // [PAIRING-READY-FIX] لا نستخدم connecting أو مهلة عمياء كجاهزية.
+      // ننتظر lifecycle الرسمي للـ WebSocket، ثم نحافظ على أرضية 5 ثوانٍ
+      // محسوبة من إنشاء هذا السوكت قبل طلب الكود الرسمي.
+      // [PAIRING-QR-TRIGGER] الطريقة الموثّقة: أول حدث qr في connection.update هو
+      // إشارة الجاهزية (يأتي بعد انتهاء مصافحة الدخول). نطلب الكود فور وصوله.
+      const _qrTriggerMs = Math.max(2e3, Number(process.env.PAIRING_QR_TRIGGER_MS) || 12e3);
+      const _qrSignal = await Promise.race([
+        _pairReady.then(() => _pairReadySignal || "qr"),
+        new Promise((resolve) => { setTimeout(() => resolve(null), _qrTriggerMs); }),
+      ]);
+      _pairingTiming(sessKey, "handshake-signal", { signal: _qrSignal, waitedMs: Date.now() - _pairReadyAt0 });
+      try { logger.info({ signal: _qrSignal, registered: !!authState?.creds?.registered, floorMs: _PAIRING_READY_FLOOR_MS }, "[PAIRING-READY] إشارة الجاهزية قبل طلب الكود"); } catch { }
+      if (!_qrSignal) {
+        // احتياط فقط: لا حدث qr خلال المهلة ⇒ نتأكد أن السوكت مفتوح فعلاً.
+        const socketReady = await _waitSocketOpen(sessKey, sock, 5e3);
+        _pairingTiming(sessKey, "ready-to-request", { socketReady, fallback: true });
+        if (!socketReady) throw Object.assign(new Error("WhatsApp handshake did not finish before pairing code request"), { statusCode: 408 });
+      } else {
+        _pairingTiming(sessKey, "ready-to-request", { signal: _qrSignal });
+      }
       if (sessions.get(sessKey)?.cancelled) return;
-      try {
-        const code = await sock.requestPairingCode(cleanPhone);
-        const formatted = String(code).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-        const cur = sessions.get(sessKey);
-        if (cur) {
-          cur.pairingCode = formatted;
-          sessions.set(sessKey, cur);
+      // [FIX-DUP-CODE] لا تطلب كودين في نفس الوقت لنفس الرقم، ولا كوداً جديداً أثناء TTL.
+      {
+        const _cur0 = sessions.get(sessKey);
+        if (_pairingCodeInFlight.has(sessKey)) { try { logger.info({ sessKey }, "[PAIRING] طلب كود قيد التنفيذ — تجاهل الطلب المكرر"); } catch { } return; }
+        if (_cur0?.pairingCode && !_pairingCodeExpired(_cur0)) { try { logger.info({ sessKey }, "[PAIRING] كود سارٍ موجود — لا نرسل ثانياً"); } catch { } return; }
+        _pairingCodeInFlight.set(sessKey, sock);
+      }
+      // [STEAM-LEARN] لا نُغرق المستخدم بأكواد: إن أُصدر كود قبل أقل من 20 ثانية ننتظره
+      {
+        const _c = sessions.get(sessKey);
+        if (_c?.pairingCode && Date.now() - (_c.codeAt || 0) < 20e3) {
+          try { logger.info({ sessKey }, "[STEAM-LEARN] كود حديث أُرسل للتو — لا نطلب آخر"); } catch { }
+          _pairingCodeInFlight.delete(sessKey);
+          return;
         }
+      }
+      try {
+        const code = await _requestPairingCodeSafe(sock, cleanPhone, 1, 0);
+        const formatted = _normalizePairingCode(code);
+        const displayCode = _displayPairingCode(formatted);
+        const cur = sessions.get(sessKey);
+        if (!cur || cur.cancelled || cur.sock !== sock || _socketLifecycle.get(sock)?.cleaned) {
+          // [PAIRING-STALE-GUARD] stale socket results never touch a newer pairing session.
+          if (_pairingCodeInFlight.get(sessKey) === sock) _pairingCodeInFlight.delete(sessKey);
+          return;
+        }
+        cur.pairingCode = formatted;
+        cur.codeDisplay = displayCode;
+        cur.codeAt = Date.now(); // [FIX-CODE-LOOP] عمر الكود لتفادي حلقة طلب أكواد
+        sessions.set(sessKey, cur);
+        _pairingCodeInFlight.delete(sessKey);
+        _pairingTiming(sessKey, "code-issued");
+        try { logger.info({ userId, sessKey }, "[PAIRING] تم تسليم كود الربط"); } catch { }
+        // [PAIRING-PHONE] توثيق الرقم **حرفياً** كما أُرسل لواتساب (jid) — لقطع الشك
+        // في أي تغيير على الرقم: المعروض في تيليجرام = المُرسل لواتساب = نفس jid.
+        {
+          const _jid = String(authState?.creds?.me?.id || "");
+          try { logger.info({ phone: cleanPhone, jid: _jid, code: formatted }, "[PAIRING-PHONE] الرقم والكود المرسلان لواتساب"); } catch { }
+          _writePairDiag({ sessKey, event: "code-issued", code: formatted, displayCode, jid: _jid, phone: cleanPhone });
+        }
+        // [PAIRING-EXPIRE] الكود الرسمي صالح 60 ثانية فقط، ثم تُغلق الجلسة وتُحجر.
+        _socketTimeout(sock, async () => {
+          const st = sessions.get(sessKey);
+          if (!st || st.cancelled || st.wasEverConnected || st.connState === "open") return;
+          if (!_pairingCodeExpired(st)) return;
+          _expirePairingSession(sessKey, st);
+          if (botRef) botRef.sendMessage(Number(chatId), "⌛ انتهت صلاحية كود الربط بعد 60 ثانية. اطلب كوداً جديداً.", { reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }]] } }).catch(() => { });
+        }, _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS);
         if (botRef) {
           await botRef.sendMessage(
             chatId,
             `\u{1F522} *\u0643\u0648\u062F \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628*
 
 \`\`\`
-${formatted}
+${displayCode}
 \`\`\`
 
 \u{1F4F1} *\u0627\u0644\u0631\u0642\u0645:* \`+${cleanPhone}\`
@@ -293396,7 +296416,7 @@ ${formatted}
 4\uFE0F\u20E3 \u0627\u062E\u062A\u0631 *\u0631\u0628\u0637 \u0628\u0627\u0644\u0631\u0642\u0645* \u0623\u0648 \u0627\u0643\u062A\u0628 \u0627\u0644\u0631\u0642\u0645
 5\uFE0F\u20E3 \u0623\u062F\u062E\u0644 \u0627\u0644\u0643\u0648\u062F \u0623\u0639\u0644\u0627\u0647
 
-\u23F3 *\u0627\u0644\u0643\u0648\u062F \u0635\u0627\u0644\u062D \u0644\u0645\u062F\u0629 60 \u062B\u0627\u0646\u064A\u0629* \u2014 \u0633\u064A\u064F\u0631\u0633\u0644 \u0643\u0648\u062F \u062C\u062F\u064A\u062F \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B \u0625\u0630\u0627 \u0627\u0646\u062A\u0647\u062A \u0627\u0644\u0645\u0647\u0644\u0629`,
+\u26A0\uFE0F \u0645\u0647\u0645: \u0623\u062F\u062E\u0644 \u0627\u0644\u0643\u0648\u062F \u0645\u0646 \u0646\u0641\u0633 \u0627\u0644\u0647\u0627\u062A\u0641 \u0627\u0644\u0630\u064A \u0641\u064A\u0647 \u0627\u0644\u0631\u0642\u0645 ${cleanPhone}. \u0625\u0646 \u0638\u0647\u0631\u062A \u0631\u0633\u0627\u0644\u0629 \u00AB\u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u062D\u0629 \u0631\u0642\u0645\u0643 \u0639\u0644\u0649 \u062C\u0647\u0627\u0632\u0643\u00BB \u0641\u0627\u0644\u0631\u0642\u0645 \u0627\u0644\u0645\u0643\u062A\u0648\u0628 \u0641\u064A \u0627\u0644\u0647\u0627\u062A\u0641 \u063A\u064A\u0631 \u0645\u0637\u0627\u0628\u0642 \u0644\u0644\u0631\u0642\u0645 \u0623\u0639\u0644\u0627\u0647.\n\n\u23F3 \u0627\u0644\u0643\u0648\u062F \u0635\u0627\u0644\u062D \u0644\u0645\u062F\u0629 60 \u062B\u0627\u0646\u064A\u0629 \u2014 \u0633\u064A\u064F\u0631\u0633\u0644 \u0643\u0648\u062F \u062C\u062F\u064A\u062F \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B \u0625\u0630\u0627 \u0627\u0646\u062A\u0647\u062A \u0627\u0644\u0645\u0647\u0644\u0629`,
             {
               parse_mode: "Markdown",
               reply_markup: {
@@ -293404,40 +296424,72 @@ ${formatted}
               }
             }
           );
+          _pairingTiming(sessKey, "code-delivered");
         }
       } catch (pairingErr) {
-        logger.error({ pairingErr }, "requestPairingCode failed");
+        _pairingTiming(sessKey, "code-failed", { error: String(pairingErr?.message || pairingErr).slice(0, 120) });
+        logger.error({ pairingErr, userId, sessKey }, "requestPairingCode failed");
         const cur = sessions.get(sessKey);
-        if (!cur || cur.cancelled) return;
-        const errMsg = pairingErr.message || "";
-        const isTimeoutErr = errMsg.includes("timed out") || errMsg.includes("408") || errMsg.includes("timeout");
-        if (isTimeoutErr && cur.retries < 3) {
-          cur.retries++;
-          cur.cancelled = false;
-          sessions.set(sessKey, cur);
-          logger.info({ userId, sessKey }, "Pairing timeout - retrying with fresh socket");
-          try {
-            sock.ws?.close?.();
-          } catch {
-          }
-          setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, true, userId), 4e3);
-          if (botRef) {
-            await botRef.sendMessage(chatId, "\u23F3 \u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0627\u0644\u0643\u0648\u062F\u060C \u062C\u0627\u0631\u064A \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u0646 \u062C\u062F\u064A\u062F \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B...").catch(() => {
-            });
-          }
+        // لا تسمح لخطأ من سوكت قديم بقتل جلسة جديدة لنفس الرقم.
+        if (!cur || cur.cancelled || cur.sock !== sock || _socketLifecycle.get(sock)?.cleaned) {
+          if (_pairingCodeInFlight.get(sessKey) === sock) _pairingCodeInFlight.delete(sessKey);
           return;
         }
-        cur.cancelled = true;
-        sessions.delete(sessKey);
-        clearAuthDir(sessKey);
+        _pairingCodeInFlight.delete(sessKey);
+        const errMsg = pairingErr.message || "";
+        // [FIX-NO-CODE] أي فشل مؤقت (408/428/500/Connection Closed) يُعاد معه الطلب بسرعة بدل الاستسلام
+        const isTimeoutErr = [408, 428, 500, 503].includes(Number(pairingErr?.output?.statusCode || pairingErr?.statusCode || 0))
+          || errMsg.includes("timed out") || errMsg.includes("408") || errMsg.includes("timeout")
+          || errMsg.includes("428") || errMsg.includes("500") || /closed|not open|Connection/i.test(errMsg);
+        if (isTimeoutErr && (cur.codeTries = (cur.codeTries || 0) + 1) <= 3) {
+          sessions.set(sessKey, cur);
+          try { logger.warn({ userId, sessKey, codeTries: cur.codeTries }, "[PAIRING-SAME-SOCKET] إعادة طلب الكود على نفس السوكت (بدون تفكيك)"); } catch { }
+          _writePairDiag({ sessKey, event: "request-timeout", codeTries: cur.codeTries });
+          // [PAIRING-SAME-SOCKET] لا تفكيك ولا سوكت جديد — نفس مفتاح الاقتران
+          _socketTimeout(sock, async () => {
+            try {
+              const code2 = await _requestPairingCodeSafe(sock, cleanPhone, 1, 0);
+              const f2 = _normalizePairingCode(code2);
+              const d2 = _displayPairingCode(f2);
+              const c2 = sessions.get(sessKey);
+              if (!c2 || c2.cancelled || c2.sock !== sock || _socketLifecycle.get(sock)?.cleaned) return;
+              c2.pairingCode = f2;
+              c2.codeDisplay = d2;
+              c2.codeAt = Date.now();
+              sessions.set(sessKey, c2);
+              _writePairDiag({ sessKey, event: "code", code: f2, attempt: cur.codeTries });
+              if (botRef) {
+                await botRef.sendMessage(chatId,
+                  "\u{1F522} *\u0643\u0648\u062F \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628 (\u0645\u062D\u0627\u0648\u0644\u0629 " + cur.codeTries + ")*\n\n```\n" + d2 + "\n```\n\n" +
+                  "\u{1F4F1} \u0627\u0644\u0631\u0642\u0645: `+" + cleanPhone + "`\n\n" +
+                  "\u26A0\uFE0F \u0627\u0644\u0643\u0648\u062F \u0627\u0644\u0633\u0627\u0628\u0642 \u0645\u0644\u063A\u0649 \u2014 \u0627\u0633\u062A\u062E\u062F\u0645 \u0647\u0630\u0627 \u0641\u0642\u0637 \u0648\u0623\u062F\u062E\u0644\u0647 \u062e\u0644\u0627\u0644 60 \u062b\u0627\u0646\u064A\u0629.",
+                  { parse_mode: "Markdown" }).catch(() => { });
+              }
+            } catch (e2) {
+              // [PAIRING-RETRY-FAILED] لا نحوّل جلسة كود ميتة إلى QR فوق نفس creds.me.
+              const retrySession = sessions.get(sessKey);
+              if (!retrySession || retrySession.cancelled || retrySession.sock !== sock || _socketLifecycle.get(sock)?.cleaned) return;
+              const retryStatus = Number(e2?.output?.statusCode || e2?.statusCode || 0) || null;
+              const retryText = _pairingFailureText(retryStatus, e2, "تعذر إصدار كود ربط واتساب بعد إعادة المحاولة");
+              _writePairDiag({ sessKey, event: "retry-failed", statusCode: retryStatus, error: retryText });
+              _failPairingSession(sessKey, retrySession, { statusCode: retryStatus, raw: e2, reason: "retry-failed", fallback: "تعذر إصدار كود ربط واتساب بعد إعادة المحاولة", phone: cleanPhone });
+              if (botRef) botRef.sendMessage(Number(chatId), "❌ تعذر إصدار كود الربط\n\n" + retryText + "\n\nاطلب كوداً جديداً لاحقاً؛ لن نعيد استخدام الكود السابق.", { reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }]] } }).catch(() => { });
+            }
+          }, 2500);
+          return;
+        }
+        const pairingStatus = Number(pairingErr?.output?.statusCode || pairingErr?.statusCode || 0) || null;
+        const pairingFailureText = _pairingFailureText(pairingStatus, pairingErr, "تعذر إصدار كود ربط واتساب");
+        _recordPairingFailure(sessKey, { statusCode: pairingStatus, raw: pairingErr, reason: "request-code-failed", fallback: "تعذر إصدار كود ربط واتساب", phone: cleanPhone });
+        _writePairDiag({ sessKey, event: "request-failed", statusCode: pairingStatus, error: pairingFailureText, phone: cleanPhone });
+        _failPairingSession(sessKey, cur, { statusCode: pairingStatus, raw: pairingErr, reason: "request-code-failed", fallback: "تعذر إصدار كود ربط واتساب", phone: cleanPhone });
         workerManager.setWorkerStatus(userId, "stopped");
-        sock.ws?.close?.();
         if (botRef) {
           await botRef.sendMessage(
             chatId,
             `\u274C *\u0641\u0634\u0644 \u0637\u0644\u0628 \u0643\u0648\u062F \u0627\u0644\u0631\u0628\u0637*
 
-${errMsg}
+${pairingFailureText}
 
 \u062A\u0623\u0643\u062F \u0623\u0646:
 \u2022 \u0627\u0644\u0631\u0642\u0645 \u0645\u0633\u062C\u0644 \u0641\u064A \u0648\u0627\u062A\u0633\u0627\u0628
@@ -293451,13 +296503,19 @@ ${errMsg}
       }
     }
   } catch (err) {
+    _waConnecting.delete(sessKey);
     logger.error({ err }, "Error in _connectPairing");
     const cur = sessions.get(sessKey);
     if (!cur || cur.cancelled) return;
     if (cur.retries < 4) {
       cur.retries++;
       sessions.set(sessKey, cur);
-      setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, false, userId), 5e3);
+      if (_pairingCodeExpired(cur)) {
+        _expirePairingSession(sessKey, cur, "انتهت صلاحية كود الربط بعد خطأ في الجلسة؛ اطلب كوداً جديداً");
+        return;
+      }
+      const keepPairingCode = !!cur.pairingCode;
+      setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, !keepPairingCode, userId), 5e3);
     } else {
       sessions.delete(sessKey);
       clearAuthDir(sessKey);
@@ -293466,6 +296524,8 @@ ${errMsg}
   }
 }
 async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = false, sessKey = null) {
+  _socketLife(sock, userId, sessKey);
+  if (_socketLifecycle.get(sock)?.cleaned) return;
   const phoneNumber = sock.user?.id?.split(":")[0] || "unknown";
   const numberFull = `+${phoneNumber}`;
   const user = getUser(userId);
@@ -293490,14 +296550,14 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
   workerManager.registerReconnect(userId, async (uid) => {
     await reconnectSession(uid, chatId);
   });
-  if (qrMsgId && botRef) {
+  if (qrMsgId && botRef && chatId) {
     try {
       await botRef.deleteMessage(chatId, qrMsgId);
     } catch {
     }
   }
   // [FIX-AUTO-RESTORE-SPAM] لا نُرسل رسالة "إعادة الاتصال" عند الاستعادة التلقائية الصامتة — فقط الربط الأول يستحق الإشعار
-  if (botRef && (_isFirstEver || !isAutoRestore)) {
+  if (botRef && chatId && (_isFirstEver || (!isAutoRestore && shouldSendReconnectNotice(_effSessKey, numberFull)))) {
     const _connMsg = _isFirstEver
       ? `\u2705 *\u062A\u0645 \u0627\u0644\u0631\u0628\u0637 \u0628\u0646\u062C\u0627\u062D!*\n\n\u{1F4F1} \u0627\u0644\u0631\u0642\u0645: \`${numberFull}\`\n\u{1F50B} \u0627\u0644\u062D\u0627\u0644\u0629: \u0646\u0634\u0637\n\u{1F4B0} +500 \u0646\u0642\u0637\u0629 \u0645\u0643\u0627\u0641\u0623\u0629 \u0627\u0644\u0631\u0628\u0637!\n\n\u064A\u0645\u0643\u0646\u0643 \u0627\u0644\u0622\u0646 \u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0631\u062F\u0648\u062F \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0648\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A.`
       : `\u{1F504} *\u062A\u0645\u062A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0646\u062C\u0627\u062D!*\n\n\u{1F4F1} \u0627\u0644\u0631\u0642\u0645: \`${numberFull}\`\n\u{1F50B} \u0627\u0644\u062D\u0627\u0644\u0629: \u0646\u0634\u0637`;
@@ -293505,8 +296565,17 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
     const custom=_isFirstEver && texts.link_success!==undefined;
     await botRef.sendMessage(chatId, custom?getText('link_success',{number:numberFull}):_connMsg, custom?{}:{parse_mode:'Markdown'});
   }
-  // [MULTI-NUM] نظّف سجل الجلسة المؤقتة بمفتاحها الصحيح وأفرغ علامة الربط الجاري
-  sessions.delete(_effSessKey);
+  // [MULTI-NUM] لا تحذف خانة الجلسة الحيّة: حذفها كان يمنع معالج الإغلاق من إعادة الاتصال نهائياً.
+  {
+    const _live = sessions.get(_effSessKey);
+    if (_live && _live.sock && _live.sock !== sock) { sessions.delete(_effSessKey); }
+    else {
+      const _keep = _live || { state: "connected", chatId, userId, sessKey: _effSessKey, retries: 0, wasEverConnected: true, cancelled: false };
+      _keep.sock = sock; _keep.state = "connected"; _keep.retries = 0; _keep.cancelled = false;
+      if (chatId) _keep.chatId = chatId;
+      sessions.set(_effSessKey, _keep);
+    }
+  }
   if (_pendingConnect.get(String(userId)) === _effSessKey) _pendingConnect.delete(String(userId));
   const _patchSockPhone = (sock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
   // [MULTI-NUM] سجل سوكت هذا الرقم بمفاتيح متعددة (رقم + هوية جلسة) — لا يُلمس سوكت رقم آخر
@@ -293531,6 +296600,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
   setupAlwaysOnline(sock, userId);
   // [FIX-01 + NEWSLETTER-FIX] تهيئة forward sock + الاشتراك في القنوات ال��حفوظة فور الاتص��ل
   import('./forward.mjs').then(({ setForwardSock, registerForwardSock, subscribeForwardChannels, startNewsletterRenewal }) => {
+    if (_socketLifecycle.get(sock)?.cleaned) return;
     // [MULTI-NUM] لا يخطف آخر ��قم متصل سوكت التحويل العام — يُح��َّث ��قط
     // إذا كان هذ�� هو الرقم النشط للم��تخدم (����و لا يوجد نشط بعد)
     const _actP = getActiveNumberPhone(userId);
@@ -293547,7 +296617,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
     startNewsletterRenewal(sock);
   }).catch((e) => { logger.warn({ e }, "[FORWARD] import error"); });
   // HOTFIX-003: مزامنة جهات الاتصال والمجموعات في الخلفية بعد الربط — بدون جلب رسائل قديمة
-  setTimeout(async () => {
+  _socketTimeout(sock, async () => {
     try {
       const rawContacts = sock.contacts || {};
       let synced = 0;
@@ -293560,7 +296630,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
       if (synced > 0) logger.info({ userId, count: synced }, "[HOTFIX-003] Contacts synced from Baileys after link");
     } catch (e) { logger.warn({ e }, "[HOTFIX-003] Contact sync error"); }
   }, 4000);
-  setTimeout(async () => {
+  _socketTimeout(sock, async () => {
     try {
       const allGroups = await sock.groupFetchAllParticipating();
       if (allGroups && Object.keys(allGroups).length > 0) {
@@ -293637,7 +296707,16 @@ async function reconnectSession(userId, chatId) {
   }
   if (botRef && chatId) await botRef.sendMessage(chatId, `\u{1F504} \u062C\u0627\u0631\u064A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628${sessKeys.length > 1 ? sessKeys.length + " \u0623\u0631\u0642\u0627\u0645" : "\u0648\u0627\u062A\u0633\u0627\u0628"}...`).catch(() => {});
   for (const sessKey of sessKeys) {
-    if (sessions.has(sessKey)) continue;
+    // [RECONNECT-DEAD-SOCK] الخانة القديمة كانت تمنع إعادة الاتصال نهائياً:
+    // زر «إعادة الاتصال» لا يفعل شيئاً لأن المفتاح ما زال مسجلاً بسوكت ميت.
+    if (sessions.has(sessKey)) {
+      const _ex = sessions.get(sessKey);
+      const _st = _ex?.sock?.ws?.readyState;
+      if (!_ex?.cancelled && (_st === 1 || _st === 0)) continue;
+      try { _teardownSock(_ex?.sock, { userId: uid, sessKey, reason: "reconnect-dead-slot" }); } catch { }
+      sessions.delete(sessKey);
+      logger.warn({ userId: uid, sessKey, readyState: _st ?? null }, "[WA] خانة جلسة ميتة — سيُعاد توصيلها");
+    }
     const session = {
       state: "reconnecting",
       chatId,
@@ -293648,6 +296727,7 @@ async function reconnectSession(userId, chatId) {
       cancelled: false,
       isAutoRestore: sessKeys.length > 1 // عند تعدد الأرقام لا نُغرق المستخدم برسائل
     };
+    _clearCancelledKey(sessKey); // محاولة إعادة اتصال مقصودة
     sessions.set(sessKey, session);
     workerManager.setWorkerStatus(uid, "connecting");
     await _connectQr(sessKey, chatId, uid);
@@ -293655,20 +296735,43 @@ async function reconnectSession(userId, chatId) {
   }
 }
 function setupAlwaysOnline(sock, userId) {
+  if (!sock?.ev?.on) return;
+  const life = _socketLife(sock, userId);
+  if (life?.alwaysOnline) return; // [FIX-DUP-LISTENERS] فتح متكرر لا يضيف timer/listener
+  if (life) life.alwaysOnline = true;
   const tick = async () => {
     const nums = getUserNumbers(userId);
     const num = nums.find((n) => n.sessionId === userId || n.userId === userId);
     if (num?.alwaysOnline) {
-      try {
-        await sock.sendPresenceUpdate("available");
-      } catch {
-      }
+      try { await sock.sendPresenceUpdate("available"); } catch { }
     }
     heartbeat();
   };
   const interval = setInterval(tick, 25e3);
-  sock.ev.on("connection.update", (u3) => {
-    if (u3.connection === "close") clearInterval(interval);
+  if (typeof interval.unref === "function") interval.unref();
+  const stop = () => {
+    try { clearInterval(interval); } catch { }
+    try { if (sock.__alwaysOnlineTimer === interval) sock.__alwaysOnlineTimer = void 0; } catch { }
+  };
+  try {
+    // [MEMORY-HYGIENE] سوكت قديم متروك كان يترك مؤقتاً يعمل للأبد
+    if (sock.__alwaysOnlineTimer) clearInterval(sock.__alwaysOnlineTimer);
+    sock.__alwaysOnlineTimer = interval;
+  } catch { }
+  // راقب السوكت: terminate() لا يطلق connection.update فالمؤقت كان يعيش للأبد
+  const watchDead = setInterval(() => {
+    const st = sock?.ws?.readyState;
+    if (st === 2 || st === 3) { clearInterval(watchDead); stop(); }
+  }, 60e3);
+  if (typeof watchDead.unref === "function") watchDead.unref();
+  const onConnectionUpdate = (u3) => {
+    if (u3?.connection === "close") { clearInterval(watchDead); stop(); }
+  };
+  sock.ev.on("connection.update", onConnectionUpdate);
+  life?.cleanups?.add(() => {
+    clearInterval(watchDead);
+    stop();
+    try { sock.ev.off?.("connection.update", onConnectionUpdate); } catch { }
   });
 }
 async function cancelSession(sessKeyOrUserId) {
@@ -293676,6 +296779,7 @@ async function cancelSession(sessKeyOrUserId) {
   // — لا يلمس أبداً سوكتات الأرقام الأخرى للمستخدم نفسه
   const key = String(sessKeyOrUserId);
   const userId = _userIdFromSessKey(key);
+  _markCancelled(key); // [FIX-CANCEL-RESURRECT] شاهدة: لا تُحيا هذه الجلسة بعد الإلغاء
   // [MULTI-NUM] عند تمرير userId نقي: ألغِ أيضاً عملية الربط الجارية (مفتاحها sessKey)
   if (key === userId) {
     const pend = _pendingConnect.get(userId);
@@ -293689,24 +296793,12 @@ async function cancelSession(sessKeyOrUserId) {
     if (session) {
       session.cancelled = true;
       sessions.set(key, session);
-      if (session.sock) {
-        try {
-          session.sock.ws?.close?.();
-        } catch {
-        }
-        try {
-          session.sock.end?.();
-        } catch {
-        }
-      }
+      if (session.sock) _teardownSock(session.sock, { userId, sessKey: key, reason: "cancel-session" });
     }
     // أغلق السوكت المتصل المرتبط بهذا المفتاح بالذات
     const oldSock = inMemoryDB.sessions.get(key) || inMemoryDB.sessions.get(`sess_${key}`);
     if (oldSock) {
-      try {
-        oldSock.ws?.close?.();
-      } catch {
-      }
+      _teardownSock(oldSock, { userId, sessKey: key, reason: "cancel-session-old-sock" });
       inMemoryDB.sessions.delete(key);
       inMemoryDB.sessions.delete(`sess_${key}`);
       // نظ��ف سجل الأرقام من أي إدخال يشير لنفس السوكت
@@ -293757,12 +296849,17 @@ function extractText(msg) {
   return inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption || inner.videoMessage?.caption || inner.documentMessage?.caption || inner.buttonsResponseMessage?.selectedDisplayText || inner.listResponseMessage?.title || "";
 }
 const _registeredHandlerSocks = new WeakSet();
+const _registeredCallSocks = new WeakSet(); // [FIX-DUP-LISTENERS] call listener أيضاً idempotent
 const setupMsgPipeline_registered = new Set(); // [PIPELINE-FIX]
 // [PIPELINE-FIX] pre-import مرة واحدة — لا await import لكل رسالة
 // setupMsgPipeline و applyForwardRules تُحمَّلان عند أول registerMessageHandler
 let _pipelineSetup    = null;
 let _fwApplyFn        = null;
+let _pipelineStats = null;
+let _pipelineCmdTrace = null; // [CMD-HEALTH v8.66.0] أثر آخر الأوامر ونتيجتها
+let _pipelineHandlerFact = null; // [CMD-HEALTH v8.66.0] هل بدأ mainHandler فعلاً؟
 let _pipelineTeardown = null; // [PIPELINE-FIX v2] إلغاء مهام المستخدم عند قطع الاتصال
+let _pipelineTeardownSocket = null; // [SOCKET-LIFECYCLE] تنظيف مهام سوكت واحد فقط
 async function _ensurePipeline() {
   if (_pipelineSetup) return;
   const [pipelineMod, fwMod] = await Promise.all([
@@ -293770,9 +296867,79 @@ async function _ensurePipeline() {
     import("./forward.mjs"),
   ]);
   _pipelineSetup    = pipelineMod.setupMsgPipeline;
+  _pipelineStats    = pipelineMod.getPipelineStats;
+  _pipelineCmdTrace = pipelineMod.getCommandTrace;
+  _pipelineHandlerFact = pipelineMod.getHandlerFact;
   _fwApplyFn        = fwMod.applyForwardRules;
   _pipelineTeardown = pipelineMod.teardown; // [PIPELINE-FIX v2]
+  _pipelineTeardownSocket = pipelineMod.teardownSocket; // [SOCKET-LIFECYCLE]
+  try { pipelineMod.setTraceHook((e) => _diagPush(_diag.trace, { t: Date.now(), ...e })); } catch { }
 }
+
+// ── [DEV-DIAG] حلقات تشخيص في الذاكرة: آخر أحداث الاتصال والرسائل والأخطاء ──
+const _diag = { conn: [], trace: [], errors: [] };
+function _diagPush(arr, item, max = 250) { arr.push(item); if (arr.length > max) arr.splice(0, arr.length - max); }
+const _diagPreview = (t) => String(t || "").replace(/\s+/g, " ").slice(0, 120);
+
+// ── [WA-SUPERVISOR] لا يبقى البوت ميتاً: إعادة اتصال تلقائية بتراجع تدريجي بلا حد نهائي ──
+const _waSup = new Map();
+let _waSupStarted = false;
+async function _waSupervisorTick() {
+  const now = Date.now();
+  for (const [key, st0] of [...sessions.entries()]) {
+    if (!st0 || st0.cancelled) continue;
+    if (_isCancelledKey(key)) { sessions.delete(key); continue; } // [FIX-CANCEL-RESURRECT]
+    const ready = st0.sock?.ws?.readyState;
+    // [WA-ALIVE-FIX] «open» المسجّل من connection.update هو الحقيقة، وليس readyState
+    // (كان null ⇒ المشرف يقتل اتصالاً سليماً كل 30 ثانية ويعيد بناء كل شيء).
+    if (st0.connState === "open" && ready !== 3) { _waSup.delete(key); continue; }
+    // [PAIRING-GRACE] أثناء إدخال المستخدم لكود الربط لا نلمس السوكت إطلاقاً.
+    // بعد 60 ثانية + grace ننهيه ونحذف الكود؛ لا يجوز للمشرف إعادة استخدام كود ميت.
+    if (st0.pairingCode && !st0.wasEverConnected) {
+      if (!_pairingCodeExpired(st0) || _pairingCodeAge(st0) < _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS) {
+        _waSup.delete(key);
+        continue;
+      }
+      _expirePairingSession(key, st0);
+      continue;
+    }
+    // [PAIRING-GRACE] اتصال جارٍ (connecting) حديث ⇒ لا نلمسه (readyState يظهر null هنا)
+    if (st0.connState === "connecting" && Date.now() - (st0.connAt || 0) < 90e3) { _waSup.delete(key); continue; }
+    if (ready === 0 || ready === 1) { _waSup.delete(key); continue; }
+    // [WA-NO-PINGPONG] لا نفتح اتصالاً ثانياً أثناء إغلاق سوكت أو أثناء اتصال جارٍ
+    if (ready === 2) continue;
+    if (_waConnecting.has(key)) {
+      // [WA-NO-PINGPONG] قفل قديم عالق (>60s) يُحرَّر حتى لا تتجمد الجلسة
+      const at = _waConnectingAt.get(key) || 0;
+      if (Date.now() - at < 60_000) continue;
+      _waConnecting.delete(key);
+      _waConnectingAt.delete(key);
+    }
+    const rec = _waSup.get(key) || { n: 0, at: 0 };
+    const wait = Math.min(15000 * Math.pow(1.6, rec.n), 300000);
+    if (now - rec.at < wait) continue;
+    rec.n++; rec.at = now; _waSup.set(key, rec);
+    try { logger.warn({ sessKey: key, attempts: rec.n, readyState: ready ?? null }, "[WA-SUPERVISOR] إعادة اتصال تلقائية"); } catch { }
+    try { _teardownSock(st0.sock, { userId: st0.userId || _userIdFromSessKey(key), sessKey: key, reason: "supervisor" }); } catch { }
+    // [FIX-SUPERVISOR-PAIRING] الجلسة التي بدأت «ربط برقم» تُعاد بطلب كود لا بـQR
+    const _supPhone = String(st0.phoneNumber || "").replace(/\D/g, "");
+    try {
+      if (_supPhone) await _connectPairing(key, st0.chatId || null, _supPhone, !st0.pairingCode, st0.userId || _userIdFromSessKey(key));
+      else await _connectQr(key, st0.chatId || null, st0.userId || _userIdFromSessKey(key));
+    } catch (e) { try { logger.warn({ err: String(e?.message || e).slice(0, 160) }, "[WA-SUPERVISOR] فشل المحاولة"); } catch { } }
+  }
+}
+function _startWaSupervisor() {
+  if (_waSupStarted) return;
+  _waSupStarted = true;
+  const timer = setInterval(() => { _waSupervisorTick().catch(() => { }); }, 30000);
+  if (typeof timer.unref === "function") timer.unref();
+}
+try { _startWaSupervisor(); } catch { }
+// خطأ غير معالج من مكتبة خارجية كان يُسقط العملية ويعيد تشغيل البوت كل دقائق.
+process.on("unhandledRejection", (err) => {
+  try { logger.error({ err: String(err?.message || err).slice(0, 300) }, "[GUARD] خطأ غير معالج — أُبقي البوت شغّالاً"); } catch { }
+});
 
 // ══════════════════════════════════════════════════════════════════
 // [MEMORY-SWEEP] المكنسة الذاتية — تنظيف تلقائي كل 10 دقائق
@@ -293783,6 +296950,113 @@ async function _ensurePipeline() {
 // الآن: أقدم المفاتيح تُحذف تلقائياً عند تجاوز السقف — بلا تدخل يدوي.
 // ══════════════════════════════════════════════════════════════════
 let _memSweepStarted = false;
+// ══════════════════════════════════════════════════════════════════
+// [RAM-HYGIENE] السبب الأول لتضخّم الرام: مجلدات جلسات ربط لم تكتمل
+// كان البوت يستعيدها كلها عند الإقلاع فيفتح سوكت (30–90MB) لكل واحد.
+// ══════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════
+// [LID-HYGIENE v8.98.9] 🔴 إصلاح الاختناق: انفجار ملفات lid-mapping
+// ──────────────────────────────────────────────────────────────────
+// القياس على السيرفر (11 ديسمبر 2026 · 13:37):
+//   ملفات الجلسة: 19,987 في 80MB — منها 15,910 ملف lid-mapping
+//   أعمارها 1.3 ساعة فقط (نُشئت أثناء التشغيل)
+//   النتيجة: كل قراءة مفتاح تمرّ عبر getFileLock + readFile على قرص 30ms/ملف
+//   ⇒ طابور أقفال هائل ⇒ messageMutex في handleMessage يتجمد ⇒
+//   لا ACK ⇒ واتساب يوقف التسليم ⇒ السوكت open لكن صامت تماماً.
+//
+// لماذا لا أستخدم maxAgeMs = 0؟ لأن خرائط LID لا يمكن إعادة بنائها مجاناً
+// (تعلّمنا ذلك سابقاً: حذفها كسر فك التشفير مع addressingMode=lid).
+// الحل: تقليم **كمّي** — نُبقي أحدث N ملف فقط، ونحذف الأقدم منها فقط عند
+// تجاوز السقف. الأحدث هي المستخدمة فعلاً في المحادثات الجارية.
+// ══════════════════════════════════════════════════════════════════
+const LID_SOFT_CAP = Math.max(2000, Number(process.env.WA_LID_CAP) || 6000);
+function _pruneLidMappings(authDir, cap = LID_SOFT_CAP) {
+  const out = { total: 0, removed: 0, kept: 0 };
+  try {
+    const fsx = fs6;
+    if (!fsx.existsSync(authDir)) return out;
+    const names = fsx.readdirSync(authDir).filter((n) => n.startsWith("lid-mapping-") && n.endsWith(".json"));
+    out.total = names.length;
+    if (names.length <= cap) { out.kept = names.length; return out; }
+    // أحدث أولاً
+    const withTime = [];
+    for (const n of names) {
+      try { withTime.push([n, fsx.statSync(__botRootJoin(authDir, n)).mtimeMs]); } catch { }
+    }
+    withTime.sort((a, b) => b[1] - a[1]);
+    for (const [n] of withTime.slice(cap)) {
+      try { fsx.unlinkSync(__botRootJoin(authDir, n)); out.removed++; } catch { }
+    }
+    out.kept = withTime.length - out.removed;
+    if (out.removed > 0) {
+      process.stderr.write("[LID-HYGIENE] 🧹 حُذف " + out.removed + " خريطة LID قديمة — أُبقي " + out.kept + " (كان " + out.total + ")\n");
+    }
+  } catch (e) { }
+  return out;
+}
+let _lidHygieneTimer = null;
+function _startLidHygiene() {
+  if (_lidHygieneTimer) return;
+  _lidHygieneTimer = setInterval(() => {
+    try {
+      const root = WA_SESSIONS_ROOT;
+      for (const d of fs6.readdirSync(root)) {
+        const full = __botRootJoin(root, d);
+        try { if (fs6.statSync(full).isDirectory()) _pruneLidMappings(full); } catch { }
+      }
+    } catch { }
+  }, 10 * 60 * 1000);
+  try { _lidHygieneTimer.unref?.(); } catch { }
+}
+try { _startLidHygiene(); } catch { }
+let _hygieneStarted = false;
+var _hygieneStats = { prunedAt: 0, prunedDirs: 0, freedSlots: 0 };
+async function _pruneJunkSessionDirs(reason, dryRun) {
+  try {
+    const mod = await import("../services/session-hygiene.mjs");
+    const res = mod.pruneUnregisteredSessions(WA_SESSIONS_ROOT, { minAgeMs: 10 * 60 * 1000, dryRun: !!dryRun });
+    _hygieneStats.prunedAt = Date.now();
+    _hygieneStats.prunedDirs = res.removed.length;
+    if (res.removed.length) {
+      try { logger.warn({ reason, removed: res.removed.length, sample: res.removed.slice(0, 10), scanned: res.scanned, dryRun: !!dryRun }, "[RAM-HYGIENE] مجلدات جلسات غير مكتملة"); } catch { }
+    }
+    return res;
+  } catch (e) { try { logger.warn({ err: String(e?.message || e).slice(0, 160) }, "[RAM-HYGIENE] فشل التنظيف"); } catch { } return null; }
+}
+function _sweepDeadSessionSlots() {
+  try {
+    const noop = { freed: [] };
+    let mod = null;
+    // استخدمنا نسخة داخلية مكافئة لتفادي await هنا
+    const now = Date.now();
+    const freed = [];
+    for (const [k, v] of [...sessions.entries()]) {
+      if (!v || v.cancelled || v.wasEverConnected) continue;
+      const ready = v.sock?.ws?.readyState;
+      if (ready === 0 || ready === 1) continue;
+      if (!v.startedAt) { v.startedAt = now; sessions.set(k, v); continue; }
+      if (now - v.startedAt < 20 * 60 * 1000) continue;
+      v.cancelled = true;
+      try { _teardownSock(v.sock, { userId: v.userId, sessKey: k, reason: "session-hygiene" }); } catch { }
+      sessions.delete(k);
+      _markCancelled(k);
+      if (_pendingConnect.get(String(v.userId)) === k) _pendingConnect.delete(String(v.userId));
+      freed.push(String(k));
+    }
+    _hygieneStats.freedSlots = freed.length;
+    if (freed.length) { try { logger.info({ freed: freed.length, sample: freed.slice(0, 6) }, "[RAM-HYGIENE] تحرير خانات جلسات ميتة"); } catch { } }
+    return noop && freed;
+  } catch { return []; }
+}
+function _startSessionHygiene() {
+  if (_hygieneStarted) return;
+  _hygieneStarted = true;
+  const tick = () => { try { _sweepDeadSessionSlots(); } catch { } _pruneJunkSessionDirs("periodic").catch(() => { }); };
+  const t = setInterval(tick, 30 * 60 * 1000);
+  if (typeof t.unref === "function") t.unref();
+  try { logger.info({ root: WA_SESSIONS_ROOT }, "[RAM-HYGIENE] نظافة الجلسات بدأت (كل 30 دقيقة)"); } catch { }
+  setTimeout(tick, 3 * 60 * 1000).unref?.();
+}
 function _startMemorySweep() {
   if (_memSweepStarted) return;
   _memSweepStarted = true;
@@ -293805,13 +297079,43 @@ function _startMemorySweep() {
       total += _trimMap(userSentMsgIdSet, "userSentMsgIdSet");
       if (typeof conversationHistory !== "undefined") total += _trimMap(conversationHistory, "conversationHistory");
       if (inMemoryDB.statusBuf) total += _trimMap(inMemoryDB.statusBuf, "statusBuf");
+      const _beforeVo = _voPending.size + _voSentIds.size + _voInFlight.size;
+      _pruneViewOnceMaps();
+      total += Math.max(0, _beforeVo - (_voPending.size + _voSentIds.size + _voInFlight.size));
+      // [GC-SWEEP] تفريغ القمامة فوراً بعد حذف المفاتيح — بدونها تبقى الذاكرة
+      // محجوزة عند V8 (RSS عالٍ) رغم أن البيانات حُذفت.
+      try { if (typeof globalThis.gc === "function") globalThis.gc(); } catch { }
+      try {
+        const mb = Math.round(process.memoryUsage().rss / 1048576);
+        logger.info({ rssMb: mb, removed: total }, "[MEMORY-SWEEP] تنظيف + تفريغ القمامة");
+      } catch { }
       if (total > 0) logger.info({ removed: total }, "[MEMORY-SWEEP] تنظيف تلقائي للذاكرة");
     } catch {}
   }, 10 * 60 * 1000);
   if (typeof timer.unref === "function") timer.unref();
+  // [GC-PRESSURE] كل دقيقة: لو تجاوزت الكومة 72% من سقفها نُفرّغ القمامة فوراً.
+  // بدون ذلك يترك V8 الذاكرة محجوزة حتى يصل للسقف ثم يقتل OOM Killer العملية.
+  const capMb = Number(process.env.BOT_NODE_MAX_OLD_SPACE_MB) || 0;
+  if (capMb > 0 && typeof globalThis.gc === "function") {
+    const capBytes = capMb * 1048576;
+    const t2 = setInterval(() => {
+      try {
+        const mu = process.memoryUsage();
+        if (mu.heapUsed > capBytes * 0.72) {
+          globalThis.gc();
+          try { logger.warn({ heapMb: Math.round(mu.heapUsed / 1048576), capMb }, "[GC-PRESSURE] تفريغ قمامة استباقي"); } catch { }
+        }
+      } catch { }
+    }, 60_000);
+    if (typeof t2.unref === "function") t2.unref();
+  }
 }
 
 function registerMessageHandler(sock, userId) {
+  if (_socketLifecycle.get(sock)?.cleaned) return;
+  const life = _socketLife(sock, userId);
+  _ensureSocketListenerCleanup(sock, life);
+  const on = (event, fn) => _listenSocket(sock, userId, event, fn);
   // PATCH_FIXES_V2_APPLIED
   _startMemorySweep(); // [MEMORY-SWEEP] يبدأ مرة واحدة فقط
   // PATCH_DEL_APPEND_APPLIED: تتبع ردود البوت الصادرة (append) لحذفها لاحقاً
@@ -293821,18 +297125,313 @@ function registerMessageHandler(sock, userId) {
     return;
   }
   _registeredHandlerSocks.add(sock);
-  if (getUser(userId).messageCutoffAt) setMessageCutoff(userId, getUser(userId).messageCutoffAt);
+  // [GROUP-GUARD] أوامر المجموعات بالنقطة + الحماية بالتحذيرات والكروت
+  try { attachGroupGuard({ userId, sock, logger }); } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[GROUP-GUARD] تعذر تثبيت حماية المجموعات"); } catch { } }
+  // [META-ASSISTANT v8.36.0] اكتشاف محادثة المساعد تلقائياً من جهات الاتصال/المحادثات/اسم المرسل
+  try {
+    on("contacts.upsert", (list) => { try { _metaAssistantMod.noteFromContacts(userId, list); } catch { } });
+    on("messaging-history.set", (payload) => {
+      try {
+        _metaAssistantMod.noteFromChats(userId, payload?.chats || []);
+        _metaAssistantMod.noteFromContacts(userId, payload?.contacts || []);
+      } catch { }
+    });
+    on("messages.upsert", ({ messages } = {}) => {
+      try {
+        for (const m of messages || []) {
+          const jid = m?.key?.remoteJid || "";
+          if (!jid || jid.endsWith("@g.us") || jid.endsWith("@newsletter")) continue;
+          const name = m?.pushName || "";
+          if (name && _metaAssistantMod.looksLikeAssistant(name)) _metaAssistantMod.noteCandidate(userId, jid, name);
+        }
+      } catch { }
+    });
+  } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[META-ASSISTANT] تعذّر تثبيت مستمع الاكتشاف"); } catch { } }
+  // [REACT-COPY] مستمع مستقل: تخزين رسائل مجموعة المصدر + النسخ عند التفاعل بالإيموجي
+  try {
+    _reactCopyMod.setReactCopyDeps({
+      logger,
+      getUser,
+      baileys: installedBaileys,
+      // [MEDIA-DL v8.21.4] نفس دالة التنزيل التي يستخدمها /copy في هذا البِلد تماماً
+      getDownloadMediaMessage: async () => {
+        try {
+          const mod = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+          return mod?.downloadMediaMessage || null;
+        } catch { return null; }
+      },
+      myMsgs: {
+        resolveMyMsgsSocketNumber: _mmMod.resolveMyMsgsSocketNumber,
+        getMyMsgsSettingsForNumber: _mmMod.getMyMsgsSettingsForNumber,
+      },
+    });
+    _reactCopyMod.attachReactCopy({ userId, sock, logger, baileys: installedBaileys });
+    try { logger.info({ userId }, "[REACT-COPY] تم تثبيت مستمع نسخ الرسائل بالتفاعل"); } catch { }
+  } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[REACT-COPY] تعذر التثبيت"); } catch { } }
+  // ═══ [v8.98.9] 🔴 إصلاح «البوت متصل ولا يقرأ رسائل» — استعادة نقطة القطع ═══
+  //
+  // العطل المقيس: بعد كل إعادة تشغيل كان يُستعاد `messageCutoffAt` من قرص
+  // المستخدم (حتى لو كان عمره 24 ساعة) فيُمرَّر إلى setMessageCutoff.
+  // ومن ثمّ، في engine/msg-pipeline.mjs:473:
+  //     if (!isMessageAfterCutoff(userId, msg)) return;
+  // كل رسالة طابعها الزمني **أقدم من نقطة القطع** تُسقط بصمت تام:
+  //   • no error, no log, no message
+  //   • السوكت يبدو سليماً و[WS-IN] يظهر في السجل
+  //   • البوت "صامت" تماماً رغم كل شيء سليم
+  //
+  // والسبب الجذري الأعمق: نقطة القطع أداة **جلسة واحدة** (تنظيف طابور
+  // متراكم في اللحظة الحالية). لا معنى استعادتها بعد إقلاع جديد — كل
+  // الرسائل التي تصل بعد الإقلاع أحدث من أي قطع قديم، لكن الطوابع الزمنية
+  // في واتساب قد تتأخر/تتقدّم، والرسائل المتراكمة أثناء الانقطاع تحمل
+  // طوابع قديمة فتُسقط هي تحديداً.
+  //
+  // الإصلاح: لا استعادة إطلاقاً — نُصفّر نقطة القطع عند كل تشغيل، وأيضاً
+  // نمسحها من القرص مرة واحدة كي لا تُستعاد بثبات.
+  const _storedCutoff = Number(getUser(userId).messageCutoffAt) || 0;
+  if (_storedCutoff) {
+    try { clearMessageCutoff(userId); } catch { }
+    try { saveUser(userId, { messageCutoffAt: 0 }); } catch { }
+    process.stderr.write("[PROCESSING] 🔓 أُزيلت نقطة قطع قديمة (عمرها " + Math.round((Date.now() - _storedCutoff) / 60000) + " دقيقة) — المعالجة تعمل بلا قيود\n");
+    try { logger.warn({ userId, cutoffAgeMin: Math.round((Date.now() - _storedCutoff) / 60000) }, "[PROCESSING] أُزيلت نقطة قطع محفوظة كانت تُسقط كل رسالة"); } catch { }
+  }
+  if (getUser(userId).messageProcessingPaused) { saveUser(userId, { messageProcessingPaused: false }); logger.warn({ userId }, '[PROCESSING] أُلغي توقف معالجة محفوظ من نسخة سابقة؛ المعالجة تعمل الآن'); }
+  setMessageProcessingPaused(userId, false);
+  logger.info({ userId }, '[PROCESSING] معالجة الرسائل مفعّلة بلا نقطة قطع بعد التشغيل');
+  // [v8.80.0] 🔒 عزل الويب آب: نضمن وصول المالك أولاً حتى لا يُقفل خارج لوحته،
+  // ونطبع عدد المستخدمين الذين لهم وصول (بلا كشف أي توكن).
+  try {
+    const _oa = ensureOwnerAccess();
+    logger.info({ ownerLinked: Boolean(_oa?.token), existed: Boolean(_oa?.existed) },
+      '[WEBAPP-AUTH] 🔒 المصادقة صارمة: كل مستخدم يرى بياناته فقط');
+  } catch { }
   // [PIPELINE-FIX] dedup من append — نحتفظ به مستقلاً عن الـ pipeline
-  sock.ev.on("messages.upsert", ({ messages, type: _appendType }) => {
+  on("messages.upsert", ({ messages, type: _appendType }) => {
     if (_appendType !== "append") return;
     for (const _m of messages) {
-      if (_m.key?.fromMe && _m.key?.id && _m.key?.remoteJid) {
+      if (replyIsFresh(userId, _m) && _m.key?.fromMe && _m.key?.id && _m.key?.remoteJid) {
         cacheSentMsg(`${userId}:${_m.key.remoteJid}`, _m.key);
       }
     }
   });
+  // ── [WA-RAW-TAP v8.46.0] نقطة مضمونة داخل engine/msg-pipeline.mjs (تمسك كل الرسائل دائماً) ──
+  try {
+    // [ACK v8.50.0] مؤشرات القراءة: واتساب يبلّغ بحالة رسائلنا (أُرسلت/وصلت/قُرئت)
+    try {
+      on("messages.update", (updates = []) => {
+        for (const u of updates || []) {
+          const id = u?.key?.id, jid = u?.key?.remoteJid, st = u?.update?.status;
+          if (!id || !jid) continue;
+          // [CHAT_INTERACT_V1] تفاعل أو «حذف-لدي» يصل هنا بلا status
+          try { _chatInteractMod.applyIncomingUpdate(String(userId), jid, u); } catch {}
+          if (typeof st !== "number") continue;
+          try { _chatLogMod.setAck(String(userId), jid, id, st); } catch {}
+        }
+      });
+    } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[ACK] تعذّر تثبيت مستمع حالة الرسائل"); } catch {} }
+    // [RECEIPTS v8.57.0] إيصال لكل عضو (وصل/قرأ/شغّل) على نفس السوكت.
+    // attachReceipts محمي بـWeakSet فلا يتكرر المستمع عند إعادة الربط.
+    try { _receiptsMod.attachReceipts(sock, String(userId)); } catch { }
+    // [CHATS v8.58.0] سجل السوكت الحيّ لكل مستخدم ⇒ الإرسال الفردي يعمل حتى
+    // لمن أُضيف برقمه قبل أول رسالة. Map بحد 200 فلا تسريب ذاكرة.
+    try { _liveSocksMod.rememberSock(String(userId), sock); } catch { }
+    // [PRESENCE_WIRE_V1] نوصل الوحدة بمصادرها (idempotent: الكائنات عامة، والكتابة مرة واحدة)
+    try {
+      globalThis.__PRESENCE_CFG__ = globalThis.__PRESENCE_CFG__ || ((uid) => _guardMod.getPresenceConfig(uid));
+      globalThis.__LIVE_SOCK_FOR_UID__ = globalThis.__LIVE_SOCK_FOR_UID__ || ((uid) => _liveSocksMod.sockForUid(uid));
+      // الإعداد محفوظ ⇒ يُطبَّق بمجرد توفّر السوكت (بعد إعادة التشغيل أيضاً)
+      _presenceMod.autoApplyForUser({ uid: String(userId), sock });
+    } catch { }
+
+    globalThis.__WA_RAW_TAP__ = (tapSock, tapUserId, messages, type) => {
+      const uid = String(tapUserId || userId);
+      for (const m of messages || []) {
+        const jid = m?.key?.remoteJid || "";
+        const id = m?.key?.id || "";
+        if (!jid || !id) continue;
+        _tapCount(type);
+        const hasMessage = Boolean(m?.message);
+        const scan = (() => { try { return hasMessage ? _viewOnceMod.unwrapViewOnce(m.message) : null; } catch { return null; } })();
+        const signal = _isViewOnceIngress(m);
+        _tapPush({ ts: Date.now(), type, jid, id, keys: Object.keys(m.message || {}).slice(0, 6), hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
+        // سجل حتى الـstub الذي لا يحمل message؛ هذه أدلة استلام وليست حكماً
+        // بأن الوسائط لم تصل، وتمنع تشخيص not-seen قبل أوانه.
+        // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي لا يُسجَّلان كرسائل فارغة
+        try {
+          if (_chatInteractMod.isInteractionOnly(m?.message)) {
+            // [EDIT v8.59.1] التعديل يُطبَّق على الأصل، لا يصبح رسالة جديدة
+            _chatInteractMod.applyIncomingMessage(uid, jid, m);
+            continue;
+          }
+        } catch { }
+        // [v8.79.2] ⛔ رسالة «عرض مرة واحدة» لا تُسجَّل ولا تُحفظ إطلاقاً — قبل أي مسار حفظ.
+        // السابق كان يمنع إعادة الإرسال فقط والحفظ يظل شغّالاً ⇒ هذا سبب شكوى المستخدم.
+        if (scan) {
+          // [COPY-VIEWONCE v8.82.0] 🎯 استثناء واحد مقصود: /copy يحتاج مصدراً.
+          // نحفظ **في الرام فقط** (ظرف + بايتات)، بلا قرص، بلا سجل، بلا إرسال تلقائي.
+          // العمر 15 دقيقة وسقف 8 عناصر/12MB. لا شيء يخرج من البوت إلا بأمر صريح.
+          try {
+            _voRamMod.setCopyEnvelope(jid, id, m.message, m.key);
+            _captureViewOnce({
+              sock: tapSock || sock, msg: m, userId: uid, jid,
+              isGroup: jid.endsWith("@g.us"),
+              senderName: m.pushName || String(m.key?.participant || jid).split("@")[0],
+              botRef, deliver: false, ramOnly: true, retryTries: 4,
+            }).catch(() => { });
+          } catch { }
+          continue;
+        }
+        try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
+        if (hasMessage) {
+          try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
+        }
+        // [VIEW-ONCE v8.78.0] ⛔ الميزة موقوفة: لا حفظ في الرام ولا إعادة إرسال تلقائي.
+        // نتخطى كل كتلة «عرض مرة واحدة» فوراً — أرخص وأسرع وأخف ذاكرةً.
+        if (scan && !_viewOnceEnabledFor(uid)) {
+          _voSentIds.delete(`${uid}|${jid}|${id}`);
+        }
+        if (scan && !_viewOnceEnabledFor(uid)) { /* موقوفة */ }
+        else if (scan) {
+          const key = `${uid}|${jid}|${id}`;
+          const already = _voSentIds.get(key);
+          if (!already || Date.now() - already > 6 * 60 * 60 * 1000) {
+            _voSentIds.set(key, Date.now());
+            _pruneViewOnceMaps();
+            _captureViewOnce({ sock: tapSock || sock, msg: m, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: m.pushName || String(m.key?.participant || jid).split("@")[0], botRef, deliver: true, retryTries: 4 })
+              .catch((err) => { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } });
+          }
+        }
+      }
+    };
+  } catch { }
+
+  // ── [TYPING v8.63.0] «فلان يكتب…» — presence وارِد من واتساب ──
+  // Baileys يبثّ presenceUpdate لكل عضو يكتب؛ نُخزّنه وننشر حدثاً لحظياً
+  // فيظهر في ترويسة المحادثة بلا إعادة تحميل. best-effort بالكامل.
+  // [TRANSLATE v8.64.0] قبل أي كتابة في السجل: تأكّد أن المالك مثبّت
+  try {
+    if (!globalThis.__OWNER_UID__) {
+      const maybeOwner = String(
+        (typeof config !== "undefined" && (config?.developerId || config?.ownerId || config?.ownerUid)) ||
+        globalThis.__BOT_OWNER__ || "",
+      ).trim();
+      if (maybeOwner) globalThis.__OWNER_UID__ = maybeOwner;
+    }
+  } catch { }
+  try {
+    // نسجّل الموديول مرة واحدة ليستخدمه المستمع بلا dynamic import داخل حلقة
+    import("./lib/typing.mjs").then((mod) => {
+      globalThis.__TYPING_MOD__ = mod;
+      globalThis.__TYPING_NOTE__ = (args) => mod.notePresence(args);
+    }).catch(() => { });
+  } catch { }
+  try {
+    on("presence.update", (payload = {}) => {
+      try {
+        const jid = payload?.id || payload?.jid || payload?.key?.remoteJid;
+        const presences = payload?.presences || {};
+        for (const [who, presence] of Object.entries(presences)) {
+          const state = presence?.lastKnownPresence || presence?.state || null;
+          let list = [];
+          try {
+            const mod = globalThis.__TYPING_MOD__;
+            mod?.notePresence?.({ uid: String(userId), jid, participant: who, state });
+            list = mod?.typingIn ? mod.typingIn(String(userId), jid) : [];
+          } catch { }
+          try { globalThis.__CHATLOG__?.chatEvents?.emit?.("typing", { uid: String(userId), jid, typing: list }); } catch { }
+        }
+      } catch { }
+    });
+  } catch { }
+
+  // ── [WA-TAP v8.43.0] نرى كل شيء يصل إلى السوكت — حتى رسائل history sync (append) التي تُسقطها الـ pipeline ──
+  try {
+    on("messages.upsert", (payload = {}) => {
+      try {
+        const type = payload?.type || "other";
+        _tapCount(type);
+        for (const m of payload?.messages || []) {
+          const jid = m?.key?.remoteJid || "";
+          const id = m?.key?.id || "";
+          if (!jid || !id) continue;
+          const hasMessage = Boolean(m?.message);
+          const keys = Object.keys(m.message || {}).slice(0, 6);
+          const scan = (() => { try { return hasMessage ? _viewOnceMod.unwrapViewOnce(m.message) : null; } catch { return null; } })();
+          const signal = _isViewOnceIngress(m);
+          _tapPush({ ts: Date.now(), type, jid, id, keys, hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
+          // ① سجل المحادثة: كل رسالة — بما فيها placeholder/stub
+          // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي ليسا رسالة: يُطبَّقان على صاحبها
+          try {
+            if (_chatInteractMod.applyIncomingMessage(String(userId), jid, m)) continue;
+          } catch { }
+          // [v8.79.2] ⛔ عرض-مرة: لا سجل ولا حفظ إطلاقاً (المسار الثاني)
+          const _isVO2 = _isViewOnceIngress(m);
+          if (!_isVO2) try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          // [TRANSLATE_INCOMING_V1] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
+          // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
+          try { _chatInteractMod.translateIncoming(String(userId), jid, m).catch(() => { }); } catch { }
+          // ② [AUTO-JOIN v8.56.0] روابط الدعوة: الرسائل الجديدة فقط (notify).
+          //    append = مزامنة تاريخ ⇒ لا انضمام لروابط قديمة.
+          if (type === "notify" && !m?.key?.fromMe && m?.message) {
+            try { _autoJoinRT.handleIncoming({ uid: userId, sock, msg: m }).catch(() => { }); } catch { }
+          }
+          if (hasMessage && !_isVO2) {
+            try { _rcStoreMod.saveMessage(userId, jid, m.key, m.message); } catch { }
+          }
+          // ② عرض-مرة: نلتقط حتى لو كانت الرسالة من history sync (append) التي لا تمرّ للـ pipeline
+          if (scan) {
+            const key = `${userId}|${jid}|${id}`;
+            const already = _voSentIds.get(key);
+            if (!already || Date.now() - already > 6 * 60 * 60 * 1000) {
+              _voSentIds.set(key, Date.now());
+              _pruneViewOnceMaps();
+              _captureViewOnce({ sock, msg: m, userId, jid, isGroup: jid.endsWith("@g.us"), senderName: m.pushName || String(m.key?.participant || jid).split("@")[0], botRef, deliver: true, retryTries: 4 })
+                .catch((err) => { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } });
+            }
+          }
+        }
+      } catch (err) { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } }
+    });
+  } catch { }
+  // ── [VO-RESEND v8.40.0] واتساب يُعيد إرسال وسائط «عرض مرة واحدة» بعد طلبنا (mediaKey/url) ──
+  on("messages.update", (updates = []) => {
+    try {
+      for (const u of updates) {
+        const id = u?.key?.id;
+        const jid = u?.key?.remoteJid || "";
+        if (!id || !jid) continue;
+        const updMsg = u?.update?.message;
+        if (!updMsg) continue;
+        const stored = (() => { try { return _rcStoreMod.loadMessage(userId, jid, id); } catch { return null; } })();
+        const logged = (() => { try { return _chatLogMod.getMessage(userId, jid, id)?.raw?.message; } catch { return null; } })();
+        const rammed = (() => { try { return _voRamMod.getMessage(jid, id)?.message; } catch { return null; } })();
+        const baseMessage = stored?.message || logged || rammed || {};
+        // A messages.update commonly contains only the refreshed media node;
+        // shallow spread would discard nested wrappers and their contextInfo.
+        const merged = _mergeWaMessage(baseMessage, updMsg);
+        const info = _viewOnceMod.unwrapViewOnce(merged);
+        const signal = _isViewOnceIngress({ key: u.key, message: merged, messageStubType: u?.update?.messageStubType });
+        // [v8.79.2] ⛔ مسار تحديث الرسائل (stub) كان يحفظ عرض-مرة في 3 أماكن.
+        // الآن: إن كانت عرض-مرة ⇒ لا سجل، لا مخزن، لا رام. نقطة.
+        if (!signal) {
+          try { _chatLogMod.recordMessage(userId, jid, { key: u.key, message: merged, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          try { _rcStoreMod.saveMessage(userId, jid, u.key, merged); } catch { }
+          try { _voRamMod.setMessage(jid, id, merged, u.key); } catch { }
+        }
+        if (!info) {
+          if (signal) _tapPush({ ts: Date.now(), type: "update", jid, id, keys: Object.keys(merged || {}).slice(0, 6), hasMessage: true, vo: "stub" });
+          continue;
+        }
+        _voTracePush({ ts: Date.now(), jid, id, keys: ["<update>"], vo: `${info.kind}${info.viewOnce ? "/vo" : ""}${info.hasMediaKey ? "+key" : ""}${info.hasUrl ? "+url" : ""}` });
+        const msgLike = { key: u.key, message: merged, pushName: "", messageTimestamp: Math.floor(Date.now() / 1000), __voMerged: true };
+        // أعطِ واتساب لحظة قصيرة قبل التنزيل، ثم التقط من جديد
+        _socketTimeout(sock, () => _captureViewOnce({ sock, msg: msgLike, userId, jid, isGroup: jid.endsWith("@g.us"), senderName: (u.key?.participant || jid).split("@")[0], botRef, deliver: true, retryTries: 3 })
+          .catch((err) => { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] فشل الالتقاط بعد التحديث"); } catch { } }), 1200);
+      }
+    } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] معالجة messages.update فشلت"); } catch { } }
+  });
   // [PIPELINE-FIX] تحميل الـ pipeline مرة واحدة ثم تسجيله
   _ensurePipeline().then(() => {
+    if (_socketLifecycle.get(sock)?.cleaned) return;
     setupMsgPipeline_registered.add(userId);
     _pipelineSetup(
       sock,
@@ -293849,18 +297448,93 @@ function registerMessageHandler(sock, userId) {
       async (msg, _uid, guardedSock) => { await _dispatchIncomingMsg(guardedSock, userId, msg); },
       {
         heartbeat,
+        // ═══ [v8.98.9] 🔴 عطل: صامت تماماً بلا أثر ═══
+        // كان `sessions.get(userId)` بينما `sessions` مفهرسة بـ **sessKey**
+        // (مثل 7428421245_249114375739) لا userId (7428421245) ⇒ undefined دائماً
+        // ⇒ retries لا تُصفَّر أبداً ⇒ تراكم حتى استنفاد الـ15 ⇒ توقف البوت.
         resetRetries: () => {
-          const _curS = sessions.get(userId);
-          if (_curS && _curS.retries > 0) { _curS.retries = 0; sessions.set(userId, _curS); }
+          try {
+            for (const [_k, _s] of sessions.entries()) {
+              if (!_s || _s.sock !== sock) continue;
+              if (_s.retries > 0) { _s.retries = 0; _s.firstFailAt = null; sessions.set(_k, _s); }
+            }
+          } catch { }
+          try { if (inMemoryDB?.sessions?.get?.(userId) === sock) { /* مرجع نشط */ } } catch { }
+        },
+        // [WA-SOCKET-WATCHDOG] سوكت ميت بلا حدث close: أغلقه وأعد الاتصال من الجلسة المحفوظة
+        onSocketSilent: () => {
+          // ═══ [v8.98.9] 🔴 الحل النهائي: إعادة تشغيل العملية ═══
+          // القياس: 75 حزمة CB:message وصلت لكن كلها بطوابع عمرها 51 دقيقة,
+          // pendingNotifs=false, ولا رسالة حيّة. هذا «جلسة صمّاء» (Issue #2491).
+          // السبب: messageMutex بلا مهلة — يعلق فيتوقف ACK فيوقف واتساب التسليم.
+          // **إعادة إنشاء السوكت لا تُصلحها** (3 مُبلِّغين: «comes up deaf again»).
+          // الحل الوحيد المُثبت: إعادة تشغيل العملية كاملة.
+          try { logger.error({ userId }, "[WA-WATCHDOG] جلسة صمّاء — إعادة تشغيل العملية"); } catch { }
+          process.stderr.write("[WA-WATCHDOG] DEAF-SESSION restart pid=" + process.pid + "\n");
+          try { const _s = sessions.get(userId) || {}; _s.connState = "close"; sessions.set(userId, _s); } catch { }
+          setTimeout(() => { try { process.exit(42); } catch { } }, 1500);
         },
       }
     );
   }).catch(e => logger.error({ err: e?.message }, "[PIPELINE] فشل تحميل pipeline"));
   // [PIPELINE-FIX] تعريف دالة dispatch المنفصلة التي كانت inline
+  // ══════════════════════════════════════════════════════════════════
+  // [CMD-EXEC v8.83.0] 🎯 ردّ زر يحتوي أمراً ⇒ يُنفَّذ الأمر فعلياً
+  //
+  // القاعدة: نص عادي ⇒ يُرسل كما هو (سلوك قديم بلا تغيير).
+  //          نص أمر  ⇒ يمرّ عبر _dispatchIncomingMsg بهوية المالك.
+  // لا مسار ثانٍ، لا نسخة ثانية من الأوامر — نفس المحرك بالضبط.
+  // ══════════════════════════════════════════════════════════════════
+  async function _arSendOrExec({ sock: s2, jid: j2, msg: m2, userId: u2, text: t2, rule: r2 }) {
+    const body = String(t2 ?? "").trim();
+    if (!body) return { ok: false };
+    // [CMD-OPT-IN v8.83.0] ⛔ بلا تفعيل «تشغيل الأوامر» على هذا الرد ⇒ نص كما هو دائماً.
+    // المفتاح في إعدادات الرد نفسه، وأصله false فلا يتغيّر سلوك أي رد قائم.
+    if (!r2?.runAsCommand) {
+      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
+    }
+    if (!_arLooksLikeCommand(body)) {
+      // السلوك القديم حرفياً
+      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
+    }
+    const res = await _arExecuteCommand({
+      sock: s2, jid: j2, msg: m2, text: body,
+      dispatch: (synth) => _dispatchIncomingMsg(s2, u2, synth),
+      logger,
+    });
+    // إن تعذّر التنفيذ (سبب غير معروف) ⇒ لا نُسقط الرسالة: نُرسل النص كما هو
+    if (!res?.executed) {
+      try { await s2.sendMessage(j2, { text: body }); } catch { }
+    }
+    return res;
+  }
+
   async function _dispatchIncomingMsg(sock2, uid, msg) {
       const sock = sock2;
       const jid = msg.key.remoteJid || "";
       if (!jid) return; // [DISPATCH-FIX]
+      // ── [VIEW-ONCE-EARLY v8.38.0] أول شيء يحدث: لا يوجد أي return قبله يمكنه ابتلاع «عرض مرة واحدة» ──
+      try {
+        if (msg.message) {
+          // [v8.79.2] ⛔ عرض-مرة لا يُسجَّل إطلاقاً — الفحص قبل السجل (كان يسجّل أولاً!)
+          if (_isViewOnceIngress(msg)) return;
+          // [GROUP-CHAT v8.39.0] سجل المحادثة: كل رسالة (بكل أنواعها) تُسجَّل لعرضها في الويب آب والرد عليها
+          try { _chatLogMod.recordMessage(userId, jid, msg, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          const _voScan = _viewOnceMod.unwrapViewOnce(msg.message);
+          _voTracePush({ ts: Date.now(), jid, id: msg.key?.id, keys: Object.keys(msg.message).slice(0, 8), vo: _voScan ? `${_voScan.kind}${_voScan.viewOnce ? "/vo" : ""}${_voScan.hasMediaKey ? "+key" : ""}${_voScan.hasUrl ? "+url" : ""}` : null });
+          if (_voScan) {
+            const _voIsGroup = jid.endsWith("@g.us");
+            const _voSender = msg.pushName || String(msg.key?.participant || jid).split("@")[0];
+            _captureViewOnce({ sock, msg, userId, jid, isGroup: _voIsGroup, senderName: _voSender, botRef, deliver: true, retryTries: 5 })
+              .catch((err) => { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] فشل الالتقاط"); } catch { } });
+            return;
+          }
+        }
+      } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] فحص مبكر فشل"); } catch { } }
+      // [META-AI] ردود أي Native Meta Bot تُقرأ فقط عبر مزوّد الذكاء — لا تُعالج كرسالة عادية
+      if (String(jid).toLowerCase().endsWith("@bot")) return;
       if (jid === "status@broadcast") {
         if (!msg.key.fromMe) {
           if (!inMemoryDB.statusBuf) inMemoryDB.statusBuf = new Map();
@@ -293872,20 +297546,23 @@ function registerMessageHandler(sock, userId) {
           _sb.push({ jid: _sJid, text: _sTxt, hasMedia: _sMed, ts: Date.now(), msgKey: msg.key, msgContent: msg.message });
           if (_sb.length > 300) _sb.shift();
           inMemoryDB.statusBuf.set(userId, _sb);
+          try { await _statusMod.getStatusService()?.receive(userId, sock, msg); } catch (err) { logger.warn({err}, 'Status save/notification failed'); }
           // [STATUS-AUTO-SAVE] إرسال تلقائي للحالات الواردة إذا كانت الميزة مفعّلة
           if (_sMed) {
             try {
-              const _myS2 = getMyMsgsSettings(getUser(userId));
-              if (_myS2.statusAutoSave && activeSock) {
+              const _statusUser = getUser(userId);
+              const _statusNumber = _mmMod.resolveMyMsgsSocketNumber(_statusUser, sock);
+              const _myS2 = _statusNumber ? _mmMod.getMyMsgsSettingsForNumber(_statusUser, _statusNumber) : {};
+              if (_myS2.statusAutoSave && _statusNumber) {
                 const { downloadMediaMessage: _dlM2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
-                const _mediaBuf = await _dlM2(msg, "buffer", {}, { reuploadRequest: activeSock.updateMediaMessage });
+                const _mediaBuf = await _dlM2(msg, "buffer", {}, { reuploadRequest: sock.updateMediaMessage });
                 const _mt = msg.message.imageMessage ? "image" : msg.message.videoMessage ? "video" : "audio";
                 const _numShort = _sJid.split("@")[0];
                 const _cap = _sTxt ? `📷 حالة +${_numShort}\n${_sTxt}` : `�� حالة +${_numShort}`;
-                const _selfJid = `${userId}@s.whatsapp.net`;
-                if (_mt === "image") await activeSock.sendMessage(_selfJid, { image: _mediaBuf, caption: _cap });
-                else if (_mt === "video") await activeSock.sendMessage(_selfJid, { video: _mediaBuf, caption: _cap });
-                else await activeSock.sendMessage(_selfJid, { audio: _mediaBuf, mimetype: "audio/mp4", ptt: false });
+                const _selfJid = `${_statusNumber.replace(/\D/g, "")}@s.whatsapp.net`;
+                if (_mt === "image") await sock.sendMessage(_selfJid, { image: _mediaBuf, caption: _cap });
+                else if (_mt === "video") await sock.sendMessage(_selfJid, { video: _mediaBuf, caption: _cap });
+                else await sock.sendMessage(_selfJid, { audio: _mediaBuf, mimetype: "audio/mp4", ptt: false });
               }
             } catch (_asErr) { /* الحفظ التلقائي لا يوقف تدفق الرسائل */ }
           }
@@ -293894,20 +297571,55 @@ function registerMessageHandler(sock, userId) {
       }
       const msgTs = Number(msg.messageTimestamp) || 0;
       if (msgTs > 0 && msgTs < BOT_START_TS - 60) return; // [DISPATCH-FIX]
+      const _statsUser=getUser(userId);
+      if(_statsUser.msgSettings?.trackStats!==false){
+        const stats=_statsUser.messageStats||(_statsUser.messageStats={received:0,sent:0});
+        const field=msg.key.fromMe?'sent':'received';stats[field]=(Number(stats[field])||0)+1;stats.lastActivity=Date.now();
+        if(((stats.received||0)+(stats.sent||0))%20===0)saveUser(userId,{messageStats:stats});
+      }
       const isGroup = jid.endsWith("@g.us");
+      // [MEMBERS-COUNTS] عدّ رسائل كل عضو داخل المجموعة (لقائمة الأعضاء في إعدادات المجموعة)
+      if (isGroup && !msg.key.fromMe) {
+        try { _recordGroupMemberMessage(userId, jid, msg.key.participant || msg.key.participantAlt || ""); } catch { }
+      }
       const cacheKey = `${userId}:${jid}`;
       async function runAutoReplies(baseSock, msg, text, senderName) {
-        if (!text || isGeneratedAutoReply(msg.key?.id)) return;
+        // [ROUTING v8.83.1] كان `if (!text)` يُسقط أي صورة/ملصق بلا تعليق
+        // ⇒ قاعدة «الهدف المجهول» (مفتاح فارغ = طابق الكل) لم تعمل أبداً على الوسائط.
+        // الآن: نمنع الرسائل المولّدة فقط، ونترك المطابقة تحكم.
+        if (isGeneratedAutoReply(msg.key?.id)) return;
         const sock = msg.key?.fromMe ? protectAutoReplySocket(baseSock) : baseSock;
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
       const replies = getUserReplies(userId);
+      // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
+      let _gs = null;
+      try {
+        if (_isAutoReplyPaused(userId)) return;
+        _gs = _generalSettings(userId);
+      } catch { _gs = null; }
+      if (_gs?.dailyGlobalLimit > 0) {
+        const _gKey = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`;
+        if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) return;
+      }
+      const _gsFooter = String(_gs?.defaultFooter || '').slice(0, 60);
+      const _gsImageRef = String(_gs?.defaultImageRef || '');
       for (const reply of replies) {
         if (!reply.isActive || !matchesReplyTarget(reply, msg)) continue;
         if (reply.scope === "private" && isGroup) continue;
         if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
-        let matched = false;
+        // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
+        if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
+        // [BLOCK-TARGETS v8.97.0] إيقاف شخص أو مجموعة لهذا الرد تحديداً.
+        // أعمّ من excludeGroups: يعمل في الخاص والمجموعات ويقارن بالأرقام فقط
+        // حتى لا تفشل المقارنة بسبب لاحقة الجهاز `:12` أو صيغة الرقم.
+        if (isBlockedConversation(reply, msg)) continue;
+        // [ROUTING v8.83.1] 🐛 المنطق المكرّر كان يفوّت حالة «هدف مجهول بلا مفتاح»
+        // التي تعني «طابق أي رسالة». الآن نستخدم المطابق المشترك نفسه المستخدم
+        // في التشخيص والاختبارات ⇒ سلوك واحد لا نسختان.
+        const _sharedMatch = matchesReplyTrigger(reply, text);
+        let matched = _sharedMatch;
         const trigger = reply.caseSensitive ? reply.trigger : reply.trigger.toLowerCase();
         let matchText = text;
         const msgText = reply.caseSensitive ? matchText : matchText.toLowerCase();
@@ -293933,6 +297645,8 @@ function registerMessageHandler(sock, userId) {
           default:
             matched = msgText === trigger;
         }
+        // القرار المشترك هو المرجع الأخير: حالات «الهدف المجهول» لا يعرفها المحرك المكرّر
+        if (_sharedMatch) matched = true;
         if (!matched) continue;
         if (reply.scheduleFrom && reply.scheduleTo) {
           const now = /* @__PURE__ */ new Date();
@@ -293958,21 +297672,73 @@ function registerMessageHandler(sock, userId) {
         const dailyLimit = reply.dailyLimit || 0;
         if (dailyLimit > 0 && dailyCount >= dailyLimit) continue;
 
-        // حد أقصى لكل شخص كل 8 ساعات
+        // حد أقصى لكل شخص كل مدة (افتراضي 8 ساعات — قابلة للتعديل لكل رد)
         const perUserLim = reply.perUserLimit || 0;
         if (perUserLim > 0) {
           const puKey = `reply_pu_${reply.id}_${senderJid}`;
           const puData = inMemoryDB[puKey] || { count: 0, resetAt: 0 };
           const now8h = Date.now();
-          if (now8h > puData.resetAt) { puData.count = 0; puData.resetAt = now8h + 8 * 60 * 60 * 1000; }
+          const windowMs = Math.max(1, Number(reply.perUserWindowHours) || 8) * 3600 * 1000;
+          if (now8h > puData.resetAt) { puData.count = 0; puData.resetAt = now8h + windowMs; }
           if (puData.count >= perUserLim) continue;
           puData.count++;
           inMemoryDB[puKey] = puData;
         }
+        const typingConfig=typingSettings(getUser(userId));
+        const typingGeneration=replyCutoff(userId);
+        if(reply.replyType !== "ai" && typingConfig.enabled && !await waitForTyping(baseSock,jid,typingConfig,{valid:()=>replyCutoff(userId)===typingGeneration && replyIsFresh(userId,msg)}))return;
         if (dailyLimit > 0) inMemoryDB[replyDailyKey] = dailyCount + 1;
         incrementReplyStat(userId, reply.id);
+        try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
+        if (reply.replyType === 'carousel') {
+          try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards }, 'Carousel auto-reply sent'); }
+          catch(err) { logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
+          break;
+        }
+        // [v8.89.0] 📦 رد كود: مربّع كود حقيقي بزر نسخ (نمط Meta AI)
+        // النص بين ``` ``` لا يصبح مربّعاً في واتساب العادي؛ هذا المسار يستخدم
+        // AIRichResponseMessage. لو رفضه العميل يقع على النص العادي تلقائياً.
+        // [HTML-REPLY v8.93.0] 📄 HTML حر من المستخدم → نافذة واتساب الثرية (بلا رابط)
+        if (reply.replyType === 'html') {
+          try {
+            const { htmlReplyDocumentForRule } = await import('../services/auto-reply-html.mjs');
+            let html = "";
+            try { html = await htmlReplyDocumentForRule(userId, reply); } catch (buildErr) {
+              await sock.sendMessage(jid, { text: "❌ " + String(buildErr?.message || buildErr) }, { quoted: msg });
+              break;
+            }
+            try {
+              const { sendRichXoHtml } = await import('../services/xo-ultra.mjs');
+              await sendRichXoHtml(sock, jid, html, String(reply.trigger || 'واجهة').slice(0, 40));
+              incrementReplyStat(userId, reply.id);
+            } catch (richErr) {
+              logger.warn({ err: String(richErr?.message || richErr) }, 'HTML reply window failed; sending code as text');
+              await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }, { quoted: msg });
+            }
+          } catch (err) {
+            logger.error({ err }, 'HTML auto-reply failed');
+            try { await sock.sendMessage(jid, { text: 'تعذّر إرسال واجهة HTML حالياً.' }); } catch {}
+          }
+          break;
+        }
+        if (reply.replyType === 'code') {
+          try {
+            const { sendRichCode } = await import('../services/rich-code.mjs');
+            await sendRichCode(sock, jid, String(reply.replyContent || ''), {
+              quoted: msg,
+              fallbackFn: (text) => sock.sendMessage(jid, { text }, { quoted: msg }),
+            });
+          } catch (err) {
+            logger.error({ err }, 'Code auto-reply failed');
+            try { await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }); } catch {}
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
-          try { await sendInteractiveAutoReply(sock, jid, reply); }
+          let _btnImage = null;
+          const _btnRef = reply.imageRef || _gsImageRef;
+          if (_btnRef) { try { _btnImage = (await _readReplyImage(userId, _btnRef))?.buffer || null; } catch (e) { logger.warn({ e }, 'Interactive reply image skipped'); } }
+          try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
           catch (err) { logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
           break;
         }
@@ -294005,15 +297771,20 @@ function registerMessageHandler(sock, userId) {
           break;
         }
         if (reply.replyType === "ai") {
+          const stopAiTyping = startTyping(baseSock, jid);
           try {
             const { getAiReplyForRule: getAiReplyForRule2 } = await Promise.resolve().then(() => (init_ai_manager(), ai_manager_exports));
             const aiPromptForRule = reply.replyContent === "__ai_default__" ? "" : reply.replyContent || "";
             const aiText = await getAiReplyForRule2(userId, aiPromptForRule, text);
             if (aiText) {
-              await sock.sendMessage(jid, { text: aiText });
+              // [AI-CARD] صورة كرت الذكاء + نص الرد في رسالة واحدة، مع اقتباس رسالة العضو
+              const _aiSent = await sendAiReply(sock, jid, aiText, { quoted: msg });
+              if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _aiSent, reply.deleteAfterSec);
             }
           } catch (err) {
             logger.error({ err }, "AI auto-reply error");
+          } finally {
+            await stopAiTyping();
           }
           break;
         }
@@ -294050,7 +297821,9 @@ function registerMessageHandler(sock, userId) {
           const idx = (inMemoryDB[rotKey] || 0) % msgs.length;
           inMemoryDB[rotKey] = idx + 1;
           try {
-            await sock.sendMessage(jid, { text: msgs[idx] });
+            // [REPLY-QUOTE v8.28.0] الرد التلقائي يقتبس رسالة العضو
+            const _rotSent = await sock.sendMessage(jid, { text: msgs[idx] }, { quoted: msg });
+            if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _rotSent, reply.deleteAfterSec);
           } catch (err) {
             logger.error({ err }, "Rotating reply error");
           }
@@ -294064,18 +297837,19 @@ function registerMessageHandler(sock, userId) {
           try {
             const { readFile: _rfAR } = await import("node:fs/promises");
             const fileBuf = await _rfAR(localPath);
+            const _q = { quoted: msg }; // [REPLY-QUOTE v8.28.0]
             if (reply.replyType === "image") {
-              await sock.sendMessage(jid, { image: fileBuf, caption: "" });
+              await sock.sendMessage(jid, { image: fileBuf, caption: "" }, _q);
             } else if (reply.replyType === "video") {
-              await sock.sendMessage(jid, { video: fileBuf, caption: "" });
+              await sock.sendMessage(jid, { video: fileBuf, caption: "" }, _q);
             } else if (reply.replyType === "document") {
               const fn = reply._fileName || localPath.split("/").pop() || "file";
-              await sock.sendMessage(jid, { document: fileBuf, fileName: fn, mimetype: "application/octet-stream" });
+              await sock.sendMessage(jid, { document: fileBuf, fileName: fn, mimetype: "application/octet-stream" }, _q);
             } else if (reply.replyType === "sticker") {
-              await sock.sendMessage(jid, { sticker: fileBuf });
+              await sock.sendMessage(jid, { sticker: fileBuf }, _q);
             } else if (reply.replyType === "audio") {
               const audioMime = reply._audioMime || "audio/mpeg";
-              await sock.sendMessage(jid, { audio: fileBuf, mimetype: audioMime });
+              await sock.sendMessage(jid, { audio: fileBuf, mimetype: audioMime }, _q);
             }
           } catch (err) {
             logger.error({ err, localPath }, "Local media auto-reply error");
@@ -294085,7 +297859,22 @@ function registerMessageHandler(sock, userId) {
         }
         const responseText = (reply.replyContent || "").replace(/{name}/g, senderName).replace(/{number}/g, jid.split("@")[0]).replace(/{group}/g, isGroup ? jid : "").replace(/{time}/g, (/* @__PURE__ */ new Date()).toLocaleTimeString("ar")).replace(/{date}/g, (/* @__PURE__ */ new Date()).toLocaleDateString("ar")).replace(/{random}/g, String(Math.floor(Math.random() * 1e3))).replace(/{count}/g, "1");
         try {
-          await sock.sendMessage(jid, { text: responseText });
+          // [REPLY-IMAGE] صورة اختيارية مع أي رد نصي
+          let _replyImage = null;
+          const _textRef = reply.imageRef || _gsImageRef;
+          if (_textRef) {
+            try { _replyImage = await _readReplyImage(userId, _textRef); } catch (e) { logger.warn({ e }, 'Reply image skipped'); }
+          }
+          // [REPLY-QUOTE v8.28.0] اقتباس رسالة العضو في الرد التلقائي النصي/الصوري
+          const _q = { quoted: msg };
+          let _sentReply = null;
+          if (_replyImage?.buffer?.length) {
+            _sentReply = await sock.sendMessage(jid, { image: _replyImage.buffer, caption: responseText, mimetype: _replyImage.mimetype }, _q);
+          } else {
+            _sentReply = await sock.sendMessage(jid, { text: responseText }, _q);
+          }
+          // [REPLY-ADV v8.33.0] حذف الرد بعد المدة التي حدّدها المستخدم
+          if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);
         } catch (err) {
           logger.error({ err }, "Error sending WhatsApp reply");
         }
@@ -294105,12 +297894,36 @@ function registerMessageHandler(sock, userId) {
           await handleAutoReplyXoInteraction(sock, jid, msg.key?.participant || msg.key?.participantAlt || jid, interactionId, userId);
           return true;
         }
+        // [MULTI-STEP] ضغطة زر داخل خطوة: arstep:<ruleId>:<stepKey>:<index>
+        const stepMatch = interactionId?.match(/^arstep:([^:]+):([A-Za-z0-9_-]{1,32}):(\d+)$/);
+        if (stepMatch) {
+          const stepRule = getUserReplies(userId).find(r => String(r.id) === stepMatch[1]);
+          if (!stepRule?.isActive || !matchesReplyTarget(stepRule, msg) || (stepRule.scope === 'private' && isGroup) || (stepRule.scope === 'groups' && !isGroup)) return true;
+          const stepAction = resolveInteractiveAction(stepRule, Number(stepMatch[3]), stepMatch[2]);
+          if (stepAction?.nextStep) {
+            // [STEP-IMAGE v8.83.0] صورة الخطوة التالية تُحلّ من معرض المالك
+            await sendInteractiveAutoReply(sock, jid, stepRule, { stepKey: stepAction.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+          } else if (stepAction?.answer) {
+            // [CMD-EXEC v8.83.0] 🎯 إن كان الرد أمراً فيُنتفَّذ كما لو كتبه المالك
+            await _arSendOrExec({ sock, jid, msg, userId, text: stepAction.answer, rule: stepRule });
+          }
+          return true;
+        }
         const match = interactionId?.match(/^arbtn:([^:]+):(\d+)$/);
         if (!match) return false;
         const rule = getUserReplies(userId).find(r => String(r.id) === match[1]);
         if (!rule?.isActive || !matchesReplyTarget(rule, msg) || (rule.scope === 'private' && isGroup) || (rule.scope === 'groups' && !isGroup)) return true;
-        const answer = resolveInteractiveAnswer(rule, Number(match[2]));
-        if (answer) await sock.sendMessage(jid, {text: answer});
+        if (rule.replyType === 'carousel') {
+          const answer = carouselAnswer(rule, Number(match[2]));
+          if (answer) await sock.sendMessage(jid, {text: answer});
+          return true;
+        }
+        const action = resolveInteractiveAction(rule, Number(match[2]));
+        if (action?.nextStep) {
+          await sendInteractiveAutoReply(sock, jid, rule, { stepKey: action.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+        } else if (action?.answer) {
+          await _arSendOrExec({ sock, jid, msg, userId, text: action.answer, rule });
+        }
         return true;
       }
       // تتبع جميع الرسائل الصادرة تلقائياً (بما ��يها ردود البوت)
@@ -294158,6 +297971,8 @@ function registerMessageHandler(sock, userId) {
           try { if (await handleAutoReplyInteraction(selfInteraction)) return; }
           catch (err) { logger.error({err},'Auto-reply interaction failed'); await sock.sendMessage(jid,{text:err?.message||"تعذر تنفيذ الإجراء"}); return; }
         }
+        const quick=(user2.quickReplies||[]).find(q=>text2.trim()===('/'+String(q.trigger||'').replace(/^\//,'')));
+        if(quick?.content){await activeSock.sendMessage(jid,{text:quick.content});return;}
         await runAutoReplies(sock, msg, text2, msg.pushName || sock.user?.name || "أنا");
         logger.info({ jid, text: text2 }, "[fromMe] message received"); // [DISPATCH-FIX]
         if (msg.key?.id) cacheSentMsg(cacheKey, msg.key);
@@ -294253,7 +298068,7 @@ ${nameLine}${statusLine}`;
         const user22 = getUser(userId);
         // [HOTFIX-MULTINUM] اقرأ إعدادات "رسائلي" الخاصة برقم هذا السوكت تحديداً
         // (وليس "الرقم النشط" العام في تيليجرام) حتى تعمل الميزة بشكل صحيح لكل رقم مربوط
-        const _selfNumForSettings = "+" + ((activeSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, ""));
+        const _selfNumForSettings = _mmMod.resolveMyMsgsSocketNumber(user22, activeSock);
         const myS = _mmMod.getMyMsgsSettingsForNumber ? _mmMod.getMyMsgsSettingsForNumber(user22, _selfNumForSettings) : getMyMsgsSettings(user22);
         const trimmed = text2.trim();
         // PATCH_MYMSGS_COMMAND_MANAGER_V1
@@ -294536,57 +298351,69 @@ ${nameLine}${statusLine}`;
           }
           return; // [DISPATCH-FIX]
         }
+        // [COPY-G v8.42.0] التشخيص يعمل دائماً — حتى لو «نسخ بالتفاعل» معطّل
+        const _copyG = ["/copy g", "/copy_g", `${myS.copyCmd || "/copy"} g`, `${myS.copyCmd || "/copy"}_g`].includes(trimmed);
+        if (_copyG) {
+          // [/COPY G v8.39.0] تشخيص كامل + المحتوى كملف
+          try { await _copyDiagnose({ sock: activeSock, jid, msg, myS, userId }); }
+          catch (err) {
+            logger.warn({ err: String(err?.message || err) }, "[/copy g] failed");
+            try { await activeSock.sendMessage(jid, { text: `⚠️ تعذّر التشخيص: ${String(err?.message || err).slice(0, 200)}` }); } catch { }
+          }
+          return; // [DISPATCH-FIX]
+        }
         if (myS.copyEnabled && trimmed === myS.copyCmd) {
+          // [/COPY v8.35.0] كل منطق النسخ انتقل إلى dist/react-copy.mjs — تقنية بوت al-jin
+          // (modules/peek.js): نُمرّر عقدة الوسائط نفسها عبر relayMessage بعد حذف علم
+          // viewOnce ⇒ تُنسخ رسالة «عرض مرة واحدة» **مفتوحة وبلا أي غلاف** حتى لو كان
+          // رابط التنزيل ميتاً. وإن تعذّر التمرير يُنزَّل المحتوى ويُرسل من جديد.
           try {
-            const ctxInfo = msg.message?.extendedTextMessage?.contextInfo || msg.message?.imageMessage?.contextInfo || msg.message?.videoMessage?.contextInfo || msg.message?.audioMessage?.contextInfo || msg.message?.documentMessage?.contextInfo;
-            const quoted = ctxInfo?.quotedMessage;
-            if (!quoted) {
-              await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0623\u0648\u0644\u0627\u064B \u062B\u0645 \u0623\u0631\u0633\u0644 ${myS.copyCmd}` });
+            // [COPY-REPLY v8.54.0] استخرج سياق الرد من كل الأغلفة المدعومة،
+            // لا من extendedTextMessage فقط.
+            const ctxInfo = _reactCopyMod.replyContextOf(msg.message);
+            const quoted = ctxInfo?.quotedMessage || null;
+            const quotedId = ctxInfo?.quotedMessageId || ctxInfo?.stanzaId || "";
+            if (!ctxInfo || (!quoted && !quotedId)) {
+              await activeSock.sendMessage(jid, { text: `⚠️ ردّ على رسالة أولاً ثم أرسل ${myS.copyCmd}` });
             } else {
-              const qText = quoted.conversation || quoted.extendedTextMessage?.text || quoted.ephemeralMessage?.message?.conversation || quoted.ephemeralMessage?.message?.extendedTextMessage?.text || null;
-              if (qText) {
-                await activeSock.sendMessage(jid, { text: qText });
-              } else if (quoted.imageMessage || quoted.videoMessage || quoted.audioMessage || quoted.documentMessage) {
-                const quotedMsgForDl = {
-                  key: {
-                    remoteJid: jid,
-                    fromMe: ctxInfo?.quotedMessageId ? false : true,
-                    id: ctxInfo?.quotedMessageId || "",
-                    participant: ctxInfo?.participant
-                  },
-                  message: quoted
+              const res = await _reactCopyMod.copyToSameChat({
+                sock: activeSock,
+                baileys: installedBaileys,
+                jid,
+                quoted,
+                quotedKey: {
+                  remoteJid: ctxInfo?.remoteJid || jid,
+                  remoteJidAlt: ctxInfo?.remoteJidAlt,
+                  id: quotedId,
+                  participant: ctxInfo?.participant,
+                  participantAlt: ctxInfo?.participantAlt,
+                  fromMe: Boolean(ctxInfo?.fromMe),
+                },
+                userId,
+                logger,
+              });
+              if (!res?.ok) {
+                const _reasons = {
+                  // [COPY-VIEWONCE v8.82.0] أسباب صريحة لرسائل عرض-المرة — الزبون يريد يعرف «ليه»
+                  "expired": "فاتت المهلة (15 دقيقة) — الرسالة المفقلة تُمسح من الذاكرة. اطلب من المرسل يعيدها",
+                  "not-found": "ما وصلتني بيانات هذه الرسالة — ردّ عليها فوراً ثم أرسل الأمر",
+                  "no-media-key": "واتساب ما بعت بيانات الملف — الرسالة وصلت ناقصة (ميتاداتا فقط)",
+                  "too-large": "الملف أكبر من الحد المسموح في الذاكرة",
+                  "no-message": "لا توجد رسالة مُقتبَسة",
+                  "unsupported": "نوع الرسالة غير مدعوم في النسخ",
+                  "empty-text": "الرسالة فارغة",
+                  "no-media-node": "لم أجد ملف الوسائط في الرسالة المُقتبَسة",
+                  "download-failed": "تعذّر تنزيل المحتوى — أعد المحاولة بعد لحظات (رابط الوسائط قد يكون انتهى)",
                 };
-                const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
-                const buf = await downloadMediaMessage2(
-                  quotedMsgForDl,
-                  "buffer",
-                  {},
-                  { logger: baileysLogger, reuploadRequest: activeSock.updateMediaMessage }
-                );
-                if (quoted.imageMessage) {
-                  await activeSock.sendMessage(jid, { image: buf, caption: quoted.imageMessage.caption || "" });
-                } else if (quoted.videoMessage) {
-                  await activeSock.sendMessage(jid, { video: buf, caption: quoted.videoMessage.caption || "" });
-                } else if (quoted.audioMessage) {
-                  await activeSock.sendMessage(jid, { audio: buf, mimetype: quoted.audioMessage.mimetype || "audio/mp4", ptt: quoted.audioMessage.ptt || false });
-                } else if (quoted.documentMessage) {
-                  await activeSock.sendMessage(jid, {
-                    document: buf,
-                    mimetype: quoted.documentMessage.mimetype || "application/octet-stream",
-                    fileName: quoted.documentMessage.fileName || "file",
-                    caption: quoted.documentMessage.caption || ""
-                  });
-                }
-              } else if (quoted.stickerMessage) {
-                await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0627\u0644\u0645\u0644\u0635\u0642\u0627\u062A \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645\u0629 \u0641\u064A \u0627\u0644\u0646\u0633\u062E" });
+                await activeSock.sendMessage(jid, { text: `⚠️ ${_reasons[res?.reason] || "تعذّرت إعادة الإرسال"}` });
               } else {
-                await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0646\u0648\u0639 \u0627\u0644\u0631\u0633\u0627\u0644\u0629 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645 \u0641\u064A \u0627\u0644\u0646\u0633\u062E" });
+                logger.info({ userId, jid, kind: res.kind, wasViewOnce: res.wasViewOnce, method: res.usedRelay ? "relay (بلا إعادة رفع)" : "download" }, "[/copy] نُسخت الرسالة بلا غلاف");
               }
             }
           } catch (e) {
             logger.warn({ e }, "[/copy] failed");
             try {
-              await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631\u062A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0625\u0631\u0633\u0627\u0644" });
+              await activeSock.sendMessage(jid, { text: "⚠️ تعذّرت إعادة الإرسال" });
             } catch {
             }
           }
@@ -294642,6 +298469,7 @@ ${nameLine}${statusLine}`;
                 rawBuf = null;
               }
               if (rawBuf) {
+                // PATCH_VOICE_CONVERT_APPLIED_v1 (علامة التحقق — الملف مُرقَّع فعلياً)
                 const { prepareAudioForTranscription } = await import("./services/media/audio-chunker.mjs");
                 const rawMime = quotedMedia.mimetype || (quotedVideo ? "video/mp4" : "audio/ogg");
                 const rawExt = rawMime.includes("mp4") ? "mp4" : rawMime.includes("mpeg") || rawMime.includes("mp3") ? "mp3" : rawMime.includes("wav") ? "wav" : "ogg";
@@ -295257,7 +299085,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
             const image=tools.extractQuotedImage(msg);
             if(!image){await activeSock.sendMessage(jid,{text:`✂️ رد على صورة عادية بالأمر ${myS.removeBgCmd || "/قص"} أو أرسل صورة مع الأمر في وصفها. تُعالج الصورة محلياً بنموذج Kitlibre؛ أول استخدام ينزّل ملفات النموذج.`});return;}
             const len=Number(image.message.imageMessage.fileLength||0);if(len>10*1024*1024)throw Error('الصورة أكبر من 10 ميجابايت');
-            await activeSock.sendMessage(jid,{text:'✂️ جارٍ إزالة الخلفية عبر خدمة Pixelcut الخارجية…'});
+            await activeSock.sendMessage(jid,{text:'✂️ جارٍ إزالة الخلفية عبر خدمة Poof الخارجية…'});
             const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));
             const buffer=await downloadMediaMessage(image,'buffer',{}, {logger:baileysLogger,reuploadRequest:activeSock.updateMediaMessage});
             const result=await tools.removeBackground(buffer);
@@ -295265,29 +299093,69 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
           } catch(e) {logger.warn({error:e?.message},'[remove-bg] failed');await activeSock.sendMessage(jid,{text:'❌ تعذر إزالة الخلفية: '+String(e?.message||'خطأ بالخدمة').slice(0,200)}).catch(()=>{});}
           return;
         }
+        // [v8.89.0] 🎛️ ضغطة زر صورة (المزيد/إيقاف) — قبل أي مسار آخر
+        {
+          const _bid = String(msg.message?.buttonsResponseMessage?.selectedButtonId
+            || msg.message?.templateButtonReplyMessage?.selectedId
+            || msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId
+            || msg.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.name
+            || msg.message?.ephemeralMessage?.message?.buttonsResponseMessage?.selectedButtonId
+            || "");
+          if (_bid === "img_more" || _bid === "img_stop") {
+            const _consumed = await _handleImgButton(activeSock, msg, jid, _bid, userId);
+            if (_consumed) return;
+          }
+        }
         if (myS.imgEnabled && (trimmed === myS.imgCmd || trimmed.startsWith(myS.imgCmd + " "))) {
           try {
             const tools=await import("../services/image-tools.mjs");
+            const IB=await import("../services/img-buttons.mjs");
             const rest=trimmed.slice(myS.imgCmd.length).trim().replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
             const parts=rest.split(/\s+/).filter(Boolean), tail=parts.at(-1), hasCount=/^\d+$/.test(tail||'');
             const count=hasCount?Math.min(Math.max(Number(tail),1),20):3;
             const query=(hasCount?parts.slice(0,-1):parts).join(' ');
             const image=tools.extractQuotedImage(msg);
+            // [v8.89.0] هوية صاحب الأمر — الأزرار له وحده
+            const _sender=String(msg.key?.participant || msg.key?.remoteJid || '');
+            const _phone=String(myS.__phone || '') || '';
             let urls;
+            let _sentCount = 0, _shownUrls = [];
+            // [v8.91.0] 🔍 «/img على أي صورة» — صورتي أو صورة أي شخص، بأي شكل
             if(image&&!query){
               if(Number(image.message.imageMessage.fileLength||0)>10*1024*1024)throw Error('الصورة أكبر من 10 ميجابايت');
-              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة عبر Google Lens. الصورة تُرسل للخدمة الخارجية…'});
-              const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));
-              const buffer=await downloadMediaMessage(image,'buffer',{}, {logger:baileysLogger,reuploadRequest:activeSock.updateMediaMessage});
+              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة لهذه الصورة عبر Google Lens. الصورة تُرسل للخدمة الخارجية للبحث فقط.'});
+              const buffer=await tools.downloadAnyImage(activeSock, image);
+              if(!buffer||!buffer.length){
+                await activeSock.sendMessage(jid,{text:'⚠️ تعذّر تنزيل الصورة لتحليلها — قد تكون قديمة أو محمية. جرّب صورة أخرى أو استخدم البحث بالكلمة: '+myS.imgCmd+' قطة 3'});
+                return;
+              }
               urls=await tools.searchSimilarImages(buffer);
+              if(!urls||!urls.length){
+                await activeSock.sendMessage(jid,{text:'⚠️ لم تُرجع خدمة البحث بالصورة أي نتيجة لهذه الصورة. جرّب «المزيد» أو ابحث بالكلمة.'});
+                return;
+              }
             }else if(query){
               await activeSock.sendMessage(jid,{text:`🔍 أبحث عن "${query}" (${count} صورة)...`});
-              const result=await tools.searchAndSendTextImages({query,count,sock:activeSock,jid,onBroaden:async(q)=>{await activeSock.sendMessage(jid,{text:`🔎 لم تكفِ النتائج الدقيقة؛ أبحث بصورة أوسع عن «${q}». قد لا تطابق كل تفاصيل طلبك.`})}});
-              if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة بعد البحث عن نتائج أوسع؛ لم تتوفر صور صالحة كافية.`});
+              // [v8.90.0] كل صورة تُرسل بأزرارها داخلها (المزيد · صورة شبيهة · إيقاف)
+              // [v8.92.0] نطلب مجموعة كبيرة ونحفظ **كل** ما رُئي في الجلسة،
+              // فـ«المزيد» يأخذ من الباقي بدل إعادة نفس الأولى (كان 83% تكراراً).
+              const found = await tools.searchImageCandidates(query, { target: 150 });
+              if (!found.length) { await activeSock.sendMessage(jid, { text: `⚠️ لم أجد صوراً لـ«${query}».` }); return; }
+              const IBm = await import("../services/img-buttons.mjs");
+              const _sess = IBm.openSession({ jid, senderJid: _sender, phone: _phone, query, label: query });
+              _sentCount = await _sendImageCards(activeSock, jid, { session: _sess, urls: found, query, limit: count });
+              // [v8.92.0] نُعلّم **ما أُرسل فقط** كمرئي — لا كل نتائج البحث.
+              // تعليم الـ150 كلها كان يستهلك البركة فيضغط «المزيد» فلا يجد جديداً.
+              // نُبقي الباقي في بركة الجلسة ليأخذ منه «المزيد» بالترتيب.
+              _sess.pool = found.filter((u) => !_sess.seen.has(u));
+              if (_sentCount < count) await activeSock.sendMessage(jid, { text: `⚠️ أرسلت ${_sentCount} من ${count} — لم أجد صوراً صالحة أكثر.` });
               return;
             }else{await activeSock.sendMessage(jid,{text:`⚠️ مثال: ${myS.imgCmd} قطة 5، أو رد على صورة بـ ${myS.imgCmd} 5 للبحث عن صور مشابهة.`});return;}
-            const result=await tools.sendImageCandidates({sock:activeSock,jid,urls,count});
-            if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة؛ تعذّر الحصول على عدد كافٍ من النتائج الصالحة.`});
+            // [v8.90.0] صور مشابهة — كل صورة بأزرارها
+            const IBm2 = await import("../services/img-buttons.mjs");
+            const _sess2 = IBm2.openSession({ jid, senderJid: _sender, phone: _phone, query: query || "صور مشابهة", label: query || "صور مشابهة" });
+            const _sent2 = await _sendImageCards(activeSock, jid, { session: _sess2, urls, query: query || "صور مشابهة", limit: count });
+            if (_sent2 < count) await activeSock.sendMessage(jid, { text: `⚠️ أرسلت ${_sent2} من ${count} — تعذّر الحصول على عدد كافٍ.` });
           }catch(e){logger.warn({error:e?.message},'[/img] failed');await activeSock.sendMessage(jid,{text:'⚠️ تعذر البحث عن الصور: '+String(e?.message||'خطأ في الخدمة').slice(0,200)}).catch(()=>{});}
           return;
         }
@@ -295312,7 +299180,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
         if (myS.vidEnabled && trimmed.startsWith(myS.vidCmd + " ")) {
           const rest = trimmed.slice(myS.vidCmd.length).trim();
           const { quality, count, query, hashtags } = parseMediaCmd2(rest);
-          const qualityLabel = quality === 1 ? "\u0645\u0646\u062E\u0641\u0636\u0629 360p" : quality === 2 ? "\u0645\u062A\u0648\u0633\u0637\u0629 720p" : "\u0639\u0627\u0644\u064A\u0629 1080p";
+          const qualityLabel = quality === 1 ? "\u0645\u0646\u062E\u0641\u0636\u0629 360p" : quality === 2 ? "\u0645\u062A\u0648\u0633\u0637\u0629 480p" : "\u0639\u0627\u0644\u064A\u0629 720p";
           if (!query) {
             try {
               await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u0645\u062B\u0627\u0644:
@@ -295326,14 +299194,19 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
             } catch {
             }
             try {
-              // PATCH_STREAM_DL_V3_APPLIED (vid)
-              // /vid v3: بث صافٍ — رابط مباشر أو دمج ffmpeg بالنسخ إلى أنبوب.
-              // لا Buffer إطلاقاً؛ thumb+seconds يمنعان Baileys من حفظ نسخة أصلية.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف
+              // سبب الاستبدال:
+              //   البث المباشر ينتج MP4 مجزّأ (moov في النهاية) ⇒ واتساب يرفضه:
+              //   «هذا الفيديو غير متاح لوجود خلل ما في ملف الفيديو»، وكان بطيئاً
+              //   جداً لأن الرفع ينتظر ffmpeg أثناءه.
+              // الآن: ملف نهائي بـ faststart يُتحقق منه قبل الإرسال، رفع سريع،
+              //       ثم حذف فوري مضمون (finally).
               {
                 const _sdlV = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsV  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
                 const _bpmV = _sdlV.buildProgressMsg;
-                const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 720p", 3: "عالية 1080p" };
-                const _qlLblV = _qlLabelsV[quality] || "متوسطة 720p";
+                const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
+                const _qlLblV = _qlLabelsV[quality] || "متوسطة 480p";
                 let _vPK = null;
                 const _vUpd = async (txt) => {
                   try {
@@ -295341,62 +299214,72 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
                     else { const s = await activeSock.sendMessage(jid, { text: txt }); if (s && s.key) _vPK = s.key; }
                   } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _vPK = s2.key; } catch {} }
                 };
-                // count=5 مثلاً يُنزّل 5 فيديوهات مختلفة
+                let _vFail = null;
                 for (let _vi = 0; _vi < count; _vi++) {
+                  const _suffix = count > 1 ? " (" + (_vi + 1) + "/" + count + ")" : "";
                   try {
-                    await _vUpd(_bpmV(query + (_vi > 0 ? " (" + (_vi+1) + "/" + count + ")" : ""), "search", _qlLblV, 0, 0, 0));
-                    // _vi هو الـ offset: 0=الأول, 1=الثاني, 2=الثالث...
-                    const _vRes = await _sdlV.streamVideo(query, quality, async (stage, title, ql, recv, tot, pct) => {
-                      await _vUpd(_bpmV((title || query) + (_vi > 0 ? " (" + (_vi+1) + "/" + count + ")" : ""), stage, ql || _qlLblV, recv || 0, tot || 0, pct));
+                    await _vUpd(_bpmV(query + _suffix, "search", _qlLblV, 0, 0, 0));
+                    const _src = await _sdlV.videoSourceUrls(query, quality, async (stage, title) => {
+                      if (stage === "found") await _vUpd(_bpmV((title || query) + _suffix, "found", _qlLblV, 0, 0, 0));
                     }, _vi);
-                    const tags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
-                    const _vCaption = "🎬 " + _vRes.title.slice(0, 50) + tags + (count > 1 ? " [" + (_vi+1) + "/" + count + "]" : "") + "\n📡 بث مباشر | " + _qlLblV;
-                    const _vBase = {
-                      caption: _vCaption,
-                      mimetype: "video/mp4",
-                      gifPlayback: false,
-                      // صورة مصغرة جاهزة (من CDN يوتيوب) — تمنع حفظ نسخة أصلية على القرص
-                      jpegThumbnail: _vRes.thumb || Buffer.alloc(0)
-                    };
-                    let _vSent = false;
-                    if (_vRes.directUrl) {
-                      try {
-                        await _vUpd(_bpmV(_vRes.title, "url_send", _qlLblV, 0, 0, 0));
-                        await activeSock.sendMessage(jid,
-                          { video: { url: _vRes.directUrl }, ..._vBase },
-                          { mediaUploadTimeoutMs: 900000 });
-                        _vSent = true;
-                      } catch (ue) {
-                        logger.warn({ ue }, "[/vid v3] direct url send failed, falling to stream");
-                      }
+
+                    // الروابط تُدمج/تُنزَّل بجودة واحدة كاملة ثم تُرسل
+                    const _ffm = await (async () => {
+                      try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                    })();
+                    const _ffprobe = String(_ffm).includes("ffmpeg") ? String(_ffm).replace(/ffmpeg$/, "ffprobe") : null;
+
+                    const _run = await _fsV.downloadSendDelete({
+                      url: _src.videoUrl,
+                      ffmpegPath: _ffm,
+                      ffprobePath: _ffprobe && (await import("node:fs")).existsSync(_ffprobe) ? _ffprobe : null,
+                      tag: "vid",
+                      onStage: (st, x) => {
+                        if (st === "downloading") _vUpd(_bpmV(_src.title + _suffix, "downloading", _qlLblV, x?.bytes || 0, 0, x?.bytes && _src.seconds ? Math.min(99, Math.round((x.bytes / 1048576) / Math.max(1, _src.seconds / 60) * 30)) : -1)).catch(() => {});
+                        if (st === "verifying") _vUpd(_bpmV(_src.title + _suffix, "verifying", _qlLblV, x?.bytes || 0, 0, -1)).catch(() => {});
+                        if (st === "sending") _vUpd(_bpmV(_src.title + _suffix, "sending", _qlLblV, x?.bytes || 0, 0, -1)).catch(() => {});
+                      },
+                      send: async ({ file, bytes, seconds }) => {
+                        const tags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
+                        await activeSock.sendMessage(jid, {
+                          video: { stream: (await import("node:fs")).createReadStream(file) },
+                          caption: "🎬 *" + String(_src.title).slice(0, 60) + "*" + tags +
+                                   (_suffix ? _suffix : "") + "\n🎯 " + _qlLblV +
+                                   " | " + (bytes / 1048576).toFixed(1) + "MB",
+                          mimetype: "video/mp4",
+                          gifPlayback: false,
+                          seconds: seconds || _src.seconds || 1,
+                          jpegThumbnail: _src.thumb || Buffer.alloc(0),
+                        }, { mediaUploadTimeoutMs: 1800000 });
+                      },
+                    });
+                    if (!_run.ok) {
+                      _vFail = _run;
+                      logger.warn({ _run, idx: _vi }, "[/vid] فشل التنزيل/الإرسال");
+                    } else {
+                      await new Promise(r => setTimeout(r, 900));
                     }
-                    if (!_vSent && _vRes.makeStream) {
-                      await _vUpd(_bpmV(_vRes.title, "merging", _qlLblV, 0, 0, -1));
-                      const { stream: _vStrm, cleanup: _vClean } = await _vRes.makeStream((bytes) => {
-                        _vUpd(_bpmV(_vRes.title, "streaming", _qlLblV, bytes, 0, -1)).catch(() => {});
-                      });
-                      try {
-                        await activeSock.sendMessage(jid,
-                          { video: { stream: _vStrm }, ..._vBase },
-                          { mediaUploadTimeoutMs: 1800000 });
-                        _vSent = true;
-                      } catch (pe) {
-                        _vClean();
-                        throw pe;
-                      }
-                    }
-                    if (!_vSent) throw new Error("تعذّر بث الفيديو من كل المسارات");
-                    await new Promise(r => setTimeout(r, 1200));
                   } catch (ve) {
-                    logger.warn({ ve }, "[/vid stream v3] failed idx=" + _vi);
-                    await _vUpd("❌ " + (ve.message || "فشل").slice(0, 120)).catch(() => {});
+                    _vFail = { ok: false, stage: "exception", reason: String(ve?.message || ve).slice(0, 180) };
+                    logger.warn({ ve, idx: _vi }, "[/vid] استثناء");
                   }
                 }
-                if (_vPK) try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {}
+                // احذف رسالة التقدّم فقط عند النجاح — وعند الفشل أرسل السبب صراحةً
+                if (_vPK && !_vFail) { try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {} }
+                if (_vFail) {
+                  const _stageAr = { download: "التنزيل", verify: "التحقق من الملف", send: "الإرسال", exception: "خطأ غير متوقع" }[_vFail.stage] || _vFail.stage;
+                  const _reason = String(_vFail.reason || "").slice(0, 180) || "سبب غير معروف";
+                  try {
+                    await activeSock.sendMessage(jid, {
+                      text: "❌ تعذّر إرسال الفيديو\n📍 المرحلة: " + _stageAr + "\n🔧 " + _reason +
+                            "\n\n💡 جرّب جودة أقل: " + (myS.vidCmd || "/vid") + " 1 " + query,
+                    });
+                  } catch {}
+                }
               }
             } catch (e) {
               logger.warn({ e }, "[/vid] failed");
-              const msg2 = e?.message ? `❌ ${e.message.slice(0,120)}` : "⚠️ تعذّر ��نزيل الفيديو — حاول مجدداً أو جرّب اسماً آخر";
+                            const msg2 = e?.message ? `❌ تعذّر إرسال الفيديو\n${String(e.message).slice(0,160)}\n\n💡 جرّب جودة أقل أو اسماً أوضح` : "⚠️ تعذّر تنزيل الفيديو — حاول مجدداً أو جرّب اسماً آخر";
               try {
                 await activeSock.sendMessage(jid, { text: msg2 });
               } catch {
@@ -295468,11 +299351,10 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             } catch {
             }
             try {
-              // PATCH_STREAM_DL_V3_APPLIED (song)
-              // /song v3: بث صافٍ — رابط m4a مباشر أو تحويل AAC عبر أنبوب.
-              // لا Buffer إطلاقاً؛ seconds يمنع Baileys من حفظ نسخة أصلية للقرص.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف (صوت)
               {
                 const _sdlS = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsS  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
                 const _bpmS = _sdlS.buildProgressMsg;
                 let _sgPK = null;
                 const _sUpd = async (txt) => {
@@ -295481,61 +299363,54 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                     else { const s = await activeSock.sendMessage(jid, { text: txt }); if (s && s.key) _sgPK = s.key; }
                   } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _sgPK = s2.key; } catch {} }
                 };
+                let _sFail = null;
                 for (let _si = 0; _si < count; _si++) {
+                  const _suf = count > 1 ? " (" + (_si + 1) + "/" + count + ")" : "";
                   try {
-                    await _sUpd(_bpmS(query + (_si > 0 ? " (" + (_si+1) + "/" + count + ")" : ""), "search", "صوت", 0, 0, 0));
-                    // _si ��و ال�� offset: يُعطي أغنية مختلفة لكل تكرار
-                    const _sRes = await _sdlS.streamSong(query, async (stage, title, ql, recv, tot, pct) => {
-                      await _sUpd(_bpmS((title || query) + (_si > 0 ? " (" + (_si+1) + "/" + count + ")" : ""), stage, ql || "صوت", recv || 0, tot || 0, pct));
-                    }, _si);
-                    const _sBase = {
-                      mimetype: _sRes.mimetype || "audio/mp4",
-                      ptt: false,
-                      // المدة معروفة من البحث — تمنع حفظ نسخة أصلية لحسابها
-                      seconds: _sRes.seconds || 1
-                    };
-                    let _sSent = false;
-                    if (_sRes.directUrl) {
-                      try {
-                        await _sUpd(_bpmS(_sRes.title, "url_send", "صوت", 0, 0, 0));
-                        await activeSock.sendMessage(jid,
-                          { audio: { url: _sRes.directUrl }, ..._sBase },
-                          { mediaUploadTimeoutMs: 600000 });
-                        _sSent = true;
-                      } catch (ue) {
-                        logger.warn({ ue }, "[/song v3] direct url send failed, falling to stream");
-                      }
-                    }
-                    if (!_sSent && _sRes.makeStream) {
-                      await _sUpd(_bpmS(_sRes.title, "streaming", "صوت", 0, 0, -1));
-                      const { stream: _sStrm, cleanup: _sClean } = await _sRes.makeStream((bytes) => {
-                        _sUpd(_bpmS(_sRes.title, "streaming", "صوت", bytes, 0, -1)).catch(() => {});
-                      });
-                      try {
-                        await activeSock.sendMessage(jid,
-                          { audio: { stream: _sStrm }, ..._sBase, mimetype: _sRes.mimetype || "audio/aac" },
-                          { mediaUploadTimeoutMs: 600000 });
-                        _sSent = true;
-                      } catch (pe) {
-                        _sClean();
-                        throw pe;
-                      }
-                    }
-                    if (!_sSent) throw new Error("تعذّر بث الأغنية من كل المسارات");
-                    const songTags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
-                    const _sDurMin = _sRes.seconds >= 60 ? Math.floor(_sRes.seconds / 60) + ":" + String(_sRes.seconds % 60).padStart(2, "0") : _sRes.seconds + "ث";
-                    await activeSock.sendMessage(jid, {
-                      text: "🎵 *" + _sRes.title.slice(0, 55) + "*" + songTags +
-                            (count > 1 ? " [" + (_si+1) + "/" + count + "]" : "") +
-                            "\n⏱ " + _sDurMin + " | 📡 بث مباشر — صفر تخزين"
-                    }).catch(() => {});
-                    await new Promise(r => setTimeout(r, 500));
+                    await _sUpd(_bpmS(query + _suf, "search", "صوت", 0, 0, 0));
+                    const _sSrc = await _sdlS.songSource({ query, offset: _si, onProgress: async (st, t) => {
+                      if (st === "found") await _sUpd(_bpmS((t || query) + _suf, "found", "صوت", 0, 0, 0));
+                    } });
+                    const _ffmS = await (async () => {
+                      try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                    })();
+                    const _run = await _fsS.downloadSendDelete({
+                      url: _sSrc.audioUrl,
+                      ffmpegPath: _ffmS,
+                      tag: "song",
+                      onStage: (st, x) => {
+                        if (st === "downloading") _sUpd(_bpmS(_sSrc.title + _suf, "downloading", "صوت", x?.bytes || 0, 0, -1)).catch(() => {});
+                        if (st === "sending") _sUpd(_bpmS(_sSrc.title + _suf, "sending", "صوت", x?.bytes || 0, 0, -1)).catch(() => {});
+                      },
+                      send: async ({ file, bytes, seconds }) => {
+                        const songTags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
+                        const _durMin = (seconds || _sSrc.seconds) >= 60
+                          ? Math.floor((seconds || _sSrc.seconds) / 60) + ":" + String(Math.round((seconds || _sSrc.seconds) % 60)).padStart(2, "0")
+                          : ((seconds || _sSrc.seconds) || 0) + "ث";
+                        await activeSock.sendMessage(jid, {
+                          audio: { stream: (await import("node:fs")).createReadStream(file) },
+                          mimetype: "audio/mp4",
+                          ptt: false,
+                          seconds: seconds || _sSrc.seconds || 1,
+                          fileName: String(_sSrc.title).slice(0, 60) + ".m4a",
+                        }, { mediaUploadTimeoutMs: 900000 });
+                        await activeSock.sendMessage(jid, {
+                          text: "🎵 *" + String(_sSrc.title).slice(0, 55) + "*" + songTags + _suf +
+                                "\n⏱ " + _durMin + " | 📥 نُزّل كاملاً وأُرسل",
+                        }).catch(() => {});
+                      },
+                    });
+                    if (!_run.ok) _sFail = _run;
+                    else await new Promise(r => setTimeout(r, 500));
                   } catch (se) {
-                    logger.warn({ se }, "[/song stream v3] idx=" + _si);
-                    await _sUpd("❌ " + (se.message || "فشل").slice(0, 120)).catch(() => {});
+                    _sFail = { ok: false, stage: "exception", reason: String(se?.message || se).slice(0, 180) };
+                    logger.warn({ se, idx: _si }, "[/song] استثناء");
                   }
                 }
-                if (_sgPK) try { await activeSock.sendMessage(jid, { delete: _sgPK }); } catch {}
+                if (_sgPK && !_sFail) { try { await activeSock.sendMessage(jid, { delete: _sgPK }); } catch {} }
+                if (_sFail) {
+                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الأغنية\n🔧 " + String(_sFail.reason || "").slice(0, 170) }); } catch {}
+                }
               }
             } catch (e) {
               logger.warn({ e }, "[/song] failed");
@@ -295548,8 +299423,10 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           }
           return; // [DISPATCH-FIX]
         }
-        if (myS.aiEnabled && trimmed.startsWith(myS.aiCmd + " ")) {
-          const question = trimmed.slice(myS.aiCmd.length).trim();
+        // [MYMSGS-AI v8.28.0] كان يشترط مسافة بعد الأمر ⇒ «/ai» وحده أو «/ai:سؤال» لا يعمل
+        const _aiCmdHit = myS.aiEnabled ? new RegExp("^" + String(myS.aiCmd).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:\\s|:|$)([\\s\\S]*)").exec(trimmed) : null;
+        if (_aiCmdHit) {
+          const question = String(_aiCmdHit[1] || "").replace(/^[:\s]+/, "").trim();
           if (!question) {
             try {
               await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u0645\u062B\u0627\u0644: ${myS.aiCmd} \u0645\u0627 \u0647\u0648 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A` });
@@ -295589,42 +299466,93 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             } catch {
             }
           } else {
-            const toDelete = sentMsgs.slice(-count);
-            let deleted = 0;
-            for (const { key: sentKey } of toDelete) {
-              try {
-                await activeSock.sendMessage(jid, { delete: sentKey });
-                deleted++;
-                await new Promise((r) => setTimeout(r, 400));
-              } catch {
-              }
-            }
-            const remaining = sentMsgs.slice(0, sentMsgs.length - toDelete.length);
-            userSentMsgCache.set(cacheKey, remaining);
+            const _delRes = await deleteSentMessages(activeSock, jid, userSentMsgCache, cacheKey, count);
+            try {
+              await activeSock.sendMessage(jid, { text: `🧹 حُذفت ${_delRes.deleted} من ${_delRes.attempted} رسالة (آخر ${count}).` });
+            } catch { }
           }
           return; // [DISPATCH-FIX]
         }
         if (myS.aiImgEnabled && trimmed.startsWith(myS.aiImgCmd)) {
           const prompt = trimmed.slice(myS.aiImgCmd.length).trim();
+          // [META-IMG-EDIT v8.34.0] ردّ على صورة + نفس الأمر ⇒ تعديل حقيقي عبر Meta AI
+          const _imgCtx = msg?.message?.extendedTextMessage?.contextInfo
+            || msg?.message?.imageMessage?.contextInfo
+            || msg?.message?.documentMessage?.contextInfo
+            || null;
+          const _quotedRaw = _imgCtx?.quotedMessage || null;
+          let _quotedImg = null;
+          if (_quotedRaw) {
+            const _innerQ = _quotedRaw.viewOnceMessageV2?.message
+              || _quotedRaw.viewOnceMessage?.message
+              || _quotedRaw.documentWithCaptionMessage?.message
+              || _quotedRaw.ephemeralMessage?.message
+              || _quotedRaw;
+            _quotedImg = _innerQ?.imageMessage
+              || (_innerQ?.documentMessage && /^image\//i.test(String(_innerQ.documentMessage.mimetype || "")) ? _innerQ.documentMessage : null)
+              || null;
+          }
+          const _dlMedia = async (m) => {
+            try {
+              const { downloadMediaMessage: _dlm } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+              return await _dlm(m, "buffer", {}, { logger: baileysLogger, reuploadRequest: activeSock.updateMediaMessage });
+            } catch { return null; }
+          };
+          const _imgExample = `\u26A0\uFE0F \u0645\u062B\u0627\u0644: ${myS.aiImgCmd} \u063A\u0631\u0648\u0628 \u0627\u0644\u0634\u0645\u0633 \u0641\u0648\u0642 \u0627\u0644\u062C\u0628\u0627\u0644`;
+          const _editHelp = "\u270F\uFE0F *\u062A\u0639\u062F\u064A\u0644 \u0635\u0648\u0631\u0629*\n\n\u0627\u0631\u0651\u062F \u0639\u0644\u0649 \u0627\u0644\u0635\u0648\u0631\u0629 \u062B\u0645 \u0627\u0643\u062A\u0628:\n" + myS.aiImgCmd + " \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u0627\u062A\n\n\u0645\u062B\u0627\u0644: " + myS.aiImgCmd + " \u0627\u062C\u0639\u0644 \u0627\u0644\u062E\u0644\u0641\u064A\u0629 \u0644\u064A\u0644\u0627\u064B \u0628\u0646\u062C\u0648\u0645";
+          if (_quotedImg) {
+            if (!prompt) {
+              try { await activeSock.sendMessage(jid, { text: _editHelp, parse_mode: "Markdown" }); } catch { }
+              return; // [DISPATCH-FIX]
+            }
+            let _phKey = null;
+            try {
+              const _ph = await activeSock.sendMessage(jid, { text: `\u{1F58C}\uFE0F \u062C\u0627\u0631\u064A \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629 \u0639\u0628\u0631 Meta AI... "${prompt}"` });
+              _phKey = _ph?.key || null;
+            } catch { }
+            try {
+              const _qMsg = {
+                key: { remoteJid: jid, fromMe: false, id: _imgCtx?.stanzaId || _imgCtx?.quotedMessageId || "", participant: _imgCtx?.participant },
+                message: _quotedRaw
+              };
+              let _srcBuf = await _dlMedia(_qMsg);
+              if (!_srcBuf || !_srcBuf.length) throw new Error("\u062A\u0639\u0630\u0651\u0631 \u062A\u0646\u0632\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u064F\u0631\u062F\u0651 \u0639\u0644\u064A\u0647\u0627");
+              const _edited = await _metaEditImage(activeSock, _srcBuf, prompt, _dlMedia, null, userId);
+              if (_phKey) { try { await activeSock.sendMessage(jid, { delete: _phKey }); } catch { } }
+              if (_edited?.buffer?.length) {
+                await activeSock.sendMessage(jid, { image: _edited.buffer, caption: `\u{1F58C}\uFE0F *${prompt}*` });
+              } else {
+                await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F Meta AI \u0644\u0645 \u062A\u064F\u0631\u062C\u0639 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0639\u062F\u0651\u0644\u0629.\n\n\u0627\u0644\u0623\u0633\u0628\u0627\u0628 \u0627\u0644\u0645\u062D\u062A\u0645\u0644\u0629:\n\u2022 \u0627\u0644\u062D\u0633\u0627\u0628 Business \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0645\u062D\u0627\u062F\u062B\u0629 Meta AI\n\u2022 \u0627\u0644\u062A\u0639\u062F\u064A\u0644 \u063A\u064A\u0631 \u0645\u062F\u0639\u0648\u0645 \u0641\u064A \u0627\u0644\u062F\u0648\u0644\u0629\n\n\u0628\u062F\u064A\u0644: \u0623\u0631\u0633\u0644 \u0627\u0644\u0635\u0648\u0631\u0629 \u0625\u0644\u0649 \u0645\u062D\u0627\u062F\u062B\u0629 Meta AI \u064A\u062F\u0648\u064A\u0627\u064B \u0645\u0639 \u0646\u0641\u0633 \u0627\u0644\u062A\u0639\u0644\u064A\u0645\u0627\u062A." });
+              }
+            } catch (e) {
+              logger.warn({ e }, "[/\u0635\u0648\u0631\u0629] edit failed");
+              if (_phKey) { try { await activeSock.sendMessage(jid, { delete: _phKey }); } catch { } }
+              try { await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F ${String(e?.message || e).slice(0, 140)}` }); } catch { }
+            }
+            return; // [DISPATCH-FIX]
+          }
           if (!prompt) {
             try {
-              await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u0645\u062B\u0627\u0644: ${myS.aiImgCmd} \u063A\u0631\u0648\u0628 \u0627\u0644\u0634\u0645\u0633 \u0641\u0648\u0642 \u0627\u0644\u062C\u0628\u0627\u0644` });
+              await activeSock.sendMessage(jid, { text: _imgExample });
             } catch {
             }
           } else {
+            let _genKey = null;
             try {
-              await activeSock.sendMessage(jid, { text: `\u{1F3A8} \u062C\u0627\u0631\u064A \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631\u0629: "${prompt}"...` });
-            } catch {
-            }
+              const _gp = await activeSock.sendMessage(jid, { text: `\u{1F3A8} \u062C\u0627\u0631\u064A \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0635\u0648\u0631\u0629: "${prompt}"\n\u0642\u062F \u062A\u0623\u062E\u0630 \u062D\u062A\u0649 \u062F\u0642\u064A\u0642\u0629...` });
+              _genKey = _gp?.key || null;
+            } catch { }
             try {
-              const { generateAIImage: generateAIImage2 } = await Promise.resolve().then(() => (init_search_utils(), search_utils_exports));
-              const imgBuffer = await generateAIImage2(prompt);
+              // [NATIVE-ONLY] لا يوجد HTTP fallback؛ النجاح يتطلب bytes من Meta Bot.
+              const _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
+              if (_genKey) { try { await activeSock.sendMessage(jid, { delete: _genKey }); } catch { } }
+              if (!_out?.buffer?.length) throw new Error("no image");
               await activeSock.sendMessage(jid, {
-                image: imgBuffer,
-                caption: `\u{1F3A8} *${prompt}*`
-              });
-            } catch (e) {
+                image: _out.buffer,
+                caption: `\u{1F3A8} *${prompt}*\n_\u0639\u0628\u0631 Meta AI_`
+              });            } catch (e) {
               logger.warn({ e }, "[/\u0635\u0648\u0631\u0629] AI image failed");
+              if (_genKey) { try { await activeSock.sendMessage(jid, { delete: _genKey }); } catch { } }
               try {
                 await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u062A\u0639\u0630\u0651\u0631 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631\u0629\u060C \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B` });
               } catch {
@@ -295667,55 +299595,58 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                   }
                 } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _fPrgKey = s2.key; } catch {} }
               };
-              // PATCH_STREAM_DL_V3_APPLIED (film)
-              // /film v3: بث صافٍ — رابط مباشر أو دمج ffmpeg بالنسخ إلى أنبوب.
-              // لا Buffer إطلاقاً؛ مهلة رفع أط��ل للأفلام الكبيرة.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف (فيلم)
               {
-                const _sdl = await import(new URL("../stream-dl.mjs", import.meta.url).href);
-                const _bpm = _sdl.buildProgressMsg;
-                const _qlLabels = { 1: "منخفضة 360p", 2: "متوسطة 720p", 3: "عالية 1080p" };
-                const _qlLbl = _qlLabels[_fmQv] || "متوسطة 720p";
-                await _fPrgSend(_bpm(_fmQ, "search", _qlLbl, 0, 0, 0));
-                const _filmRes = await _sdl.streamFilm(_fmQ, _fmQv, async (stage, title, ql, recv, tot, pct) => {
-                  await _fPrgSend(_bpm(title || _fmQ, stage, ql || _qlLbl, recv || 0, tot || 0, pct));
-                });
-                const _filmCaption = "🎬 *" + _filmRes.title.slice(0, 60) + "*\n🎯 جودة " + _qlLbl + " | 📡 بث مباشر — صفر تخزين";
-                const _fBase = {
-                  caption: _filmCaption,
-                  mimetype: "video/mp4",
-                  gifPlayback: false,
-                  jpegThumbnail: _filmRes.thumb || Buffer.alloc(0)
-                };
-                let _fSent = false;
-                if (_filmRes.directUrl) {
-                  try {
-                    // واتساب يبث الرابط بنفسه — صفر موارد على السيرفر
-                    await _fPrgSend(_bpm(_filmRes.title, "url_send", _qlLbl, 0, 0, 0));
-                    await activeSock.sendMessage(jid,
-                      { video: { url: _filmRes.directUrl }, ..._fBase },
-                      { mediaUploadTimeoutMs: 3600000 });
-                    _fSent = true;
-                  } catch (fue) {
-                    logger.warn({ fue }, "[/film v3] direct url send failed, falling to stream");
-                  }
-                }
-                if (!_fSent && _filmRes.makeStream) {
-                  await _fPrgSend(_bpm(_filmRes.title, "merging", _qlLbl, 0, 0, -1));
-                  const { stream: _fStrm, cleanup: _fClean } = await _filmRes.makeStream((bytes) => {
-                    _fPrgSend(_bpm(_filmRes.title, "streaming", _qlLbl, bytes, 0, -1)).catch(() => {});
+                const _sdlF = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsF  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
+                const _fsModF = await import("node:fs");
+                const _bpmF = _sdlF.buildProgressMsg;
+                const _qlLabelsF = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
+                const _qlLblF = _qlLabelsF[_fmQv] || "متوسطة 480p";
+                await _fPrgSend(_bpmF(_fmQ, "search", _qlLblF, 0, 0, 0));
+                let _fFail = null;
+                try {
+                  const _src = await _sdlF.filmSourceUrls(_fmQ, _fmQv, async (stage, title) => {
+                    if (stage === "found") await _fPrgSend(_bpmF(title || _fmQ, "found", _qlLblF, 0, 0, 0));
                   });
-                  try {
-                    await activeSock.sendMessage(jid,
-                      { video: { stream: _fStrm }, ..._fBase },
-                      { mediaUploadTimeoutMs: 3600000 });
-                    _fSent = true;
-                  } catch (fpe) {
-                    _fClean();
-                    throw fpe;
-                  }
+                  const _ffmF = await (async () => {
+                    try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                  })();
+                  const _ffprobeF = String(_ffmF).includes("ffmpeg") ? String(_ffmF).replace(/ffmpeg$/, "ffprobe") : null;
+
+                  const _run = await _fsF.downloadSendDelete({
+                    url: _src.videoUrl,
+                    ffmpegPath: _ffmF,
+                    ffprobePath: _ffprobeF && _fsModF.existsSync(_ffprobeF) ? _ffprobeF : null,
+                    tag: "film",
+                    timeoutMs: 1800000,
+                    onStage: (st, x) => {
+                      if (st === "downloading") _fPrgSend(_bpmF(_src.title, "downloading", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                      if (st === "verifying") _fPrgSend(_bpmF(_src.title, "verifying", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                      if (st === "sending") _fPrgSend(_bpmF(_src.title, "sending", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                    },
+                    send: async ({ file, bytes, seconds }) => {
+                      await activeSock.sendMessage(jid, {
+                        video: { stream: _fsModF.createReadStream(file) },
+                        caption: "🎬 *" + String(_src.title).slice(0, 60) + "*\n🎯 جودة " + _qlLblF +
+                                 " | 📥 نُزّل كاملاً | " + (bytes / 1048576).toFixed(1) + "MB",
+                        mimetype: "video/mp4",
+                        gifPlayback: false,
+                        seconds: seconds || _src.seconds || 1,
+                        jpegThumbnail: _src.thumb || Buffer.alloc(0),
+                      }, { mediaUploadTimeoutMs: 3600000 });
+                    },
+                  });
+                  if (!_run.ok) _fFail = _run;
+                } catch (fe) {
+                  _fFail = { ok: false, stage: "exception", reason: String(fe?.message || fe).slice(0, 180) };
+                  logger.warn({ fe }, "[/film] استثناء");
                 }
-                if (!_fSent) throw new Error("تعذّر بث الفيلم من كل المسارات");
-                if (_fPrgKey) try { await activeSock.sendMessage(jid, { delete: _fPrgKey }); } catch {}
+                if (_fPrgKey && !_fFail) { try { await activeSock.sendMessage(jid, { delete: _fPrgKey }); } catch {} }
+                if (_fFail) {
+                  const _stageAr = { download: "التنزيل", verify: "التحقق من الملف", send: "الإرسال", exception: "خطأ غير متوقع" }[_fFail.stage] || _fFail.stage;
+                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الفيلم\n📍 " + _stageAr + "\n🔧 " + String(_fFail.reason || "").slice(0, 170) }); } catch {}
+                }
               }
             } catch (filmErr) {
               logger.warn({ filmErr }, "[/film] failed");
@@ -295796,14 +299727,36 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         if (myS.spamEnabled && trimmed.startsWith((myS.spamCmd || "!sp") + " ")) {
           const spRest = trimmed.slice((myS.spamCmd || "!sp").length).trim();
           const spParts = spRest.split(" ");
-          const spCount = /^\d+$/.test(spParts[0]) ? Math.min(parseInt(spParts[0]), 50) : 1;
+          // [SP-FAST v8.97.0] الحالة السابقة: حد 50 و280ms بين الرسائل ⇒ 100 رسالة
+          // تحتاج 28 ثانية. الآن: حد 100 وإرسال متوازٍ على دفعات (لا انتظار بين
+          // الرسائل) ⇒ 100 رسالة في أقل من 3 ثوان فعلياً.
+          const spCount = /^\d+$/.test(spParts[0]) ? Math.max(1, Math.min(parseInt(spParts[0], 10) || 1, 100)) : 1;
           const spText = /^\d+$/.test(spParts[0]) ? spParts.slice(1).join(" ") : spRest;
           if (!spText) {
-            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 5 \u0645\u0631\u062D\u0628\u0627" }); } catch {}
+            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 100 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 100 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
           } else {
-            for (let si = 0; si < spCount; si++) {
-              try { await activeSock.sendMessage(jid, { text: spText }); await new Promise(r => setTimeout(r, 280)); } catch {}
+            const spStarted = Date.now();
+            const CONCURRENCY = 25; // حجم الدفعة: 25 رسالة تُطلق معاً
+            let sent = 0, failed = 0;
+            for (let base = 0; base < spCount; base += CONCURRENCY) {
+              const size = Math.min(CONCURRENCY, spCount - base);
+              // كل ضربة تُغلَّف بـcatch مستقل حتى لا تُسقط دفعة كاملة
+              const jobs = Array.from({ length: size }, () =>
+                activeSock.sendMessage(jid, { text: spText })
+                  .then(() => { sent++; })
+                  .catch(() => { failed++; })
+              );
+              await Promise.all(jobs); // ننتظر الدفعة فقط، بلا sleep صناعي
             }
+            const ms = Date.now() - spStarted;
+            logger.info({ jid, spCount, sent, failed, ms }, "[SP-FAST] burst finished");
+            // تقرير سريع للمستخدم بعد انتهاء الدفعات
+            try {
+              await activeSock.sendMessage(jid, {
+                text: `\u2705 \u0623\u0631\u0633\u0644\u062A ${sent}/${spCount} \u2014 \u062e\u0644\u0627\u0644 ${(ms / 1000).toFixed(2)} \u062b` +
+                  (failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${failed} \u0631\u0633\u0627\u0644\u0629` : "")
+              });
+            } catch {}
           }
           return; // [DISPATCH-FIX]
         }
@@ -295932,6 +299885,168 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           return; // [DISPATCH-FIX]
         }
         // ─── ستيكر (تحويل صورة → webp) ────────────────────────
+        // ── [TRUECALLER-SESSION v8.69.0] ربط/تصدير/استعادة جلسة تروكولر من واتساب ──
+        // أوامر المالك فقط (fromMe): أخذ نسخة الجلسة ككود، أو استعادتها على سيرفر آخر.
+        if (msg.key?.fromMe && /^\/جلسة(\s|$)/.test(trimmed)) {
+          try {
+            const _tcSess = await import("./lib/truecaller-client.mjs");
+            const _sub = trimmed.replace(/^\/جلسة\s*/, "").trim();
+            if (/^(تصدير|اخرج|خروج|export)$/i.test(_sub)) {
+              const _code = _tcSess.exportSessionCode(String(userId));
+              if (!_code) {
+                await activeSock.sendMessage(jid, { text: "⚠️ لا توجد جلسة تروكولر محفوظة لتصديرها. اربط الحساب أولاً من قسم رسائلي في الويب آب." });
+              } else {
+                const _st = _tcSess.truecallerStatus(String(userId));
+                await activeSock.sendMessage(jid, {
+                  text: `🔐 *كود جلسة تروكولر*\n\n\`${_code}\`\n\nالرقم: ${_st.phone || "—"}\nالتوكن: ${_st.maskedToken}\n\nاحفظه في مكان آمن واستعمله بـ:\n\`/جلسة استعادة <الكود>\``,
+                });
+              }
+            } else if (/^(حالة|status)$/i.test(_sub) || !_sub) {
+              const _st = _tcSess.truecallerStatus(String(userId));
+              await activeSock.sendMessage(jid, {
+                text: [
+                  "🔗 *جلسة تروكولر*",
+                  `الحالة: ${_st.linked ? "مربوطة ✅" : "غير مربوطة ❌"}`,
+                  _st.linked ? `الرقم: ${_st.phone || "—"}` : null,
+                  _st.linked ? `التوكن: ${_st.maskedToken}` : null,
+                  `عمليات البحث: ${_st.searches}`,
+                  "",
+                  "الأوامر:",
+                  "`/جلسة تصدير` — يعطيك كود النسخة",
+                  "`/جلسة استعادة <الكود>` — يستعيدها",
+                ].filter(Boolean).join("\n"),
+              });
+            } else if (/^استعادة\s+(.+)$/i.test(_sub)) {
+              const _codeIn = _sub.replace(/^استعادة\s+/i, "").trim();
+              const _res = _tcSess.importSessionCode(String(userId), _codeIn);
+              await activeSock.sendMessage(jid, { text: _res.ok ? "✅ تم استعادة جلسة تروكولر — جرّب `/من <رقم>` الآن" : `❌ ${_res.message}` });
+            } else {
+              await activeSock.sendMessage(jid, { text: "الأوامر:\n`/جلسة` — الحالة\n`/جلسة تصدير` — كود النسخة\n`/جلسة استعادة <الكود>` — استعادة" });
+            }
+          } catch (_tcSessErr) {
+            try { await activeSock.sendMessage(jid, { text: `❌ ${String(_tcSessErr?.message || _tcSessErr).slice(0, 140)}` }); } catch {}
+          }
+          return;
+        }
+        // ── [NUMBER-INFO v8.67.0] «معلومات الرقم»: الاسم + الدولة + واتساب + تروكولر ──
+        const _niCmd = String(myS.numberInfoCmd || "/من");
+        if ((myS.numberInfoEnabled ?? true) && _niCmd && trimmed.startsWith(_niCmd)) {
+          // [v8.79.0] 🧹 «+249 96 234 2324» ⇒ «+249962342324»: نحذف كل الفراغات
+          // والعلامات الخفية قبل أي فحص، حتى لا يُرفض رقم مكتوب بتنسيق بشري.
+          let _niArg = trimmed.slice(_niCmd.length).trim();
+          try {
+            const { cleanPhoneInput } = await import("./lib/number-intel.mjs");
+            const _cleaned = cleanPhoneInput(_niArg);
+            if (_cleaned) _niArg = _cleaned;
+          } catch { }
+          // [NUMBER-INFO v8.76.0] 🎯 ردّ على رسالة أي شخص بـ /من بلا رقم ⇒ نأخذ رقم المرسل
+          // من سياق الرسالة (participant / remoteJid) ونحوّله لصيغة تروكولر (+E164).
+          let _niFromReply = null;
+          // [v8.79.1] 🎯 تشخيص: ماذا وصل فعلاً؟ يُطبع للمستخدم عند الفشل بدل رسالة عامة.
+          let _niDiag = "";
+          if (!_niArg) {
+            try {
+              // [v8.79.1] نفحص **كل** أنواع الرسائل لا خمسة فقط: الصوت/جهة الاتصال/الملصق…
+              // كان الردّ على رسالة صوتية أو جهة اتصال يعطي contextInfo فارغاً ⇒ «رد على شخص».
+              const _m = msg.message || {};
+              const _ctx = (_m.extendedTextMessage || _m.imageMessage || _m.videoMessage || _m.documentMessage
+                || _m.stickerMessage || _m.audioMessage || _m.ptvMessage || _m.contactMessage
+                || _m.contactsArrayMessage || _m.locationMessage || _m.liveLocationMessage
+                || _m.reactionMessage || _m.viewOnceMessage?.message?.imageMessage
+                || _m.viewOnceMessageV2?.message?.imageMessage || _m.viewOnceMessageV2Extension?.message?.videoMessage
+                || _m.ephemeralMessage?.message?.extendedTextMessage
+                || _m.documentWithCaptionMessage?.message?.documentMessage || {})?.contextInfo || {};
+              const _quotedParticipant = _ctx.participant || _ctx.remoteJid || null;
+              let _targetJid = _quotedParticipant;
+              // في الخاص: الردّ على رسالة الشخص ⇒ العدد هو remoteJid للمحادثة
+              if (!_targetJid && _ctx.quotedMessage) _targetJid = jid;
+              if (!_targetJid && _ctx.quotedMessage) _targetJid = String(jid || "").split("@")[0] + "@s.whatsapp.net";
+              if (_targetJid && String(_targetJid).includes("@s.whatsapp.net")) {
+                _niFromReply = phoneDigits(_targetJid);
+              } else if (_targetJid && String(_targetJid).includes("@lid")) {
+                // [v8.79.1] 🔑 معرّفات LID: واتساب يخفي الرقم ويرسل معرّفاً داخلياً.
+                // ① من السياق المرفق (participantAlt/senderPn)
+                const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt
+                  || msg.key?.senderPn || msg.key?.remoteJidAlt || _ctx.remoteJidAlt || "";
+                if (_alt) _niFromReply = phoneDigits(_alt);
+                // ② ثم من مخزن خرائط واتساب نفسه (LID ⇄ رقم حقيقي)
+                if (!_niFromReply) {
+                  try {
+                    const _lidMap = activeSock?.signalRepository?.lidMapping || sock?.signalRepository?.lidMapping;
+                    const _pn = _lidMap?.getPNForLID ? await _lidMap.getPNForLID(String(_targetJid)) : null;
+                    if (_pn) _niFromReply = phoneDigits(_pn);
+                  } catch { }
+                }
+                // ③ أخيراً: الشخص قد يكون في جهات اتصالك (الاسم محفوظ ⇒ الرقم عندك)
+                if (!_niFromReply) {
+                  try {
+                    const _lidOnly = String(_targetJid).split("@")[0];
+                    const _hit = (getContacts(String(userId)) || []).find((c) => {
+                      const _cjid = String(c?.jid || c?.id || "");
+                      return _cjid.split("@")[0] === _lidOnly && _cjid.includes("@s.whatsapp.net");
+                    });
+                    if (_hit) _niFromReply = phoneDigits(_hit.jid || _hit.id);
+                  } catch { }
+                }
+                if (_niFromReply && String(_niFromReply).length >= 7) {
+                  // 🔑 الإسناد الحاسم: كان ناقصاً ⇒ يُستخرج الرقم ثم يُهمل!
+                  _niArg = `+${_niFromReply}`;
+                }
+                if (!_niFromReply) {
+                  _niDiag = `⚠️ وصلني *معرّف داخلي* (LID) لا رقم — واتساب يخفي رقمه ولا أملك خريطته بعد.\n\nما بدك تعمله: اكتب رقمه بيدك\n\`${_niCmd} +249912345678\``;
+                }
+              }
+              if (_niFromReply && _niFromReply.length >= 7) {
+                // صيغة تروكولر: دولي بلا + (249114375739) — يُضاف + داخلياً
+                _niArg = `+${_niFromReply}`;
+              }
+            } catch { }
+          }
+          const _niNum = /^\+?\d{6,20}$/.test(_niArg) ? [_niArg] : null;
+          if (!_niNum && _niDiag) {
+            await activeSock.sendMessage(jid, { text: _niDiag });
+          } else if (!_niNum) {
+            await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\n\n① اكتب الرقم مباشرة:\n\`${_niCmd} +249912345678\`\n\n② أو **ردّ على رسالة أي شخص** واكتب:\n\`${_niCmd}\`\nوسآخذ رقمه تلقائياً وأبحث عنه في تروكولر.` });
+          } else {
+            try {
+              const _niShown = _niArg.startsWith("+") ? _niArg : `+${_niArg}`;
+              await activeSock.sendMessage(jid, { text: `🛰️ جارٍ التحليل…\n📱 الرقم: ${_niShown}${_niFromReply ? `\n🔗 من الرسالة المردود عليها` : ""}` });
+            } catch {}
+            try {
+              const { buildNumberInfo, formatReportForWhatsApp } = await import("./lib/number-info.mjs");
+              const _uidStr = String(userId);
+              const _sockForNi = activeSock || sock;
+              const _report = await buildNumberInfo({
+                uid: _uidStr,
+                rawNumber: _niArg,
+                sock: _sockForNi,
+                contacts: (() => { try { return getContacts(_uidStr) || []; } catch { return []; } })(),
+                useTruecaller: true,
+              });
+              const _text = formatReportForWhatsApp(_report);
+              await activeSock.sendMessage(jid, { text: _text });
+              // [NUMBER-INFO] إرسال صورة البروفايل إن وُجدت — دليل بصري على الاسم
+              if (_report?.ok && _report.whatsapp?.photo) {
+                try {
+                  const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                  const _ppUrl = await _sockForNi.profilePictureUrl?.(`${_report.number}@s.whatsapp.net`, "image");
+                  if (_ppUrl) {
+                    const _ppRes = await fetch(_ppUrl);
+                    if (_ppRes.ok) {
+                      const _buf = Buffer.from(await _ppRes.arrayBuffer());
+                      if (_buf.length > 0 && _buf.length < 5 * 1024 * 1024) {
+                        await activeSock.sendMessage(jid, { image: _buf, caption: `🖼️ صورة بروفايل ${_report.pretty}` });
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            } catch (_niErr) {
+              try { await activeSock.sendMessage(jid, { text: `❌ تعذّر جلب معلومات الرقم: ${String(_niErr?.message || _niErr).slice(0, 140)}` }); } catch {}
+            }
+          }
+          return;
+        }
         // ── GhostTrack: /locate +رقم ── تتبع موقع رقم الهاتف ─────────────────────
         if ((myS.locateEnabled ?? false) && trimmed.startsWith((myS.locateCmd || "/locate"))) {
           try {
@@ -296208,10 +300323,62 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           }
           return; // [DISPATCH-FIX]
         }
+        // [AUDIO-STICKER v8.26.0] «ملصق بصوت» — دمج الملصق/الصورة/الفيديو مع الصوت.
+        // ردّ على صوت بالأمر ⇒ يحفظه كصوت افتراضي للمحادثة. الأمر مع ملصق/صورة ⇒ يرسل ملصقاً بصوت.
+        if ((myS.audioStickerEnabled ?? false) && trimmed.startsWith((myS.audioStickerCmd || "!as"))) {
+          try {
+            const { handleAudioStickerCommand } = await import("./lib/audio-sticker-command.mjs");
+            // [STICKER v8.62.0] «!as 8» ⇒ 8 ثوانٍ. الرقم بعد الكود يتقدّم على
+            // الإعداد المحفوظ، وإن لم يُكتب رقم يُستخدم الإعداد.
+            let _asSeconds = Number(myS.stickerMins) || 10;
+            try {
+              const { parseSecondsArg } = await import("./lib/audio-sticker-command.mjs");
+              const _argSec = parseSecondsArg(trimmed, myS.audioStickerCmd || "!as");
+              if (_argSec) _asSeconds = _argSec;
+            } catch { }
+            const res = await handleAudioStickerCommand({
+              sock: activeSock,
+              msg,
+              jid,
+              baileys: installedBaileys,
+              logger,
+              dataDir: path3.join(process.cwd(), "bot-data", "audio-sticker"),
+              stickerSeconds: _asSeconds,   // [STICKER v8.61.0] المدة المختارة أو المكتوبة بعد الأمر
+            });
+            if (res?.ok && res.action === "audio-saved") {
+              await activeSock.sendMessage(jid, { text: `\u2705 \u062D\u0641\u0637\u062A \u0627\u0644\u0635\u0648\u062A (${(res.bytes / 1024).toFixed(1)}KB) \u2014 \u0623\u0631\u0633\u0644 \u0627\u0644\u0622\u0646 \u0645\u0644\u0635\u0642\u0627\u064B \u0623\u0648 \u0635\u0648\u0631\u0629 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 \u0644\u062A\u0635\u064A\u0631\u0647 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.` });
+            } else if (res?.ok && res.action === "sent") {
+              try {
+                await activeSock.sendMessage(jid, { text:
+                  `\u2705 \u0623\u064F\u0631\u0633\u0644 \u0627\u0644\u0645\u0644\u0635\u0642 \u2014 ` +
+                  `${res.seconds ? `${res.seconds}\u062B` : ""}` +
+                  `${res.fromVideoAudio ? " \uD83C\uDFB5 \u0628\u0635\u0648\u062A \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0627\u0644\u0623\u0635\u0644\u064A" : ""}` +
+                  `${res.hasAudio === false ? "\n\u26A0\uFE0F \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0628\u0644\u0627 \u0635\u0648\u062A \u2014 \u0623\u064F\u0631\u0633\u0644 \u0628\u0646\u063A\u0645\u0629 \u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629" : ""}` });
+              } catch { }
+            } else if (!res?.ok) {
+              const reasons = {
+                "no-media": "\u0623\u0631\u0633\u0644 \u0627\u0644\u0623\u0645\u0631 \u0645\u0639 \u0645\u0644\u0635\u0642/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647\u0627\u060C \u0648\u0623\u0631\u0633\u0644 \u0635\u0648\u062A\u0627\u064B \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629 \u0644\u062D\u0641\u0638\u0647.\n\u23F1 \u0644\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0645\u062F\u0629 \u0627\u0643\u062A\u0628 \u0627\u0644\u062B\u0648\u0627\u0646\u064A \u0628\u0639\u062F \u0627\u0644\u0623\u0645\u0631 \u0645\u0628\u0627\u0634\u0631\u0629\u064B \u0645\u062B\u0644: !as 8",
+                "too-large": "\u0627\u0644\u0645\u0644\u0641 \u0643\u0628\u064A\u0631 \u062C\u062F\u0627\u064B.",
+                "library": "\u0645\u0643\u062A\u0628\u0629 \u0648\u0627\u062A\u0633\u0627\u0628 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u0644\u0644\u062A\u0639\u062F\u064A\u0644.",
+                "download": "\u062A\u0639\u0630\u0651\u0631 \u062A\u0646\u0632\u064A\u0644 \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0645\u0646 \u0648\u0627\u062A\u0633\u0627\u0628.",
+                "convert": "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0648\u0633\u064A\u0637 \u0625\u0644\u0649 \u0645\u0644\u0635\u0642.",
+              };
+              await activeSock.sendMessage(jid, { text: `\u274C ${reasons[res?.reason] || "\u062A\u0639\u0630\u0651\u0631 \u0627\u0644\u062A\u0646\u0641\u064A\u0630 (" + (res?.reason || "unknown") + ")"}` });
+            }
+          } catch (error) {
+            try { logger.warn({ error: String(error?.message || error).slice(0, 200) }, "[/as] audio sticker failed"); } catch {}
+            try {
+              const reasonText = { download: "\u062A\u0639\u0630\u0651\u0631 \u062A\u0646\u0632\u064A\u0644 \u0627\u0644\u0648\u0633\u0627\u0626\u0637 \u0645\u0646 \u0648\u0627\u062A\u0633\u0627\u0628", convert: "\u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0648\u0633\u064A\u0637 \u0625\u0644\u0649 \u0645\u0644\u0635\u0642" }[error?.reason] || "";
+              await activeSock.sendMessage(jid, { text: `\u274C ${reasonText ? reasonText + "\n" : ""}${String(error?.message || error).slice(0, 200)}` });
+            } catch {}
+          }
+          return; // [DISPATCH-FIX]
+        }
         if ((myS.stickerEnabled ?? false) && trimmed.startsWith((myS.stickerCmd || "!sticker"))) {
           const stkCtx = msg.message?.extendedTextMessage?.contextInfo || msg.message?.imageMessage?.contextInfo || msg.message?.stickerMessage?.contextInfo;
           const stkQuoted = stkCtx?.quotedMessage;
-          const stkHasImg = stkQuoted?.imageMessage || stkQuoted?.stickerMessage;
+          // [STICKER v8.61.0] الفيديو أيضاً: يُحوَّل لملصق متحرك بالمدة المختارة
+          const stkHasImg = stkQuoted?.imageMessage || stkQuoted?.stickerMessage || stkQuoted?.videoMessage;
           if (!stkHasImg) {
             // [NEW-STICKER-PHONE] جلب بروفايل رقم وتحويله لملصق: !sticker +966XXXXXXX
             const _stkCmd = myS.stickerCmd || "!sticker";
@@ -296332,6 +300499,23 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               // إذا كانت الصورة webp بالفعل (ستيكر) نرسلها مباشرة
               if (stkQuoted.stickerMessage) {
                 await activeSock.sendMessage(jid, { sticker: stkBuf });
+              } else if (stkQuoted.videoMessage) {
+                // [STICKER v8.61.0] فيديو ⇒ ملصق متحرك بالصوت (مدة قابلة للاختيار)
+                const { convertVideoToStickerWithAudio } = await import("./lib/audio-sticker.mjs");
+                // [STICKER v8.72.0] stickerMins غير معرّف في الإعدادات ⇒ كان NaN دائماً ⇒ 10 ثانية ثابتة.
+                // نقرأ المدة من الحقل الصحيح (stickerSeconds) بحدود آمنة 3..15.
+                const _wantSec = (() => {
+                  const raw = myS.stickerSeconds ?? myS.stickerMins ?? myS.stickerDuration ?? 10;
+                  const n = Number(raw);
+                  if (!Number.isFinite(n) || n <= 0) return 10;
+                  return Math.max(3, Math.min(15, Math.round(n)));
+                })();
+                const conv = await convertVideoToStickerWithAudio(stkBuf, { seconds: _wantSec });
+                await activeSock.sendMessage(jid, { sticker: conv.buffer, mimetype: "image/webp" });
+                await activeSock.sendMessage(jid, { text:
+                  `\u2705 \u0645\u0644\u0635\u0642 \u0645\u062A\u062D\u0631\u0643 ${conv.seconds ? `(${conv.seconds}\u062B)` : ""}` +
+                  `${conv.hasAudio ? " \uD83C\uDFB5 \u0628\u0635\u0648\u062A \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0645\u062C\u0647\u0651\u0632" : ""}` +
+                  `${conv.hasAudio ? `\n\u0623\u0631\u0633\u0644\u0647 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 *${myS.audioStickerCmd || "!as"}* \u0644\u064A\u064F\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.` : ""}` });
               } else {
                 // حاول التحويل باستخدام ffmpeg
                 const { mkdtemp, rm, writeFile: wf, readFile: rf } = await import("fs/promises");
@@ -296341,12 +300525,14 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 const stkIn = jn(stkTmp, "in.jpg");
                 const stkOut = jn(stkTmp, "out.webp");
                 await wf(stkIn, stkBuf);
-                const ffmpegPath = process.env.FFMPEG_PATH || "ffmpeg";
+                // [STICKER v8.72.0] كان يفشل دائماً: "ffmpeg" غير موجود في PATH على السيرفر.
+                // نستخدم حزمة ffmpeg-static نفسها التي يعتمد عليها باقي المشروع.
+                const ffmpegPath = process.env.FFMPEG_PATH || (await import("./lib/audio-sticker.mjs")).ffmpegPathForCli();
                 const { execFile: ef2 } = await import("child_process");
                 const { promisify: p2 } = await import("util");
                 const efP = p2(ef2);
                 try {
-                  await efP(ffmpegPath, ["-i", stkIn, "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:white,format=rgba", "-c:v", "libwebp", "-quality", "80", "-loop", "0", stkOut], { timeout: 20000 });
+                  await efP(ffmpegPath, ["-i", stkIn, "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:white,format=rgba", "-c:v", "libwebp", "-q:v", "80", "-loop", "0", "-y", stkOut], { timeout: 20000 });
                   const stkWebp = await rf(stkOut);
                   await activeSock.sendMessage(jid, { sticker: stkWebp, mimetype: "image/webp" });
                 } finally {
@@ -296355,7 +300541,11 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               }
             } catch (stkErr) {
               logger.warn({ stkErr }, "[sticker] failed");
-              try { await activeSock.sendMessage(jid, { text: "\u274C \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629 \u0625\u0644\u0649 \u0633\u062A\u064A\u0643\u0631" }); } catch {}
+              // [STICKER v8.72.0] نُظهر السبب الحقيقي بدل رسالة عامة — كانت تخفي الفشل الحقيقي.
+              try {
+                const _why = String(stkErr?.message || stkErr).replace(/\s+/g, " ").slice(0, 220);
+                await activeSock.sendMessage(jid, { text: "\u274C \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0648\u0633\u064A\u0637 \u0625\u0644\u0649 \u0645\u0644\u0635\u0642" + (_why ? "\n" + _why : "") });
+              } catch {}
             }
           }
           return; // [DISPATCH-FIX]
@@ -296378,21 +300568,17 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 const { getAiReplyForRule: gAIcc } = await Promise.resolve().then(() => (init_ai_manager(), ai_manager_exports));
                 const aiPcc = cc.replyContent === "-" ? "" : (cc.replyContent || "");
                 const aiTcc = await gAIcc(userId, aiPcc, trimmed);
-                if (aiTcc) await activeSock.sendMessage(jid, { text: aiTcc });
+                if (aiTcc) await sendAiReply(activeSock, jid, aiTcc, { quoted: msg });
               } else if (cc.replyType === "rotating") {
                 const rmsgs = (cc.replyContent || "").split("||").map((s2) => s2.trim()).filter(Boolean);
-                if (rmsgs.length > 0) await activeSock.sendMessage(jid, { text: rmsgs[Math.floor(Math.random() * rmsgs.length)] });
+                if (rmsgs.length > 0) { const rotKey=`mymsgs_rot_${userId}_${_selfNumForSettings}_${cc.id||cc.trigger}`; const index=(inMemoryDB[rotKey]||0)%rmsgs.length;inMemoryDB[rotKey]=index+1;await activeSock.sendMessage(jid,{text:rmsgs[index]}); }
               } else if (cc.replyType === "image") {
                 const iq = cc.replyContent || "";
                 if (iq) {
                   try {
-                    const { searchImages: searchImgCC } = await Promise.resolve().then(() => (init_search_utils(), search_utils_exports));
-                    const imgRes = await searchImgCC(iq, 1);
-                    if (imgRes && imgRes[0]) {
-                      const ir = await fetch(imgRes[0].url, { signal: AbortSignal.timeout(15000) });
-                      const ibuf = Buffer.from(await ir.arrayBuffer());
-                      await activeSock.sendMessage(jid, { image: ibuf, caption: iq });
-                    }
+                    const {searchAndSendTextImages}=await import('../services/image-tools.mjs');
+                    const result=await searchAndSendTextImages({query:iq,count:1,sock:activeSock,jid});
+                    if(!result.sent)await activeSock.sendMessage(jid,{text:'❌ تعذّر العثور على صورة مناسبة'});
                   } catch { await activeSock.sendMessage(jid, { text: "❌ تعذّر جلب الصورة" }); }
                 }
               } else {
@@ -296410,61 +300596,23 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
       if (!isGroup && jid.endsWith("@s.whatsapp.net")) {
         addContact(userId, jid, senderName);
       }
-      {
-        const user2 = getUser(userId);
-        const ms = user2.msgSettings || {};
-        if (ms.autoReact && ms.reactEmoji) {
-          try {
-            await sock.sendMessage(jid, {
-              react: { text: ms.reactEmoji, key: msg.key }
-            });
-          } catch {
-          }
-        }
-      }
+      const incomingUser=getUser(userId), incomingText=extractText(msg);
+      const policy=evaluateIncoming({uid:userId,jid,participant:msg.key?.participant||jid,text:incomingText,isGroup,settings:{...incomingUser.msgSettings,forwardToTelegram:incomingUser.msgSettings?.forwardToTelegram??incomingUser.forwardWaToTg}});
+      if(policy.react)try{await sock.sendMessage(jid,{react:{text:incomingUser.msgSettings?.reactEmoji||'❤️',key:msg.key}})}catch{}
+      if(policy.notify && botRef && incomingUser.telegramChatId)botRef.sendMessage(incomingUser.telegramChatId,`🔔 رسالة مطابقة من ${senderName}: ${incomingText.slice(0,500)}`).catch(()=>{});
+      if(policy.block)try{await sock.updateBlockStatus(msg.key?.participant||jid,'block')}catch{}
+      if(policy.autoText){if(policy.delayMs)await new Promise(r=>setTimeout(r,policy.delayMs));const rendered=policy.autoText.replaceAll('{name}',senderName).replaceAll('{number}',jid.split('@')[0]).replaceAll('{time}',new Date().toLocaleTimeString('ar',{timeZone:'Africa/Khartoum'}));try{await sock.sendMessage(jid,{text:rendered})}catch{}}
       const interactionId = extractInteractiveResponseId(msg);
       if (interactionId) {
         try { await handleAutoReplyInteraction(interactionId); }
         catch (err) { logger.error({err}, 'Auto-reply interaction failed'); if (interactionId.startsWith('mxo:')) await sock.sendMessage(jid,{text:err?.message||'تعذر تنفيذ الدعوة'}); }
         return;
       }
-      const viewOnceMsg = msg.message?.viewOnceMessage?.message || msg.message?.viewOnceMessageV2?.message || msg.message?.viewOnceMessageV2Extension?.message;
-      if (viewOnceMsg) {
-        const user2 = getUser(userId);
-        const voSettings = user2.viewOnceSettings || {};
-        const tgChatId = user2.telegramChatId || parseInt(userId);
-        const targetOk = !voSettings.target || voSettings.target === "all" ? true : voSettings.target === "groups" ? isGroup : !isGroup;
-        if (voSettings.enabled && targetOk && botRef && !isNaN(tgChatId)) {
-          try {
-            const { downloadMediaMessage: downloadMediaMessage2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
-            const buffer = await downloadMediaMessage2(
-              msg,
-              "buffer",
-              {},
-              { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage }
-            );
-            const from = isGroup ? `\u{1F465} \u0645\u062C\u0645\u0648\u0639\u0629` : `\u{1F4AC} \u062E\u0627\u0635: +${jid.split("@")[0]}`;
-            const caption = `\u{1F441}\uFE0F *\u0631\u0633\u0627\u0644\u0629 \u0645\u0624\u0642\u062A\u0629 \u0645\u062D\u0641\u0648\u0638\u0629*
-
-${from}
-\u{1F464} ${senderName}`;
-            if (viewOnceMsg.imageMessage) {
-              await botRef.sendPhoto(tgChatId, buffer, { caption, parse_mode: "Markdown" });
-            } else if (viewOnceMsg.videoMessage) {
-              await botRef.sendVideo(tgChatId, buffer, { caption, parse_mode: "Markdown" });
-            } else if (viewOnceMsg.audioMessage) {
-              await botRef.sendAudio(tgChatId, buffer, { caption });
-            }
-            logViewOnce(userId, jid, viewOnceMsg.imageMessage ? "image" : viewOnceMsg.videoMessage ? "video" : "audio");
-            const voLog = inMemoryDB.viewOnceLog.get(userId) || [];
-            saveUser(userId, { telegramChatId: tgChatId, viewOnceSettings: { ...voSettings, savedCount: voLog.length } });
-          } catch (voErr) {
-            logger.warn({ voErr }, "View-once download failed");
-          }
-        }
-        return; // [DISPATCH-FIX]
-      }
-      const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
+      // [VIEW-ONCE-EARLY v8.38.0] انتقل الفحص إلى أعلى دالة _dispatchIncomingMsg
+      // [ROUTING v8.83.1] 🐛 كان استخراجاً بدائياً يفوّت أزرار القوائم والردود الرقمية
+      // ⇒ ردود المستخدم على الأزرار لم تُطابق أي قاعدة تلقائية. الآن نستخدم extractText
+      // التي تعالج ephemeral/viewOnce/التسميات/القوائم/أزرار الرد.
+      const text = extractText(msg);
       const user = getUser(userId);
       const ms2 = user.msgSettings || {};
       const fwdEnabled = ms2.forwardToTelegram || user.forwardWaToTg;
@@ -296472,7 +300620,7 @@ ${from}
         const tgId = user.telegramChatId;
         const fwdGroups = ms2.forwardGroupMessages !== false ? true : ms2.forwardGroupMessages;
         const fwdPrivate = ms2.forwardPrivateMessages !== false ? true : ms2.forwardPrivateMessages;
-        const shouldFwd = isGroup ? fwdGroups : fwdPrivate;
+        const shouldFwd = policy.forward && (isGroup ? fwdGroups : fwdPrivate);
         if (shouldFwd) {
           const from = isGroup ? `\u{1F465} \u0645\u062C\u0645\u0648\u0639\u0629` : `\u{1F4AC} \u062E\u0627\u0635: +${jid.split("@")[0]}`;
           const header = `\u{1F4E8} *\u0648\u0627\u062A\u0633\u0627\u0628*
@@ -296517,7 +300665,9 @@ ${msg.message.videoMessage.caption}` : ""}`;
           }
         }
       }
+      if (policy.stopReplies) return;
       if (!text) return; // [DISPATCH-FIX]
+      if(policy.delayMs && !policy.autoText)await new Promise(r=>setTimeout(r,policy.delayMs));
       const relays = getBridgeRelays(userId);
       if (relays.length > 0 && sock) {
         for (const relay of relays.filter((r) => r.active)) {
@@ -296561,11 +300711,15 @@ ${senderName}: ${text}` });
           const aiText = await getAiReply(userId, aiPrompt, senderName, text, convKey);
           // [FIX-TYPING] إيقاف حالة "يكتب..." بعد انتهاء المعالجة
           sock.sendPresenceUpdate("paused", jid).catch(() => {});
+          if (!aiText) {
+            try { logger.warn({ userId, jid, numberId: activeNum?.id || null }, "[AI-REPLY] لا رد من أي مزوّد (NVIDIA/Meta/HTTP)"); } catch { }
+          }
           if (aiText) {
             try {
               init_text_editor();
               const prefix = user.aiReplyPrefix || (texts.ai_reply_prefix !== undefined ? getText('ai_reply_prefix') : '') || '';
-              await sock.sendMessage(jid, { text: prefix ? `${prefix} ${aiText}` : aiText });
+              // [AI-QUOTED] رد الذكاء الاصطناعي يقتبس رسالة العضو كما في «الرد على رسالة» + كرت الذكاء
+              await sendAiReply(sock, jid, prefix ? `${prefix} ${aiText}` : aiText, { quoted: msg });
             } catch (err) {
               logger.error({ err }, "AI reply send error");
             }
@@ -296573,10 +300727,27 @@ ${senderName}: ${text}` });
           }
         }
       }
-      await runAutoReplies(sock, msg, text, senderName);
+      // [ROUTING v8.83.1] يُمرَّر النص حتى لو كان فارغاً: قواعد «الهدف المجهول»
+      // تطابق الوسائط بلا تعليق، والمطابقة المشتركة تحكم بدل حارس بليد.
+      // [ROUTING v8.83.1] النص قد يكون فارغاً (صورة/ملصق بلا تعليق): قواعد
+      // «الهدف المجهول» تطابقها، لذلك لا نحجب الاستدعاء بشرط !text.
+      if (!text) {
+        await runAutoReplies(sock, msg, text, senderName);
+      } else {
+        await runAutoReplies(sock, msg, text, senderName);
+      }
   }
+  // Track this socket’s synced named contacts for status publication.
+  const rememberStatusContacts = list => {
+    if (!Array.isArray(list)) return;
+    sock.__statusContacts ||= new Set();
+    for (const c of list) if (c?.name && typeof c.id === "string" && /@(s\.whatsapp\.net|lid)$/.test(c.id)) sock.__statusContacts.add(c.id);
+  };
+  on("settings.update", setting => { if (setting?.setting === "statusPrivacy" && setting.value) sock.__statusPrivacy = setting.value; });
+  on("messaging-history.set", data => rememberStatusContacts(data?.contacts));
   // مزامنة جهات الاتصال من واتساب تلقائياً
-  sock.ev.on("contacts.upsert", (cList) => {
+  on("contacts.upsert", (cList) => {
+    rememberStatusContacts(cList);
     if (!Array.isArray(cList)) return;
     for (const c of cList) {
       if (c && c.id && c.id.endsWith("@s.whatsapp.net")) {
@@ -296586,7 +300757,7 @@ ${senderName}: ${text}` });
     }
   });
   // مزامنة المجموعات من واتساب تلقائياً
-  sock.ev.on("groups.upsert", (gList) => {
+  on("groups.upsert", (gList) => {
     if (!Array.isArray(gList)) return;
     const groups = inMemoryDB.groupsCache.get(userId) || [];
     for (const g of gList) {
@@ -296599,7 +300770,10 @@ ${senderName}: ${text}` });
   });
 }
 function registerCallHandler(sock, userId) {
-  sock.ev.on("call", async (calls) => {
+  if (_socketLifecycle.get(sock)?.cleaned) return;
+  if (!sock?.ev?.on || _registeredCallSocks.has(sock)) return;
+  _registeredCallSocks.add(sock);
+  _listenSocket(sock, userId, "call", async (calls) => {
     heartbeat();
     for (const call of calls) {
       if (call.status !== "offer") continue;
@@ -296723,7 +300897,10 @@ var init_baileys_session = __esm({
     userSentMsgCache = /* @__PURE__ */ new Map();
     // [FIX-CACHE-PERF] Set موازٍ لـ O(1) dedup بدلاً من Array.some() O(n*m)
     userSentMsgIdSet = /* @__PURE__ */ new Map();
-    WA_SESSIONS_ROOT = path3.join(process.cwd(), "wa-sessions");
+    WA_SESSIONS_ROOT = BOT_WA_SESSIONS_DIR;
+    // [SESSIONS-REPAIR] إصلاح مبكر: رابط رمزي معطوب هنا كان يُفشل كل محاولة ربط
+    try { _ensureDirSafe(WA_SESSIONS_ROOT); } catch { }
+    try { _ensureDirSafe(BOT_DATA_DIR); } catch { }
   }
 });
 
@@ -297316,6 +301493,17 @@ async function handleNumberStateInput(bot2, chatId, userId, text, state) {
     );
     return true;
   }
+  if (state.state === "awaiting_meta_ai_jid") {
+    // [META-ASSISTANT v8.36.0] تعيين محادثة المساعد يدوياً (رقم دولي أو JID)
+    const res = _metaAssistantMod.setManualAssistant(userId, text);
+    clearState(userId);
+    if (!res?.ok) {
+      await bot2.sendMessage(chatId, "❌ لم أفهم المعرّف.\n\nأرسل JID حقيقياً لمحادثة المساعد منتهياً بـ @bot؛ لا تُقبل أرقام الهواتف أو JID عادية.");
+      return true;
+    }
+    await bot2.sendMessage(chatId, `✅ حُفظت محادثة المساعد: \`${res.jid}\`\n\nسيُستخدم هذا المعرّف في كل مسارات الذكاء (الردود · النشر التلقائي · مساعد المطوّر · الصور).`);
+    return true;
+  }
   if (state.state === "awaiting_ai_prompt") {
     const { numberId } = state.data;
     updateNumber(userId, numberId, { aiPrompt: text });
@@ -297510,7 +301698,7 @@ var init_text_editor = __esm({
   "src/bot/core/text-editor.ts"() {
     "use strict";
     init_logger();
-    DATA_DIR3 = path4.join(process.cwd(), "bot-data");
+    DATA_DIR3 = BOT_DATA_DIR;
     TEXTS_FILE = path4.join(DATA_DIR3, "custom-texts.json");
     texts = {};
     load2();
@@ -297586,8 +301774,12 @@ async function checkUserSubscription(bot2, userId) {
       if (status === "left" || status === "kicked") {
         missing.push({ name: ch.name, url: ch.url });
       }
-    } catch {
-      missing.push({ name: ch.name, url: ch.url });
+    } catch (e) {
+      // [GUARD-FIX v8.98.11] فشل الفحص ≠ عدم اشتراك.
+      // عند تغيير التوكن لبوت آخر: البوت الجديد ليس مشرفاً ⇒ 403 لكل مستخدم
+      // ⇒ كان يُحجب الجميع عن كل الأزرار بلا أثر. الآن: يُسجَّل ويُتجاوَز.
+      const _gm = String(e?.message || e);
+      try { process.stderr.write("[GUARD-ERR] \u26A0\uFE0F تعذّر فحص \"" + ch.name + "\": " + _gm.slice(0, 120) + " \u21D2 يُتجاوَز (لا يُحجب)\n"); } catch { }
     }
   }
   return { subscribed: missing.length === 0, missing };
@@ -297602,7 +301794,7 @@ var init_channel_guard = __esm({
     "use strict";
     init_logger();
     init_constants();
-    DATA_DIR4 = path5.join(process.cwd(), "bot-data");
+    DATA_DIR4 = BOT_DATA_DIR;
     GUARD_FILE = path5.join(DATA_DIR4, "channel-guard.json");
     config = {
       enabled: false,
@@ -298435,8 +302627,10 @@ _\u064A\u0645\u0643\u0646 \u0627\u0633\u062A\u062E\u062F\u0627\u0645_ {name} _\u
     let kicked = 0;
     for (let i = 0; i < others.length; i++) {
       try {
-        await sock.groupParticipantsUpdate?.(groupId, [others[i].id], "remove");
-        kicked++;
+        // [WA-KICK v8.28.0] عدّ النجاح الحقيقي فقط
+        const { removeParticipant } = await import("./lib/wa-kick.mjs");
+        const attempt = await removeParticipant(sock, groupId, [others[i].id, others[i].phoneNumber, others[i].jid]);
+        if (attempt.ok) kicked++;
         if (i % 5 === 0) {
           await bot2.editMessageText(`\u23F3 \u062C\u0627\u0631\u064A \u0637\u0631\u062F \u0627\u0644\u0623\u0639\u0636\u0627\u0621... (${Math.round(i / others.length * 100)}%)`, {
             chat_id: chatId,
@@ -298683,14 +302877,17 @@ async function handleGroupsTextInput(bot2, chatId, userId, text, state) {
     const groupId = state.data.groupId;
     if (!sock) return false;
     const num = text.replace(/\D/g, "");
-    const jid = num + "@s.whatsapp.net";
+    // [WA-KICK v8.28.0] بعض الأعضاء معرّفهم LID؛ كان الطرد يفشل بصمت ويكتب «تم».
     try {
-      await sock.groupParticipantsUpdate?.(groupId, [jid], "remove");
+      const { removeParticipant, resolveGroupMemberJid, kickErrorText } = await import("./lib/wa-kick.mjs");
+      const memberJid = await resolveGroupMemberJid(sock, groupId, num);
+      const attempt = await removeParticipant(sock, groupId, [memberJid, num + "@s.whatsapp.net"]);
+      if (!attempt.ok) throw new Error(kickErrorText(attempt.status));
       inMemoryDB.groupsCache.delete(userId);
       clearState(userId);
       await bot2.sendMessage(chatId, `\u2705 \u062A\u0645 \u0637\u0631\u062F +${num}`, { reply_markup: { inline_keyboard: [[{ text: "\u{1F519} \u0631\u062C\u0648\u0639 \u0644\u0644\u0645\u062C\u0645\u0648\u0639\u0629", callback_data: `grpv2_info_${groupId}` }]] } });
-    } catch {
-      await bot2.sendMessage(chatId, "\u274C \u062A\u0639\u0630\u0631 \u0627\u0644\u0637\u0631\u062F. \u062A\u0623\u0643\u062F \u0645\u0646 \u0623\u0646 \u0627\u0644\u0631\u0642\u0645 \u0641\u064A \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0629.");
+    } catch (err) {
+      await bot2.sendMessage(chatId, `\u274C \u062A\u0639\u0630\u0631 \u0627\u0644\u0637\u0631\u062F: ${String(err?.message || err).slice(0, 160)}`);
     }
     return true;
   }
@@ -298821,8 +303018,10 @@ var init_auto_reply = __esm({
     init_constants();
     // تسجيل الاعتماديات مع ملف الردود التلقائية المستقل
     _arMod.setDeps({
+      saveUser,
       getUserReplies,
       saveAutoReply,
+      updateAutoReply,
       deleteAutoReply,
       toggleAutoReply,
       getReplyStat,
@@ -298897,6 +303096,41 @@ async function fetchWithTimeout(url, options = {}, ms = 8e3) {
   }
 }
 async function scrapeTruecaller(number, iso) {
+  // [TRUECALLER v8.73.1] كان هذا المسار يستخدم search5 + type=4 + Authorization: Token
+  // ⇒ لا يعيد اسماً أبداً (تروكولر يرفضه)، فيقول البوت «لا يوجد اسم» رغم أن الربط سليم.
+  // الآن نستخدم المكتبة الموحّدة: webapi/noneu/search/v2 + type=44 (الطريقة التي تعمل).
+  try {
+    const _tcLib = await import("./lib/truecaller-client.mjs");
+    // [TRUECALLER-FALLBACK v8.73.1] إن لم تُمرَّر uid، نجرّب المالك الحالي ثم أي جلسة محفوظة
+    let _uid = (typeof _resolveTruecallerUid === "function" ? _resolveTruecallerUid() : "") || "";
+    if (!_uid) {
+      try {
+        const _fs = await import("node:fs");
+        const _path = await import("node:path");
+        const _dir = process.env.BOT_DATA_DIR || "bot-data";
+        const _tf = _path.join(_dir, "truecaller");
+        if (_fs.existsSync(_tf)) {
+          const _files = _fs.readdirSync(_tf).filter((f) => f.endsWith(".json"));
+          for (const _f of _files) {
+            const _st = JSON.parse(_fs.readFileSync(_path.join(_tf, _f), "utf8"));
+            if (_st?.token) { _uid = _f.replace(/\.json$/, ""); break; }
+          }
+        }
+      } catch { }
+    }
+    if (_uid) {
+      const _res = await _tcLib.truecallerSearch(_uid, `+${number}`, { iso });
+      if (_res?.ok && _res.found && _res.name) {
+        logger.info({ number, name: _res.name, via: _res.via }, "[TRUECALLER v8.73.1] وجد الاسم");
+        return _res.name;
+      }
+      logger.info({ number, reason: _res?.reason || "no-name" }, "[TRUECALLER v8.73.1] لا اسم من المكتبة");
+    } else {
+      logger.warn({ number }, "[TRUECALLER v8.73.1] لا جلسة تروكولر مربوطة");
+    }
+  } catch (_err) {
+    logger.warn({ err: String(_err?.message || _err) }, "[TRUECALLER v8.73.1] فشل المكتبة");
+  }
   try {
     const instId = process.env.TRUECALLER_INSTALLATION_ID;
     if (instId) {
@@ -299441,17 +303675,72 @@ async function ghFetch(path7, opts = {}) {
   if (!res.ok) throw new Error(json["message"] || `GitHub API error ${res.status}`);
   return json;
 }
-async function getAllRepos() {
-  let page = 1;
-  const all = [];
-  while (true) {
-    const repos = await ghFetch(`/user/repos?per_page=100&sort=updated&page=${page}`);
-    if (!repos || repos.length === 0) break;
-    all.push(...repos);
-    if (repos.length < 100) break;
-    page++;
+// [GH-REPOS-ROBUST] قائمة المستودعات: مسارات بديلة + كاش + رسائل خطأ عربية واضحة.
+function _ghAuthError(err) {
+  const m = String(err && err.message ? err.message : err || "");
+  if (/Bad credentials|401/i.test(m)) return "التوكن غير صالح أو منتهٍ. أنشئ توكن جديد وأدخله من: GitHub → تغيير التوكن.";
+  if (/rate limit/i.test(m)) return "تم تجاوز حد طلبات GitHub مؤقتاً. انتظر عدة دقائق ثم أعد المحاولة.";
+  if (/Resource not accessible|scope|permission/i.test(m)) return "صلاحيات التوكن لا تسمح بقراءة المستودعات. فعّل Metadata = Read واختر المستودعات (Repository access).";
+  if (/403/i.test(m)) return "GitHub رفض الطلب (403). غالباً صلاحيات التوكن ناقصة أو حد الطلبات.";
+  if (/404|Not Found/i.test(m)) return "GitHub لم يجد الحساب أو المستودعات. تأكد أن التوكن يخص الحساب الصحيح.";
+  return m || "تعذر جلب المستودعات";
+}
+var _ghReposCache = { at: 0, data: null };
+globalThis.__ghClearReposCache = () => { _ghReposCache = { at: 0, data: null }; };
+async function getAllRepos(force) {
+  if (!force && _ghReposCache.data && Date.now() - _ghReposCache.at < 6e4) return _ghReposCache.data;
+  const token = (() => { try { return globalThis.__ghLoadToken ? globalThis.__ghLoadToken() : GITHUB_TOKEN; } catch { return GITHUB_TOKEN; } })();
+  if (!token) throw Error("لم يُعثر على توكن GitHub. أدخله من: GitHub → تغيير التوكن.");
+  const map = new Map();
+  let lastErr = null;
+  const pull = async (path) => {
+    try {
+      const list = await ghFetch(path);
+      if (Array.isArray(list)) for (const r of list) if (r && r.full_name && !map.has(r.full_name)) map.set(r.full_name, r);
+      return Array.isArray(list) ? list.length : 0;
+    } catch (e) { lastErr = e; return -1; }
+  };
+  for (let page = 1; page <= 5; page++) {
+    const n = await pull(`/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=${page}`);
+    if (n <= 0 || n < 100) break;
   }
-  return all;
+  if (map.size === 0) await pull("/installation/repositories?per_page=100");
+  if (map.size === 0) {
+    try {
+      const me = await ghFetch("/user");
+      if (me && me.login) await pull(`/users/${me.login}/repos?per_page=100&sort=updated&type=all`);
+    } catch (e) { lastErr = lastErr || e; }
+  }
+  if (map.size === 0) {
+    if (lastErr) throw Error(_ghAuthError(lastErr));
+    throw Error("التوكن صالح لكنه لا يرى أي مستودع. عدّل Repository access في التوكن أو أنشئ مستودعاً.");
+  }
+  const data = [...map.values()].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  _ghReposCache = { at: Date.now(), data };
+  return data;
+}
+// [GH-STATUS] تشخيص قسم GitHub (لماذا القائمة فارغة؟)
+async function ghStatus() {
+  const token = (() => { try { return globalThis.__ghLoadToken ? globalThis.__ghLoadToken() : GITHUB_TOKEN; } catch { return GITHUB_TOKEN; } })();
+  let cfgPath = "";
+  try { cfgPath = globalThis.__ghCfgPath ? globalThis.__ghCfgPath() : ""; } catch { }
+  const fsMod = require("fs");
+  const out = {
+    hasToken: !!token,
+    tokenKind: !token ? "none" : (String(token).startsWith("github_pat_") ? "fine-grained" : String(token).startsWith("ghp_") ? "classic" : "unknown"),
+    configPath: cfgPath,
+    configExists: (() => { try { return !!cfgPath && fsMod.existsSync(cfgPath); } catch { return false; } })(),
+    login: null, repoCount: 0, privateCount: 0, error: null,
+  };
+  if (!token) { out.error = "لا يوجد توكن محفوظ في البوت"; return out; }
+  try {
+    const me = await ghFetch("/user");
+    out.login = me && me.login ? me.login : null;
+    const repos = await getAllRepos(true);
+    out.repoCount = repos.length;
+    out.privateCount = repos.filter((r) => r.private).length;
+  } catch (e) { out.error = _ghAuthError(e); }
+  return out;
 }
 async function deleteAllFilesInRepo(fullName, progressMsgId, bot2, chatId) {
   // استخدام git trees API للحصول على جميع الملفات بطلب واحد
@@ -299540,6 +303829,7 @@ function githubMenuKeyboard() {
       [{ text: "🤖 مساعد AI للكود", callback_data: "gh_ai" }],
       [{ text: "\u2139\uFE0F \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0627\u0644\u062D\u0633\u0627\u0628", callback_data: "gh_whoami" }],
       [{ text: "🔑 تغيير التوكن", callback_data: "gh_set_token" }, { text: "🗑️ حذف التوكن", callback_data: "gh_del_token" }],
+      [{ text: "🩺 تشخيص GitHub (لماذا القائمة فارغة؟)", callback_data: "gh_diag" }],
       [{ text: "\u{1F519} \u0644\u0648\u062D\u0629 \u0627\u0644\u062A\u062D\u0643\u0645", callback_data: "dev_panel" }]
     ]
   };
@@ -299584,6 +303874,28 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
   if (data === "gh_del_token") {
     _ghDeleteToken();
     await bot2.sendMessage(chatId, "✅ تم حذف GITHUB_TOKEN", { reply_markup: { inline_keyboard: [[{ text: "���� إضافة توكن جديد", callback_data: "gh_set_token" }], [{ text: "���� GitHub", callback_data: "dev_github" }]] } });
+    return true;
+  }
+  if (data === "gh_diag") {
+    // [GH-DIAG] تشخيص كامل لقسم GitHub من تيليجرام
+    const st0 = await ghStatus().catch((e) => ({ hasToken: false, error: String(e && e.message || e) }));
+    let reposInfo = "";
+    try {
+      const list = await getAllRepos(true);
+      reposInfo = `\n📦 المستودعات المتاحة: *${list.length}*` + (list.slice(0, 5).length ? `\n• ${list.slice(0, 5).map((r) => r.full_name).join("\n• ")}` : "");
+    } catch (e) { reposInfo = `\n📦 المستودعات: ❌ ${_ghAuthError(e)}`; }
+    const kindAr = { "fine-grained": "توكن دقيق الصلاحيات (github_pat_)", "classic": "توكن كلاسيكي (ghp_)", "none": "لا يوجد", "unknown": "غير معروف" }[st0.tokenKind] || "غير معروف";
+    await bot2.sendMessage(chatId,
+      `🩺 *تشخيص GitHub*\n\n` +
+      `🔑 التوكن: ${st0.hasToken ? "✅ موجود" : "❌ غير موجود"}\n` +
+      `🏷 النوع: ${kindAr}\n` +
+      `👤 الحساب: ${st0.login ? "`" + st0.login + "`" : "—"}\n` +
+      `📄 ملف الإعدادات: ${st0.configPath ? "`" + String(st0.configPath).slice(-46) + "` " + (st0.configExists ? "✅" : "❌") : "—"}` +
+      reposInfo +
+      (st0.error ? `\n\n⚠️ ${_ghAuthError({ message: st0.error })}` : "") +
+      `\n\nإن كانت القائمة صفراً: افتح GitHub → Settings → Developer settings → Tokens وتأكد من Metadata: Read وRepository access.`,
+      { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 تغيير التوكن", callback_data: "gh_set_token" }, { text: "📋 قائمة المستودعات", callback_data: "gh_list" }], [{ text: "🐙 GitHub", callback_data: "dev_github" }]] } }
+    );
     return true;
   }
   if (!GITHUB_TOKEN && data !== "gh_ai" && !data.startsWith("gh_ai_model_")) {
@@ -299833,7 +304145,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
       const fsLib = await import("fs");
       const pathLib = await import("path");
       const cryptoLib = await import("crypto");
-      const dataDir = pathLib.join(process.cwd(), "bot-data");
+      const dataDir = pathLib.join(BOT_ROOT, "bot-data");
       if (!fsLib.existsSync(dataDir)) throw new Error("لا يوجد مجلد bot-data/");
       // التحقق من وجود المستودع أو إنشاؤه
       try { await ghFetch(`/repos/${fullName}`); } catch(_) {
@@ -299870,7 +304182,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
         await new Promise(r => setTimeout(r, 200));
       }
       // رفع ملف الجلسات (wa-sessions) بشكل مضغوط
-      const waDir = pathLib.join(process.cwd(), "wa-sessions");
+      const waDir = pathLib.join(BOT_ROOT, "wa-sessions");
       if (fsLib.existsSync(waDir)) {
         try {
           const archiver = await import("archiver");
@@ -299935,7 +304247,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
       let restored = 0, failed = 0;
       try {
         const files = await ghFetch(`/repos/${fullName}/contents/bot-data-enc`);
-        const dataDir = pathLib.join(process.cwd(), "bot-data");
+        const dataDir = pathLib.join(BOT_ROOT, "bot-data");
         fsLib.mkdirSync(dataDir, { recursive: true });
         for (const f of (files || [])) {
           try {
@@ -299984,7 +304296,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
       const fsLib = await import("fs");
       const pathLib = await import("path");
       const cryptoLib = await import("crypto");
-      const dataDir = pathLib.join(process.cwd(), "bot-data");
+      const dataDir = pathLib.join(BOT_ROOT, "bot-data");
       if (!fsLib.existsSync(dataDir)) throw new Error("لا يوجد مجلد bot-data/");
       // التحقق من وجود المستودع أو إنشاؤه
       try { await ghFetch(`/repos/${fullName}`); } catch(_) {
@@ -300021,7 +304333,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
         await new Promise(r => setTimeout(r, 200));
       }
       // رفع ملف الجلسات (wa-sessions) بشكل مضغوط
-      const waDir = pathLib.join(process.cwd(), "wa-sessions");
+      const waDir = pathLib.join(BOT_ROOT, "wa-sessions");
       if (fsLib.existsSync(waDir)) {
         try {
           const archiver = await import("archiver");
@@ -300086,7 +304398,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
       let restored = 0, failed = 0;
       try {
         const files = await ghFetch(`/repos/${fullName}/contents/bot-data-enc`);
-        const dataDir = pathLib.join(process.cwd(), "bot-data");
+        const dataDir = pathLib.join(BOT_ROOT, "bot-data");
         fsLib.mkdirSync(dataDir, { recursive: true });
         for (const f of (files || [])) {
           try {
@@ -300135,7 +304447,7 @@ async function handleGithubCallback(bot2, chatId, userId, data) {
     try {
       const fsLib = await import("fs");
       const pathLib = await import("path");
-      const botDir = process.cwd();
+      const botDir = BOT_ROOT;
       const SKIP = new Set([".git", "node_modules", ".cache", ".local", ".upm", "__pycache__", ".pythonlibs", "venv"]);
       const EXT_SKIP = new Set([".log", ".tmp", ".pyc"]);
       const allFiles = [];
@@ -300399,9 +304711,16 @@ async function handleGithubTextInput(bot2, chatId, userId, text, state) {
     (globalThis.__ghSaveToken || function(t){GITHUB_TOKEN=t;process.env.GITHUB_TOKEN=t;})(rawToken);
     try {
       const info2 = await ghFetch("/user");
-      await bot2.sendMessage(chatId, "✅ تم تحديث GITHUB_TOKEN — متصل كـ: " + info2.login, { reply_markup: { inline_keyboard: [[{ text: "🐙 إدارة GitHub", callback_data: "dev_github" }]] } });
+      // [GH-DIAG] بعد الحفظ: كم مستودعاً يرى هذا التوكن فعلاً؟
+      let reposLine = "";
+      try {
+        const list = await getAllRepos(true);
+        reposLine = `\n📦 مستودعات مرئية: *${list.length}*`;
+        if (!list.length) reposLine += "\n⚠️ التوكن صالح لكنه لا يرى مستودعات — عدّل Repository access في التوكن.";
+      } catch (e3) { reposLine = `\n📦 المستودعات: ❌ ${_ghAuthError(e3)}`; }
+      await bot2.sendMessage(chatId, "✅ تم تحديث GITHUB_TOKEN — متصل كـ: " + info2.login + reposLine, { reply_markup: { inline_keyboard: [[{ text: "🐙 إدارة GitHub", callback_data: "dev_github" }], [{ text: "🩺 تشخيص", callback_data: "gh_diag" }]] } });
     } catch(e2) {
-      await bot2.sendMessage(chatId, "✅ تم حفظ التوكن (تحقّق منه في لوحة GitHub)", { reply_markup: { inline_keyboard: [[{ text: "🐙 GitHub", callback_data: "dev_github" }]] } });
+      await bot2.sendMessage(chatId, "⚠️ تم حفظ التوكن لكنه لم يعمل مع GitHub: " + String(e2 && e2.message || e2) + "\n\nتأكد أن التوكن صالح وغير منتهٍ، ثم جرّب 🩺 تشخيص.", { reply_markup: { inline_keyboard: [[{ text: "🩺 تشخيص", callback_data: "gh_diag" }], [{ text: "🔑 إعادة إدخال التوكن", callback_data: "gh_set_token" }]] } });
     }
     return true;
   }
@@ -300453,7 +304772,7 @@ async function handleGithubTextInput(bot2, chatId, userId, text, state) {
         await ghFetch("/user/repos", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ name: rname2, private: true, auto_init: true }) });
       }
       const fsQ = await import("fs"); const pathQ = await import("path");
-      const botDirQ = process.cwd();
+      const botDirQ = BOT_ROOT;
       const SKIP_Q = new Set([".git","node_modules",".cache",".local",".upm","__pycache__","wa-sessions"]);
       const allFilesQ = [];
       function walkQ(dir) { let e2; try { e2 = fsQ.default.readdirSync(dir); } catch { return; } for (const en of e2) { if (SKIP_Q.has(en)) continue; const full = pathQ.default.join(dir,en); let st2; try { st2 = fsQ.default.statSync(full); } catch { continue; } if (st2.isDirectory()) walkQ(full); else if (st2.size <= 49*1024*1024) allFilesQ.push({ rel: pathQ.default.relative(botDirQ,full).split("\\").join("/"), full }); } }
@@ -300798,7 +305117,7 @@ var init_github = __esm({
     function _ghSaveToken(rawToken) {
       try {
         const { readFileSync: _rfs, writeFileSync: _wfs, existsSync: _efs } = require("fs");
-        const cfgPath = require("path").join(process.cwd(), "config.json");
+        const cfgPath = require("path").join(BOT_ROOT, "config.json");
         let cfg = {};
         if (_efs(cfgPath)) { try { cfg = JSON.parse(_rfs(cfgPath, "utf8")); } catch {} }
         cfg.GITHUB_TOKEN_ENC = _ghEncodeToken(rawToken);
@@ -300812,7 +305131,7 @@ var init_github = __esm({
     function _ghDeleteToken() {
       try {
         const { readFileSync: _rfs, writeFileSync: _wfs, existsSync: _efs } = require("fs");
-        const cfgPath = require("path").join(process.cwd(), "config.json");
+        const cfgPath = require("path").join(BOT_ROOT, "config.json");
         if (_efs(cfgPath)) {
           let cfg = {};
           try { cfg = JSON.parse(_rfs(cfgPath, "utf8")); } catch {}
@@ -300860,14 +305179,80 @@ var init_github = __esm({
           return Buffer.concat([d.update(enc), d.final()]).toString("utf8");
         }
 
-        function _ghCfgPath() {
-          // ابحث عن config.json في مجلد العمل أو مجل�� الملف
-          const cwd  = _path2.join(process.cwd(), "config.json");
-          const here = _path2.join(_path2.dirname(process.argv[1] || ""), "config.json");
-          if (_fs2.existsSync(cwd))  return cwd;
-          if (_fs2.existsSync(here)) return here;
-          return cwd; // افتراضي
+        // [GH-CFGPATH] كان يعتمد على BOT_ROOT فقط؛ لو اختلف مجلد التشغيل (bootstrap)
+        // يفشل العثور على config.json → لا توكن → «لا توجد مستودعات». الآن مسارات متعددة.
+        function _ghCfgCandidates() {
+          const out = [];
+          const push = (dir) => {
+            if (!dir || typeof dir !== "string") return;
+            try { const f = _path2.join(dir, "config.json"); if (!out.includes(f)) out.push(f); } catch { }
+          };
+          push(BOT_ROOT);
+          push(process.env.BOT_BASE_DIR);
+          push(process.env.BOT_ROOT);
+          push(process.cwd());
+          try { push(_path2.resolve(_path2.dirname(process.argv[1] || ""), "..")); } catch { }
+          try { push(_path2.resolve(_path2.dirname(process.argv[1] || ""))); } catch { }
+          push("/home/container/alsmanu6");
+          push(_path2.join(process.cwd(), "bot-data"));
+          return out;
         }
+        function _ghCfgPath() {
+          const list = _ghCfgCandidates();
+          for (const f of list) { try { if (_fs2.existsSync(f)) return f; } catch { } }
+          return list[0] || "config.json";
+        }
+        // [GH-TOKENFILE] ملف توكن مستقل — لأن config.json قد يُعاد كتابته من أقسام أخرى
+        // فيضيع المفتاح. نكتب في مكانين ونقرأ من أولهما المتاح.
+        function _ghTokenFileCandidates() {
+          const out = [];
+          const push = (dir) => {
+            if (!dir || typeof dir !== "string") return;
+            try { const f = _path2.join(dir, "bot-data", "github-token.enc"); if (!out.includes(f)) out.push(f); } catch { }
+          };
+          push(BOT_ROOT); push(process.env.BOT_BASE_DIR); push(process.env.BOT_ROOT); push(process.cwd());
+          push("/home/container/alsmanu6");
+          return out;
+        }
+        function _ghReadTokenFile() {
+          for (const f of _ghTokenFileCandidates()) {
+            try {
+              if (!_fs2.existsSync(f)) continue;
+              const enc = _fs2.readFileSync(f, "utf8").trim();
+              if (!enc) continue;
+              const tok = _ghDecodeToken(enc);
+              if (tok) return tok;
+            } catch { }
+          }
+          return "";
+        }
+        function _ghWriteTokenFile(encoded) {
+          for (const f of _ghTokenFileCandidates()) {
+            try {
+              _fs2.mkdirSync(_path2.dirname(f), { recursive: true });
+              _fs2.writeFileSync(f, encoded, { mode: 384 });
+              return f;
+            } catch { }
+          }
+          return "";
+        }
+        function _ghLoadToken() {
+          if (GITHUB_TOKEN) return GITHUB_TOKEN;
+          try {
+            if (process.env.GITHUB_TOKEN) { GITHUB_TOKEN = process.env.GITHUB_TOKEN; return GITHUB_TOKEN; }
+            const cfgPath = _ghCfgPath();
+            if (_fs2.existsSync(cfgPath)) {
+              const cfg = JSON.parse(_fs2.readFileSync(cfgPath, "utf8"));
+              if (cfg.GITHUB_TOKEN_ENC) GITHUB_TOKEN = _ghDecodeToken(cfg.GITHUB_TOKEN_ENC);
+              else if (cfg.GITHUB_TOKEN) GITHUB_TOKEN = String(cfg.GITHUB_TOKEN);
+            }
+          } catch { }
+          if (!GITHUB_TOKEN) { try { GITHUB_TOKEN = _ghReadTokenFile(); } catch { } }
+          if (GITHUB_TOKEN) process.env.GITHUB_TOKEN = GITHUB_TOKEN;
+          return GITHUB_TOKEN;
+        }
+        globalThis.__ghLoadToken = _ghLoadToken;
+        globalThis.__ghCfgPath = _ghCfgPath;
 
         function _ghSaveToken(rawToken) {
           try {
@@ -300880,8 +305265,10 @@ var init_github = __esm({
             delete cfg.GITHUB_TOKEN;
             _fs2.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
           } catch(e) {}
+          try { _ghWriteTokenFile(_ghEncodeToken(rawToken)); } catch(e3) {}
           GITHUB_TOKEN = rawToken;
           process.env.GITHUB_TOKEN = rawToken;
+          try { globalThis.__ghClearReposCache?.(); } catch { } // توكن جديد = لا نعرض قائمة قديمة
         }
 
         function _ghDeleteToken() {
@@ -300895,23 +305282,14 @@ var init_github = __esm({
               _fs2.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
             }
           } catch(e) {}
+          try { for (const f of _ghTokenFileCandidates()) { if (_fs2.existsSync(f)) _fs2.rmSync(f, { force: true }); } } catch(e4) {}
           GITHUB_TOKEN = "";
           process.env.GITHUB_TOKEN = "";
+          try { globalThis.__ghClearReposCache?.(); } catch { }
         }
 
-        // إذا التوكن فارغ: اقرأ من config.json مباشرة
-        if (!GITHUB_TOKEN) {
-          try {
-            const cfgPath = _ghCfgPath();
-            if (_fs2.existsSync(cfgPath)) {
-              const cfg = JSON.parse(_fs2.readFileSync(cfgPath, "utf8"));
-              if (cfg.GITHUB_TOKEN_ENC) {
-                GITHUB_TOKEN = _ghDecodeToken(cfg.GITHUB_TOKEN_ENC);
-                process.env.GITHUB_TOKEN = GITHUB_TOKEN;
-              }
-            }
-          } catch(e2) {}
-        }
+        // إذا التوكن فارغ: اقرأه (مسارات متعددة + env)
+        if (!GITHUB_TOKEN) { try { _ghLoadToken(); } catch(e2) {} }
 
         // اجعل الدوال متاحة خارج closure عبر closures متداخلة
         globalThis.__ghSaveToken   = _ghSaveToken;
@@ -300955,7 +305333,7 @@ var init_status = __esm({
       "🩷 وردي": 15277708,
       "🩵 سماوي": 48340
     };
-    _statusMod.setDeps({ BG_COLORS, getUser, saveUser, inMemoryDB, cancelKeyboard, setState, getState, clearState });
+    _statusMod.setDeps({ BG_COLORS, getUser, saveUser, inMemoryDB, getContacts, getBot:()=>botRef, downloadStatus:async(msg,sock)=>{const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));return downloadMediaMessage(msg,'buffer',{}, {reuploadRequest:sock.updateMediaMessage});}, cancelKeyboard, setState, getState, clearState });
   }
 })
 // src/bot/handlers/messages.ts
@@ -301011,7 +305389,7 @@ async function showConnect(bot2, chatId, userId) {
     text += `\u2022 ${n.number} ${n.status === "active" ? "\u2705 \u0646\u0634\u0637" : "\u26A0\uFE0F \u063A\u064A\u0631 \u0646\u0634\u0637"}
 `;
   });
-  await bot2.sendMessage(chatId, text, { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(nums, user.maxNumbers || 1, user.cleanRestartHours || 0) });
+  await bot2.sendMessage(chatId, text, { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(nums, user.maxNumbers || 1, user.cleanRestartHours || 0, !!user.messageProcessingPaused) });
 }
 async function showReplies2(bot2, chatId, userId) {
   const replies = getUserReplies(userId);
@@ -301066,35 +305444,79 @@ ${isDev2 ? "\u{1F451} \u0645\u0637\u0648\u0631: \u0646\u0639\u0645\n" : ""}\u{1F
     { parse_mode: "Markdown", reply_markup: mainMenuKeyboard(user.points || 0, user.tier, isDev2) }
   );
 }
-async function handleHelp(bot2, chatId, userId) {
+// ═══ [HELP-TOGGLES v8.32.0] أوامر «رسائلي»: عرض كأزرار + فتح/قفل يُحفظ فوراً ═══
+const PROTECTED_MYMSGS = new Set(["cod"]);
+function myMsgsCommandItems(userId) {
+  const user = getUser(userId);
+  const settings = _mmMod.getMyMsgsSettings(user);
+  return (_mmMod.COMMAND_CONTROL_FEATURES || []).map((feature) => {
+    const enabledKey = feature.enabledKey;
+    const commandKey = feature.commandKey;
+    const enabled = enabledKey ? settings[enabledKey] !== undefined ? Boolean(settings[enabledKey]) : Boolean(feature.defaultEnabled) : true;
+    return {
+      id: feature.id,
+      name: feature.name || feature.id,
+      cmd: (commandKey && settings[commandKey]) || feature.defaultCommand || "",
+      enabled,
+      protected: PROTECTED_MYMSGS.has(feature.id),
+    };
+  });
+}
+async function showMyMsgsCommands(bot2, chatId, userId, page = 0) {
+  const hc = await import("./help-center.mjs");
+  const view = hc.myCommandsView(myMsgsCommandItems(userId), page);
+  await bot2.sendMessage(chatId, view.text, { parse_mode: "Markdown", reply_markup: view.keyboard });
+}
+async function toggleMyMsgsCommand(userId, featureId) {
+  const hc = await import("./help-center.mjs");
+  const feature = (_mmMod.COMMAND_CONTROL_FEATURES || []).find((f) => f.id === String(featureId));
+  if (!feature) throw Error("الأمر غير معروف");
+  if (PROTECTED_MYMSGS.has(feature.id)) throw Error(`«${feature.name}» أمر أساسي محمي — لا يمكن إيقافه`);
+  const items = myMsgsCommandItems(userId);
+  const before = items.find((x) => x.id === feature.id);
+  const next = !before?.enabled;
+  _mmMod.saveMyMsgsSettings(userId, { [feature.enabledKey]: next });
+  const after = myMsgsCommandItems(userId);
+  const updated = after.find((x) => x.id === feature.id);
+  return hc.toggleSummaryView(after, { feature: updated });
+}
+async function toggleAllMyMsgsCommands(userId, enabled) {
+  const hc = await import("./help-center.mjs");
+  const patch = {};
+  const protectedIds = [];
+  for (const feature of _mmMod.COMMAND_CONTROL_FEATURES || []) {
+    if (!feature.enabledKey) continue;
+    if (PROTECTED_MYMSGS.has(feature.id)) { patch[feature.enabledKey] = true; protectedIds.push(feature.name); continue; }
+    patch[feature.enabledKey] = Boolean(enabled);
+  }
+  _mmMod.saveMyMsgsSettings(userId, patch);
+  const items = myMsgsCommandItems(userId);
+  const view = hc.toggleSummaryView(items, { all: Boolean(enabled) });
+  return protectedIds.length ? { ...view, text: `${view.text}\n\n🔒 محمية بقيت مفعّلة: ${protectedIds.join(" · ")}` } : view;
+}
+
+async function handleHelp(bot2, chatId, userId, query) {
   init_text_editor();
   const user = getUser(userId);
-  if (texts.help_text !== undefined) {await bot2.sendMessage(chatId,getText('help_text'),{reply_markup:mainMenuKeyboard(user.points||0,user.tier,userId===DEVELOPER_ID)});return;}
   const isDev2 = userId === DEVELOPER_ID;
-  await bot2.sendMessage(
-    chatId,
-    `\u2753 *\u062F\u0644\u064A\u0644 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645 v7.0*
-
-\u{1F4F1} /link \u2014 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628
-\u2699\uFE0F /autoreply \u2014 \u0627\u0644\u0631\u062F\u0648\u062F \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629
-\u{1F465} /groups \u2014 \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0627\u062A
-\u{1F464} /persons \u2014 \u0627\u0644\u0623\u0634\u062E\u0627\u0635
-\u{1F517} /bridge \u2014 \u0627\u0644\u062C\u0633\u0631
-\u{1F4CA} /status \u2014 \u0627\u0644\u062D\u0627\u0644\u0627\u062A
-\u{1F4C5} /schedule \u2014 \u0627\u0644\u062C\u062F\u0648\u0644\u0629
-\u{1F4DE} /calls \u2014 \u0627\u0644\u0645\u0643\u0627\u0644\u0645\u0627\u062A
-\u{1F6E1}\uFE0F /security \u2014 \u0627\u0644\u0623\u0645\u0627\u0646
-\u26A1 /reports \u2014 \u0627\u0644\u0628\u0644\u0627\u063A\u0627\u062A
-\u{1F48E} /points \u2014 \u0627\u0644\u0646\u0642\u0627\u0637
-\u2B50 /features \u2014 \u0627\u0644\u0645\u064A\u0632\u0627\u062A
-\u2139\uFE0F /info \u2014 \u0645\u0639\u0644\u0648\u0645\u0627\u062A\u064A
-\u274C /cancel \u2014 \u0625\u0644\u063A\u0627\u0621
-
-${VARIABLES_HELP}
-
-\u{1F4DE} \u0644\u0644\u062A\u0648\u0627\u0635\u0644: +249114375739`,
-    { parse_mode: "Markdown", reply_markup: mainMenuKeyboard(user.points || 0, user.tier, isDev2) }
-  );
+  const hc = await import("./help-center.mjs");
+  // [HELP-CENTER v8.29.0] بحث مباشر: /help كلمة
+  if (query && String(query).trim()) {
+    const view = await hc.helpSearchView(String(query).trim(), isDev2);
+    await bot2.sendMessage(chatId, view.text, { parse_mode: "Markdown", reply_markup: view.keyboard });
+    return;
+  }
+  // نص مخصص من لوحة المطوّر: يبقى كما هو + زر للدليل التفاعلي
+  if (texts.help_text !== undefined && String(getText("help_text") || "").trim()) {
+    await bot2.sendMessage(chatId, getText("help_text"), {
+      reply_markup: { inline_keyboard: [[{ text: "❓ دليل الأوامر بالأزرار", callback_data: "help_home" }], [{ text: "🏠 القائمة الرئيسية", callback_data: "home" }]] },
+    });
+    return;
+  }
+  // [HELP-TOGGLES v8.32.0] الافتراضي: أوامر «رسائلي» كأزرار فتح/قفل (كما طُلب)
+  const items = myMsgsCommandItems(userId);
+  const view = hc.myCommandsView(items, 0);
+  await bot2.sendMessage(chatId, view.text, { parse_mode: "Markdown", reply_markup: view.keyboard });
 }
 async function handleLinkQr(bot2, chatId, userId) {
   const user = getUser(userId);
@@ -301132,7 +305554,661 @@ ${VARIABLES_HELP}`,
 }
 async function openDeveloperWeb(bot2,chatId,userId){
   if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'افتح لوحة المطور من محادثة البوت الخاصة فقط.');return;}
-  try {const url=developerConsole.issue(userId);await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطور، صالح 15 دقيقة. لا تشاركه.',{reply_markup:{inline_keyboard:[[{text:'فتح لوحة المطوّر',url}]]}});}catch(err){await bot2.sendMessage(chatId,'تعذر فتح اللوحة: '+err.message);}
+  try {
+    const url=developerConsole.issue(userId);
+    // الرابط نصّ عادي قابل للتحديد/النسخ؛ لا نضعه في زر URL حتى لا يفتح
+    // مباشرة عند الضغط، ولتبقى للمطوّر إمكانية مشاركته لاحقاً للتشخيص.
+    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (صالح 60 دقيقة) — انسخه والصقه عند الحاجة، ولا تشاركه علناً:\n\n'+url,{disable_web_page_preview:true});
+  } catch(err) { await bot2.sendMessage(chatId,'تعذر إنشاء رابط اللوحة: '+err.message); }
+}
+async function showServerControlMenu(bot2,chatId,userId){
+  if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'افتح لوحة السيرفر من محادثة البوت الخاصة فقط.');return;}
+  const base=webappBaseUrl();
+  const key=globalThis.__DEV_KEY__||'';
+  const panel=base&&key?(globalThis.__PANEL_ENTRY__?globalThis.__PANEL_ENTRY__():`${base}/srv?k=${key}`):null;
+  const safe=(()=>{try{const u=new URL(String(panel||''));return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&isSafePublicBase(u.origin)}catch{return false}})();
+  if(!safe){await bot2.sendMessage(chatId,'⚠️ رابط HTTPS الموحّد غير جاهز بعد؛ سيُرسل تلقائياً بعد نجاح الفحص الصحي.');return;}
+  await bot2.sendMessage(chatId,'🖥 *لوحة السيرفر الموحّدة*\n\n'+panel+'\n\n✅ /srv و /sc يعملان فوق نفس نفق Cloudflare Quick Tunnel؛ لا يوجد رابط مستقل أو مدة منفصلة.',{parse_mode:'Markdown',disable_web_page_preview:true,reply_markup:{inline_keyboard:[[{text:'🖥 فتح لوحة السيرفر',url:panel}]]}});
+}
+async function openServerControl(bot2,chatId,userId,minutes){
+  if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'هذه الخدمة للمطور في المحادثة الخاصة فقط.');return;}
+  // اللوحة المدمجة تُفتح فوق نفس رابط HTTPS الموثّق للويب آب؛ لا نطلق خدمة عامة منفصلة.
+  {
+    const base=webappBaseUrl();
+    const key=globalThis.__DEV_KEY__||'';
+    if(!base||!key){await bot2.sendMessage(chatId,'⚠️ رابط HTTPS لم يجهز بعد — انتظر التجديد التلقائي ثم اضغط الزر مرة أخرى.');return;}
+    const panel=globalThis.__PANEL_ENTRY__?globalThis.__PANEL_ENTRY__():`${base}/srv?k=${key}`;
+    const panelSafe=(()=>{try{const u=new URL(String(panel||''));return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&isSafePublicBase(u.origin)}catch{return false}})();
+    if(!panel||!panelSafe){await bot2.sendMessage(chatId,'⚠️ رابط لوحة السيرفر غير متاح حتى ينجح الفحص العام.');return;}
+    await bot2.sendMessage(chatId,
+      '🖥 *لوحة السيرفر الأصلية — على الرابط العام الحالي*\n\n'+panel+'\n\n✅ نفس اللوحة (ملفات/طرفية/سجل/تشغيل وإيقاف السيرفر) فوق رابط HTTPS الموثّق.',
+      {parse_mode:'Markdown',disable_web_page_preview:true,reply_markup:{inline_keyboard:[
+        [{text:'🖥 فتح لوحة السيرفر',url:panel}],
+        [{text:'🛠 لوحة المطوّر (أرسل الرابط)',callback_data:'dev_open_web'}],
+      ]}});
+  }
+}
+async function sendServerControlLinkText(bot2,chatId,userId){
+  if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId))return;
+  const base=webappBaseUrl();
+  const key=globalThis.__DEV_KEY__||'';
+  const panel=base&&key?(globalThis.__PANEL_ENTRY__?globalThis.__PANEL_ENTRY__():`${base}/srv?k=${key}`):null;
+  const safe=(()=>{try{const u=new URL(String(panel||''));return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&isSafePublicBase(u.origin)}catch{return false}})();
+  await bot2.sendMessage(chatId,safe?'🔐 رابط لوحة السيرفر الموحّد؛ لا تشاركه:\n'+panel:'⚠️ لا يوجد رابط HTTPS موثّق حالياً؛ لن أرسل رابطاً محلياً أو قديماً.',{disable_web_page_preview:true});
+}
+function createDevDiagService() {
+  const devOnly = (uid) => { if (String(uid) !== String(DEVELOPER_ID)) throw Error("هذه الصفحة للمطور فقط"); };
+  // [WA-SOCK v8.30.0] حلّال موحّد: كان يقرأ خانتين فقط فيظهر «سوكت واتساب — none»
+  // رغم أن السوكت حيّ تحت مفتاح مثل uid_+249… أو sess_<id> أو داخل {sock}.
+  const sockResolve = (uid, phone = null) => _waSockMod.resolveSockDetailed(String(uid), {
+    numberSocks: _numberSocks,
+    sessions,
+    memorySessions: inMemoryDB.sessions,
+    phone,
+  });
+  const sockOf = (uid) => sockResolve(uid).sock;
+  // [WA-SOCK v8.31.0] جلسات محفوظة على القرص (wa-sessions/<uid>[_رقم]) مع وجود creds.json
+  const diskSessions = (uid) => {
+    const id = String(uid);
+    const dir = String(globalThis.__FW_WA_SESSIONS_ROOT || WA_SESSIONS_ROOT || "");
+    const out = { root: dir, keys: [] };
+    if (!dir) return out;
+    try {
+      const fsMod = require("fs");
+      const pathMod = require("path");
+      out.keys = fsMod.readdirSync(dir)
+        .filter((name) => {
+          if (!(name === id || name.startsWith(`${id}_`) || name.startsWith(`${id}-`))) return false;
+          try { return fsMod.statSync(pathMod.join(dir, name)).isDirectory(); } catch { return false; }
+        })
+        .map((name) => {
+          let hasCreds = false;
+          try { hasCreds = fsMod.existsSync(pathMod.join(dir, name, "creds.json")); } catch { }
+          return { key: name, hasCreds };
+        });
+    } catch { }
+    return out;
+  };
+  const sockState = (sock) => _waSockMod.socketState(sock);
+
+  // ── [DEV-WA-CONTROL v1] أدوات لوحة المطوّر: محادثات، raw events،
+  // مسار الرسالة، وإعادة تنزيل الوسائط من كل المصادر. كل هذه الدوال تمر
+  // أولاً عبر devOnly؛ لا يوجد مسار عام لها.
+  const apiRaw = (value, depth = 0, seen = new WeakSet()) => {
+    try {
+      if (value === null || value === undefined) return value ?? null;
+      if (typeof value === "string") return value.length > 1200 ? `${value.slice(0, 1200)}… [${value.length} chars]` : value;
+      if (typeof value === "number" || typeof value === "boolean") return value;
+      if (Buffer.isBuffer(value) || value instanceof Uint8Array) return { __bytes: value.length, preview: Buffer.from(value).subarray(0, 48).toString("base64") };
+      if (depth > 9) return "[max-depth]";
+      if (typeof value !== "object") return String(value);
+      if (seen.has(value)) return "[circular]";
+      seen.add(value);
+      if (Array.isArray(value)) return value.slice(0, 120).map((x) => apiRaw(x, depth + 1, seen));
+      const out = {};
+      for (const key of Object.keys(value).slice(0, 180)) out[key] = apiRaw(value[key], depth + 1, seen);
+      return out;
+    } catch { return "[unserializable]"; }
+  };
+  const chatRows = (uid) => {
+    const rows = new Map();
+    try {
+      for (const row of _chatLogMod.listChats(uid) || []) rows.set(row.jid, { ...row, isGroup: String(row.jid).endsWith("@g.us"), source: "chat-log" });
+    } catch { }
+    try {
+      for (const group of _voGroupsList(uid)) {
+        const old = rows.get(group.jid);
+        rows.set(group.jid, { jid: group.jid, name: group.subject || old?.name || null, count: old?.count || 0, lastTs: old?.lastTs || 0, isGroup: true, source: old ? "chat-log+groups" : "groups-cache" });
+      }
+    } catch { }
+    return [...rows.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
+  };
+  const rawEntry = (uid, jid, id) => {
+    try {
+      const full = _chatLogMod.getMessage(uid, jid, id);
+      const tap = _waTap.last.slice().reverse().find((x) => _devMediaJid(x?.jid) === _devMediaJid(jid) && String(x?.id) === String(id));
+      return { full, tap };
+    } catch { return { full: null, tap: null }; }
+  };
+  const publicMessage = (uid, jid, id) => {
+    const { full, tap } = rawEntry(uid, jid, id);
+    const pub = (() => { try { return (_chatLogMod.listMessages(uid, jid, 200) || []).find((x) => String(x.id) === String(id)); } catch { return null; } })();
+    const raw = full?.raw || null;
+    return {
+      ...(pub || { id: String(id), jid, ts: 0, type: "unknown", text: "" }),
+      chatName: _chatLogMod.groupInfo(uid, jid)?.name || _voGroupSubject(uid, jid) || null,
+      senderJid: raw?.key?.participant || raw?.key?.remoteJid || pub?.participant || null,
+      remoteJid: raw?.key?.remoteJid || jid,
+      rawEvent: { event: tap?.type === "update" ? "messages.update" : "messages.upsert", tap: apiRaw(tap), raw: apiRaw(raw) },
+    };
+  };
+  const timelineFor = (uid, jid = null, id = null) => {
+    const same = (row) => (!jid || _devMediaJid(row?.jid) === _devMediaJid(jid)) && (!id || String(row?.id || "") === String(id));
+    const rows = [];
+    for (const e of _diag.conn || []) rows.push({ at: e.t, lane: "connection", ...apiRaw(e) });
+    for (const e of _diag.trace || []) rows.push({ at: e.t || e.ts, lane: "pipeline", ...apiRaw(e) });
+    for (const e of _waTap.last || []) if (same(e)) rows.push({ at: e.ts, lane: "raw-ingress", ...apiRaw(e) });
+    for (const e of _voTrace || []) if (same(e)) rows.push({ at: e.ts, lane: "view-once", ...apiRaw(e) });
+    for (const e of _voLastCaptures || []) if (same(e)) rows.push({ at: e.ts, lane: "capture", ...apiRaw(e) });
+    return rows.filter((x) => x.at).sort((a, b) => Number(a.at) - Number(b.at)).slice(-240).reverse();
+  };
+  async function whatsappOverview(uid) {
+    devOnly(uid);
+    const base = await overview(uid);
+    const chats = chatRows(uid);
+    let temp = null; try { temp = await _devMediaStore.stats(); } catch (e) { temp = { encrypted: true, error: String(e?.message || e) }; }
+    const events = (_waTap.last || []).slice(-80).reverse().map((e) => ({ ...apiRaw(e), rawEvent: e?.jid && e?.id ? publicMessage(uid, e.jid, e.id).rawEvent : null }));
+    return {
+      ...base,
+      chats,
+      groups: chats.filter((x) => x.isGroup),
+      privateChats: chats.filter((x) => !x.isGroup),
+      tap: { startedAt: _waTap.startedAt, types: { ..._waTap.types }, errors: _waTap.captureErrors.slice(-20), events },
+      captures: _voLastCaptures.slice(-30).reverse().map((x) => apiRaw(x)),
+      viewOnceTrace: _voTrace.slice(-80).reverse().map((x) => apiRaw(x)),
+      timeline: timelineFor(uid),
+      encryptedTemp: temp,
+      rawMessageCount: chats.reduce((n, x) => n + Number(x.count || 0), 0),
+    };
+  }
+  async function whatsappMessages(uid, jid, limit = 80) {
+    devOnly(uid);
+    const chat = String(jid || "").trim();
+    if (!chat) throw Error("أرسل JID المحادثة");
+    const rows = _chatLogMod.listMessages(uid, chat, Math.min(200, Math.max(1, Number(limit) || 80))) || [];
+    const info = _chatLogMod.groupInfo(uid, chat) || {};
+    const { sock: _chatSock, ...safeChat } = info;
+    return { jid: chat, chat: safeChat, messages: rows.map((x) => publicMessage(uid, chat, x.id)).reverse(), timeline: timelineFor(uid, chat) };
+  }
+  async function whatsappEvents(uid, { jid = "", id = "", limit = 120 } = {}) {
+    devOnly(uid);
+    const list = (_waTap.last || []).filter((x) => (!jid || _devMediaJid(x?.jid) === _devMediaJid(jid)) && (!id || String(x?.id) === String(id))).slice(-Math.min(300, Math.max(1, Number(limit) || 120))).reverse();
+    return { events: list.map((x) => ({ ...apiRaw(x), rawEvent: x?.jid && x?.id ? publicMessage(uid, x.jid, x.id).rawEvent : null })), timeline: timelineFor(uid, jid || null, id || null), captures: _voLastCaptures.filter((x) => (!jid || _devMediaJid(x?.jid) === _devMediaJid(jid)) && (!id || String(x?.id) === String(id))).map((x) => apiRaw(x)) };
+  }
+  async function whatsappMedia(uid, jid, id) {
+    devOnly(uid);
+    const chat = String(jid || "").trim(), msgId = String(id || "").trim();
+    if (!chat || !msgId) throw Error("JID ومعرّف الرسالة مطلوبان");
+    const cached = await _devMediaStore.get(uid, _devMediaJid(chat), msgId).catch(() => null);
+    if (cached?.buffer?.length) return { buffer: cached.buffer, meta: cached.meta, via: "encrypted-temp" };
+    const full = _chatLogMod.getMessage(uid, chat, msgId);
+    const raw = full?.raw;
+    const info = _viewOnceMod.unwrapViewOnce(raw?.message || raw);
+    if (!raw || !info) return null;
+    const sock = _chatLogMod.sockFor(uid, chat) || sockOf(uid);
+    const dl = await _voDownloadBytes({ sock, msg: raw, jid: chat, id: msgId, userId: uid, info });
+    if (!dl?.buffer?.length) return { meta: { kind: info.kind, mimetype: info.node?.mimetype, errors: dl?.errors || [] }, buffer: null, via: dl?.via || null };
+    const saved = await _devMediaStore.put(uid, _devMediaJid(chat), msgId, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "developer-media" }).catch(() => null);
+    try { _voRamMod.setMedia(chat, msgId, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    return { buffer: dl.buffer, meta: saved || { kind: info.kind, mimetype: info.node?.mimetype, bytes: dl.buffer.length }, via: dl.via || "download", attempts: dl.attempts, errors: dl.errors };
+  }
+  async function whatsappAction(uid, name, payload = {}) {
+    devOnly(uid);
+    const op = String(name || "");
+    // Developer-only recovery control: start a phone-number pairing session
+    // without exposing QR as the fallback requested for View Once testing.
+    if (op === "start-phone-pairing") {
+      const phone = String(payload.phone || "").replace(/\D/g, "");
+      if (!/^\d{7,15}$/.test(phone)) throw Error("رقم الهاتف غير صحيح");
+      await startPairingSession(uid, uid, phone);
+      return { ok: true, message: "بدأ طلب كود الربط", phone: `+${phone}` };
+    }
+    if (op === "refresh-groups") return action(uid, op, payload);
+    if (op === "prune-temp") return { ok: true, result: await _devMediaStore.prune(), stats: await _devMediaStore.stats() };
+    if (op === "clear-temp") { const count = await _devMediaStore.clear(uid); return { ok: true, count, stats: await _devMediaStore.stats() }; }
+    // [v8.97.5] 🎯 السبب الأرجح لـ«صفر رسائل من مجموعة معيّنة»: البوت ليس عضواً
+    // فيها أو أُزيل. القائمة تأتي من مزامنة التاريخ فلا تكفي — نقرأ الأعضاء فعلياً.
+    if (op === "check-group") {
+      const gjid = String(payload?.jid || "").trim();
+      if (!gjid.endsWith("@g.us")) return { ok: false, message: "أرسل jid مجموعة ينتهي بـ @g.us" };
+      const _r = sockResolve(uid);
+      if (!_r.sock || typeof _r.sock.groupMetadata !== "function") {
+        return { ok: false, message: "لا سوكت جاهز — أعد الربط أولاً" };
+      }
+      try {
+        const meta = await _r.sock.groupMetadata(gjid);
+        const meNum = String(_r.sock.user?.id || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+        const parts = meta?.participants || [];
+        const mine = parts.find((p) => String(p?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "") === meNum);
+        return {
+          ok: true,
+          found: true,
+          subject: meta?.subject || null,
+          members: parts.length,
+          botIsMember: Boolean(mine),
+          botIsAdmin: Boolean(mine && (mine.admin === "admin" || mine.admin === "superadmin")),
+          botRole: mine?.admin || (mine ? "member" : null),
+          message: mine
+            ? `البوت عضو (${mine.admin || "عضو عادي"}) — ${parts.length} عضواً`
+            : `⛔ البوت ليس عضواً في هذه المجموعة — لهذا لا تصل رسائلها إطلاقاً`,
+        };
+      } catch (e) {
+        return { ok: false, found: false, message: `تعذّر قراءة المجموعة: ${String(e?.message || e).slice(0, 160)}` };
+      }
+    }
+    // ══════════════════════════════════════════════════════════════════
+    // [PDO-HISTORY v8.98.9] ① طلب جلب الرسائل من الهاتف (History Sync on Demand)
+    // ──────────────────────────────────────────────────────────────────
+    // المشكلة: عندما يتوقف التسليم (جلسة متعبة/شبكة/ضغط) يبقى البوت صامتاً
+    // ولا يعرف أحد ماذا فاته. والانتظار حتى تصل رسالة جديدة قد يطول.
+    //
+    // الحل: Baileys 7 يدعم fetchMessageHistory() الذي يرسل PDO:
+    //   historySyncOnDemandRequest { chatJid, oldestMsgId, onDemandMsgCount }
+    //   peerDataOperationRequestType: HISTORY_SYNC_ON_DEMAND
+    // ⇒ هاتفك المربوط يرد بمزامنة الرسائل القديمة لهذه المحادثة.
+    // ← هذا لا يقرأ ذاكرة الخادم، بل **يطالب هاتفك** بإعادة إرسال التاريخ.
+    // ══════════════════════════════════════════════════════════════════
+    if (op === "fetch-history") {
+      let jid0 = String(payload.jid || "").trim();
+      // [AUTO-JID] لو لم يُحدَّد JID، نختار المحادثة الأكثر نشاطاً تلقائياً
+      // (من سجل الرسائل) — لأن زر لوحة المطور لا يعرف JID مسبقاً.
+      if (!jid0) {
+        try {
+          const cands = _chatLogMod.listChats ? _chatLogMod.listChats(uid, 50) : [];
+          let best = null;
+          for (const c of cands) {
+            const j = String(c?.jid || c?.id || "");
+            if (!/@(?:g\.us|s\.whatsapp\.net)$/.test(j)) continue;
+            const n = Number(c?.count || c?.messages || 0);
+            if (!best || n > best.n) best = { jid: j, n };
+          }
+          if (best) jid0 = best.jid;
+        } catch { }
+      }
+      if (!jid0 || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid0)) {
+        return { ok: false, message: "لم أجد محادثة معروفة. أرسل أي رسالة واتساب أولاً ثم أعد المحاولة، أو حدّد JID يدوياً." };
+      }
+      const sk = _chatLogMod.sockFor(uid, jid0) || sockOf(uid);
+      if (!sk) return { ok: false, message: "لا يوجد سوكت واتساب حي — أعد الربط" };
+      if (typeof sk.fetchMessageHistory !== "function") {
+        return { ok: false, message: "نسخة Baileys لا تدعم fetchMessageHistory" };
+      }
+      const want = Math.min(200, Math.max(1, Number(payload.count) || 50));
+      // نحتاج رسالة مرجعية: الأقدم المعروفة في هذه المحادثة.
+      let oldest = null;
+      try {
+        const known = _chatLogMod.listMessages(uid, jid0, 500) || [];
+        // listMessages تُرجع الأحدث أولاً عادةً؛ نبحث عن الأقدم طابعاً
+        let bestTs = Infinity;
+        for (const x of known) {
+          const ts = Number(x?.key?.messageTimestamp ?? x?.messageTimestamp ?? 0);
+          if (ts > 0 && ts < bestTs) { bestTs = ts; oldest = x; }
+        }
+      } catch { }
+      if (!oldest?.key?.id) {
+        return {
+          ok: false,
+          message: "لا توجد رسالة مرجعية في السجل لهذه المحادثة. أرسل أي رسالة من الهاتف أولاً ثم أعد المحاولة (الهاتف هو من يحدد نقطة البداية).",
+        };
+      }
+      const refTs = Number(oldest.key.messageTimestamp ?? oldest.messageTimestamp ?? Math.floor(Date.now() / 1000));
+      try {
+        const reqId = await sk.fetchMessageHistory(want, oldest.key, refTs);
+        process.stderr.write(`[PDO-HISTORY] طلبنا ${want} رسالة لمحادثة ${String(jid0).slice(0, 24)}… reqId=${String(reqId || "-").slice(0, 24)}\n`);
+        return {
+          ok: true,
+          requested: want,
+          jid: jid0,
+          fromKeyId: oldest.key.id,
+          fromTimestamp: refTs,
+          requestId: reqId || null,
+          message: `أرسلنا طلب جلب ${want} رسالة من هاتفك لهذه المحادثة. واتساب يردّ بالمزامنة عبر socket — راقب السجل بعد ثوانٍ.`,
+        };
+      } catch (e) {
+        return { ok: false, message: `تعذّر إرسال طلب التاريخ: ${String(e?.message || e).slice(0, 200)}` };
+      }
+    }
+    // ② resync حالة التطبيق — يعالج «اتصال سليم لكن لا شيء يتزامن»
+    if (op === "resync-state") {
+      const sk = sockOf(uid);
+      if (!sk) return { ok: false, message: "لا سوكت حي" };
+      if (typeof sk.resyncAppState !== "function") return { ok: false, message: "resyncAppState غير متاح" };
+      try {
+        await sk.resyncAppState(["regular", "regular_high", "regular_low", "critical_block", "critical_unblock_low"], false);
+        return { ok: true, message: "أُعيدت مزامنة حالة التطبيق (5 مجموعات) — قد تُعيد المجموعات/الجهات للظهور" };
+      } catch (e) {
+        return { ok: false, message: `تعذّر: ${String(e?.message || e).slice(0, 160)}` };
+      }
+    }
+    // ③ تشخيص صحة الجلسة: هل المفاتيح سليمة؟ هل السوكت يستقبل؟
+    if (op === "session-health") {
+      const sk = sockOf(uid);
+      const out = { ok: true, socket: !!sk, wsState: null, user: null, keyCounts: {}, silent: null };
+      try { out.wsState = sk?.ws?.readyState ?? null; } catch { }
+      try { out.user = sk?.user ? { id: String(sk.user.id || "").split("@")[0], name: sk.user.name || null } : null; } catch { }
+      try {
+        const fsx = await import("node:fs");
+        const pathx = await import("node:path");
+        const root = pathx.join(process.cwd(), "wa-sessions");
+        const dirs = fsx.existsSync(root) ? fsx.readdirSync(root).filter((d) => fsx.statSync(pathx.join(root, d)).isDirectory()) : [];
+        for (const d of dirs.slice(0, 2)) {
+          const full = pathx.join(root, d);
+          const names = fsx.readdirSync(full);
+          out.keyCounts[d.slice(0, 12)] = {
+            lid: names.filter((n) => n.startsWith("lid-mapping-")).length,
+            preKey: names.filter((n) => n.startsWith("pre-key-")).length,
+            session: names.filter((n) => n.startsWith("session-")).length,
+            senderKey: names.filter((n) => n.startsWith("sender-key-")).length,
+            appState: names.filter((n) => n.startsWith("app-state-sync-key-")).length,
+            total: names.length,
+          };
+        }
+      } catch (e) { out.keyError = String(e?.message || e).slice(0, 120); }
+      try { out.silent = globalThis.__WA_SILENT_AT__ || null; } catch { }
+      // تحذيرات عملية مبنية على أرقام حقيقية
+      const warn = [];
+      for (const [k, v] of Object.entries(out.keyCounts)) {
+        if (v.preKey < 5) warn.push(`${k}: مفاتيح pre-key قليلة (${v.preKey}) — التشفير قد يفشل`);
+        if (v.appState === 0) warn.push(`${k}: لا توجد مفاتيح app-state — المزامنة معطوبة`);
+        if (v.lid === 0) warn.push(`${k}: لا خرائط LID — قد تفشل رسائل العناوين الجديدة`);
+        if (v.session === 0) warn.push(`${k}: لا جلسات تشفير — الرسائل لا تُفك`);
+      }
+      if (out.wsState !== null && out.wsState !== 1) warn.push(`السوكت ليس مفتوحاً (readyState=${out.wsState})`);
+      out.warnings = warn;
+      out.verdict = warn.length === 0 ? "الجلسة تبدو سليمة" : warn.length <= 2 ? "تحذيرات متوسطة" : "الجلسة متضررة — الأرجح تحتاج ربطاً جديداً";
+      return out;
+    }
+    const jid = String(payload.jid || "").trim();
+    if (!jid || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid)) throw Error("اختر محادثة WhatsApp صالحة (JID)");
+    const sock = _chatLogMod.sockFor(uid, jid) || sockOf(uid);
+    if (!sock) throw Error("لا يوجد سوكت واتساب حي لهذه المحادثة");
+    if (op === "send-text") {
+      const text = String(payload.text || "").trim();
+      if (!text || text.length > 4000) throw Error("النص مطلوب وبحد أقصى 4000 حرف");
+      const result = await sock.sendMessage(jid, { text });
+      try {
+        if (result?.key?.id) _chatLogMod.recordMessage(uid, jid, { ...result, key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(uid, jid) });
+      } catch { }
+      _diagPush(_diag.trace, { t: Date.now(), userId: uid, jid, action: "developer-send", stage: "send", message: _diagPreview(text) });
+      return { ok: true, message: "تم إرسال الرسالة", id: result?.key?.id || null };
+    }
+    if (op === "group-info") {
+      if (!jid.endsWith("@g.us") || typeof sock.groupMetadata !== "function") throw Error("معلومات المجموعة غير متاحة لهذا JID");
+      const g = await sock.groupMetadata(jid);
+      return { ok: true, group: { id: g?.id || jid, subject: g?.subject || null, owner: g?.owner || null, creation: g?.creation || null, participants: (g?.participants || []).map((p) => ({ id: p.id, admin: p.admin || null })).slice(0, 1000) } };
+    }
+    const full = _chatLogMod.getMessage(uid, jid, String(payload.id || ""));
+    if (!full?.raw?.key?.id) throw Error("الرسالة غير موجودة في السجل؛ أرسل رسالة جديدة ثم أعد المحاولة");
+    const raw = full.raw;
+    if (op === "resend-media") {
+      const methods = [];
+      let requested = false;
+      const info = _viewOnceMod.unwrapViewOnce(raw.message);
+      if (info?.hasMediaKey && typeof sock.updateMediaMessage === "function") {
+        try { await sock.updateMediaMessage({ key: raw.key, message: raw.message }); methods.push("updateMediaMessage"); requested = true; } catch (e) { methods.push(`updateMediaMessage ✖ ${String(e?.message || e).slice(0, 120)}`); }
+      } else methods.push("updateMediaMessage ⊘ بلا mediaKey");
+      if (typeof sock.requestPlaceholderResend === "function") {
+        try { await sock.requestPlaceholderResend(raw.key); methods.push("requestPlaceholderResend"); requested = true; } catch (e) { methods.push(`requestPlaceholderResend ✖ ${String(e?.message || e).slice(0, 120)}`); }
+      }
+      if (!methods.length) throw Error("السوكت لا يوفر أي طريقة لإعادة الطلب");
+      _voTracePush({ ts: Date.now(), jid, id: raw.key.id, keys: ["<developer-resend>"], vo: methods.join(" | ") });
+      return { ok: requested, methods, message: requested ? "أُرسلت طلبات إعادة الإرسال؛ راقب التتبّع الخام ثم جرّب استخراج الوسيط" : "لم يوفر السوكت طريقة قابلة للتنفيذ لإعادة الطلب" };
+    }
+    if (op === "extract-media") {
+      // قد تكون الرسالة في السجل مجرد placeholder بلا message؛ لا نرفضها
+      // مباشرةً، بل نطلب النسخة الأغنى ثم نجرب جلب التاريخ عند الحاجة.
+      let working = raw;
+      let info = _viewOnceMod.unwrapViewOnce(working.message);
+      const recovery = [];
+      if (!info) {
+        if (typeof sock.requestPlaceholderResend === "function") {
+          try {
+            await sock.requestPlaceholderResend(raw.key, raw);
+            recovery.push("requestPlaceholderResend");
+          } catch (err) {
+            recovery.push(`requestPlaceholderResend ✖ ${String(err?.message || err).slice(0, 160)}`);
+          }
+        }
+        let refreshed = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 10000);
+        if (!refreshed && typeof sock.fetchMessageHistory === "function") {
+          try {
+            await sock.fetchMessageHistory(50, { remoteJid: jid, id: raw.key.id, fromMe: Boolean(raw.key.fromMe) }, Number(raw.messageTimestamp) || Math.floor(Date.now() / 1000));
+            recovery.push("fetchMessageHistory");
+          } catch (err) {
+            recovery.push(`fetchMessageHistory ✖ ${String(err?.message || err).slice(0, 160)}`);
+          }
+          refreshed = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 10000);
+        }
+        if (refreshed) {
+          working = refreshed;
+          info = _viewOnceMod.unwrapViewOnce(working.message);
+          recovery.push("richer-message-arrived");
+        }
+      }
+      if (!info) {
+        return { ok: false, reason: "لم تصل نسخة View Once تحتوي على عقدة الوسائط بعد", recovery, encryptedTemp: await _devMediaStore.stats() };
+      }
+      const sender = working.pushName || working.key?.participant || jid.split("@")[0];
+      let report = await _captureViewOnce({ sock, msg: working, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: sender, botRef, deliver: false, retryTries: 0, force: true });
+      // المسار العملي الافتراضي: إذا لم تنجح المصادر الثلاثة، نطلب النسخة
+      // الأغنى من واتساب ثم نعيد فك الغلاف والتنزيل مرة أخرى تلقائياً.
+      if (!report?.ok) {
+        const resend = await whatsappAction(uid, "resend-media", { jid, id: raw.key.id }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        const retryRaw = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 2500) || working;
+        const retry = await _captureViewOnce({ sock, msg: retryRaw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: retryRaw.pushName || sender, botRef, deliver: false, retryTries: 0, force: true });
+        report = { ...report, automaticResend: resend, retry, recovery };
+        if (!retry?.ok && typeof sock.fetchMessageHistory === "function") {
+          let historyFetch = { ok: false, message: "لم يتوفر جلب التاريخ" };
+          try {
+            await sock.fetchMessageHistory(50, { remoteJid: jid, id: raw.key.id, fromMe: Boolean(raw.key.fromMe) }, Number(raw.messageTimestamp) || Math.floor(Date.now() / 1000));
+            historyFetch = { ok: true, message: "fetchMessageHistory" };
+          } catch (err) { historyFetch = { ok: false, message: String(err?.message || err).slice(0, 160) }; }
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          const historyRaw = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 2500) || working;
+          const historyRetry = await _captureViewOnce({ sock, msg: historyRaw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: historyRaw.pushName || sender, botRef, deliver: false, retryTries: 0, force: true });
+          report = { ...report, historyFetch, historyRetry };
+        }
+      }
+      return { ok: Boolean(report?.ok || report?.retry?.ok || report?.historyRetry?.ok), report, encryptedTemp: await _devMediaStore.stats() };
+    }
+    if (op === "download-media") {
+      const got = await whatsappMedia(uid, jid, String(payload.id || ""));
+      return got ? { ok: Boolean(got.buffer?.length), meta: got.meta, via: got.via, bytes: got.buffer?.length || 0, errors: got.errors || [] } : { ok: false, message: "لا توجد وسائط" };
+    }
+    if (op === "send-cached-media") {
+      const got = await whatsappMedia(uid, jid, String(payload.id || ""));
+      if (!got?.buffer?.length) throw Error("لا توجد بايتات مشفّرة/قابلة للتنزيل لهذه الرسالة");
+      const mime = String(got.meta?.mimetype || "application/octet-stream");
+      const body = mime.startsWith("image/") ? { image: got.buffer, mimetype: mime } : mime.startsWith("video/") ? { video: got.buffer, mimetype: mime } : mime.startsWith("audio/") ? { audio: got.buffer, mimetype: mime } : { document: got.buffer, mimetype: mime, fileName: `diagnostic-${String(payload.id || "media")}.bin` };
+      const result = await sock.sendMessage(jid, body);
+      return { ok: true, message: "أُعيد إرسال الوسيط من الكاش المشفّر", id: result?.key?.id || null };
+    }
+    throw Error("إجراء WhatsApp غير معروف");
+  }
+  async function overview(uid) {
+    devOnly(uid);
+    const d = getProcessingDiagnostics(uid);
+    let pipeline = {}; try { pipeline = (await import('../engine/msg-pipeline.mjs')).getPipelineStats(); } catch { }
+    const user = getUser(uid);
+    const sessionsList = [];
+    try { for (const [k, v] of sessions) { if (!(k === String(uid) || String(k).startsWith(uid + '_') || String(k).startsWith(uid + '+'))) continue; sessionsList.push({ key: k, state: v?.state || null, cancelled: !!v?.cancelled, retries: v?.retries ?? null, readyState: sockState(v?.sock), since: v?.connectedAt || null }); } } catch { }
+    const sock = sockOf(uid);
+    return {
+      ok: true,
+      now: Date.now(),
+      // [v8.97.3] الإصدار ظاهر هنا: كان غائباً فلم نستطع التأكد هل السيرفر
+      // أخذ الكود الجديد أم ما زال على القديم — أضاع ذلك جولة كاملة.
+      bot: { version: (() => { try { return _botVersion(); } catch { return "?"; } })(), pid: process.pid, node: process.version, uptimeSec: Math.round(process.uptime()), rssMB: Math.round(process.memoryUsage().rss / 1048576), startedAt: BOT_START_TS * 1000 },
+      owner: { id: String(uid), name: user?.firstName || null },
+      // [v8.97.4] 🔎 تشخيص السوكتات المتعددة: كان يكتفي بسوكت واحد وينتقل بصمت
+      // لو غيره. إذا وُجد سوكتان لنفس الرقم (إعادة ربط) فقد تُوجَّه رسائل المجموعة
+      // إلى السوكت الميت. نعرض **كل** السوكتات في العملية بحالتها.
+      socket: { state: sockState(sock), hasUser: !!sock?.user?.id, me: String(sock?.user?.id || "").split(":")[0] || null, source: sockResolve(uid).source, found: sockResolve(uid).all.length },
+      allSocks: (() => {
+        try {
+          const r = sockResolve(uid);
+          return (r.all || []).map((x) => ({
+            key: x.key, source: x.source, state: x.state, hasUser: x.hasUser,
+            me: x.me || null,
+          }));
+        } catch { return []; }
+      })(),
+      numbers: (user?.whatsappNumbers || []).map((n) => ({ number: n.number, status: n.status, sessionId: n.sessionId, active: String(n.number || "").replace(/\D/g, "") === String(sock?.user?.id || "").split(":")[0].split("@")[0] })),
+      processing: { paused: d.paused, cutoff: d.cutoff || 0, cutoffAgeMs: d.cutoffAgeMs || 0, incoming: d.incoming, pausedDrops: d.pausedDrops, staleDrops: d.staleDrops, lastIncomingAt: d.lastIncomingAt, lastDropAt: d.lastDropAt },
+      pipeline: { received: pipeline.received || 0, commands: pipeline.commands || 0, notify: pipeline.notify || 0, newsletter: pipeline.newsletter || 0, dropped: pipeline.dropped || 0, handlerErrors: pipeline.handlerErrors || 0, silentSocket: Boolean(pipeline.silentSocket), lastSkip: pipeline.lastSkip || null, lastConn: pipeline.lastConn || null, lanes: pipeline.lanes || null, inflight: pipeline.commandsInflight || 0 },
+      sessions: sessionsList,
+      conn: _diag.conn.slice(-40).reverse(),
+      trace: _diag.trace.slice(-60).reverse()
+    };
+  }
+  async function action(uid, name, payload = {}) {
+    devOnly(uid);
+    // ═══ [v8.98.9] 🔗 توجيه عمليات واتساب المتقدمة ═══
+    // هذه العمليات تعيش في whatsappAction (تحتاج sock + JID + سجل الرسائل)،
+    // بينما أزرار «أدوات الإصلاح» في لوحة المطور تُرسل كل شيء إلى action().
+    // بدون هذا التوجيه يصل name غير معروف ⇒ الصمت أو خطأ غامض.
+    const _WA_OPS = new Set(["fetch-history", "resync-state", "session-health", "check-group", "group-info", "send-text", "resend-media", "refresh-groups"]);
+    if (_WA_OPS.has(String(name))) {
+      try { return await whatsappAction(uid, name, payload); }
+      catch (e) { return { ok: false, message: String(e?.message || e).slice(0, 240) }; }
+    }
+    const sock = sockOf(uid);
+    switch (String(name)) {
+      case "resume": { setMessageProcessingPaused(uid, false); saveUser(uid, { messageProcessingPaused: false }); return { ok: true, message: "تم تشغيل معالجة الرسائل" }; }
+      case "pause": { setMessageProcessingPaused(uid, true); saveUser(uid, { messageProcessingPaused: false }); return { ok: true, message: "تم إيقاف المعالجة (ينتهي التوقف عند إعادة التشغيل)" }; }
+      case "reset-cutoff": { clearMessageCutoff(uid); saveUser(uid, { messageCutoffAt: 0 }); return { ok: true, message: "تم تصفير نقطة القطع؛ الرسائل الجديدة ستُعالج" }; }
+      case "clear-queues": { let n = 0; try { n = _pipelineTeardown ? _pipelineTeardown(String(uid)) : 0; } catch { } return { ok: true, message: `تم إلغاء ${n} مهمة معلّقة` }; }
+      case "clear-dedup": {
+        let n = 0; try { for (const k of [...msgCache.keys()]) if (String(k).startsWith(String(uid))) { msgCache.delete(k); n++; } for (const k of [...userSentMsgCache.keys()]) if (String(k).startsWith(String(uid))) { userSentMsgCache.delete(k); n++; } } catch { }
+        return { ok: true, message: `تم تفريغ ${n} مدخلاً من ذاكرة التكرار` };
+      }
+      case "reconnect": {
+        const dead = [];
+        for (const [k, v] of [...sessions.entries()]) {
+          if (!(k === String(uid) || String(k).startsWith(uid + '_') || String(k).startsWith(uid + '+'))) continue;
+          const st = v?.sock?.ws?.readyState;
+          if (st !== 1 && st !== 0) { dead.push(k); try { _teardownSock(v?.sock, { userId: uid, sessKey: k, reason: "admin-reconnect-dead" }); } catch { } sessions.delete(k); }
+        }
+        try { inMemoryDB.sessions.delete(String(uid)); _numberSocks.delete(String(uid)); } catch { }
+        await reconnectSession(uid, null);
+        return { ok: true, message: `أُعيد توصيل الجلسات${dead.length ? " (نُظّفت " + dead.length + " خانة ميتة)" : ""}` };
+      }
+      case "refresh-groups": {
+        // [WA-SOCK v8.30.0] إصلاح ذاتي: ابحث في كل المخازن قبل إعلان الفشل
+        const _live = sock || sockResolve(uid).sock;
+        if (!_live) throw Error("لا يوجد سوكت واتساب حيّ — اضغط «إعادة توصيل واتساب» ثم «فحص وإصلاح السوكتات»");
+        if (!sock) { try { inMemoryDB.sessions.set(String(uid), _live); } catch { } }
+        const groups = await _live.groupFetchAllParticipating();
+        const count = Object.keys(groups || {}).length;
+        try { inMemoryDB.groupsCache.set(String(uid), Object.values(groups || {}).map((g) => ({ id: g.id, subject: g.subject }))); } catch { }
+        return { ok: true, message: `تم تحديث ${count} مجموعة من واتساب` };
+      }
+      case "send-test": {
+        const to = String(payload.to || "").replace(/\D/g, "");
+        const text = String(payload.text || "✅ رسالة اختبار من لوحة التشخيص").slice(0, 500);
+        if (!/^\d{7,15}$/.test(to)) throw Error("أدخل رقماً دولياً صحيحاً بدون + أو مسافات");
+        if (!sock) throw Error("لا يوجد سوكت واتساب في الذاكرة؛ اضغط إعادة الاتصال أولاً");
+        const res = await sock.sendMessage(to + "@s.whatsapp.net", { text });
+        return { ok: true, message: `تم الإرسال إلى +${to}`, id: res?.key?.id || null };
+      }
+      case "self-check": {
+        const out = [];
+        const _res = sockResolve(uid);
+        out.push({ name: "سوكت واتساب", ok: sockState(sock) === "open", detail: `${sockState(sock)}${_res.source !== "none" ? ` · من ${_res.source}` : " · لم يُعثر عليه في الذاكرة"}` });
+        out.push({ name: "هوية الرقم", ok: !!sock?.user?.id, detail: sock?.user?.id || "غير متاح" });
+        out.push({ name: "المعالجة غير متوقفة", ok: !getProcessingDiagnostics(uid).paused, detail: getProcessingDiagnostics(uid).paused ? "متوقفة" : "تعمل" });
+        out.push({ name: "نقطة القطع", ok: !getProcessingDiagnostics(uid).cutoff, detail: getProcessingDiagnostics(uid).cutoff ? new Date(getProcessingDiagnostics(uid).cutoff).toISOString() : "لا توجد" });
+        if (!sock || typeof sock.groupFetchAllParticipating !== "function") {
+          const keys = _res.all.slice(0, 4).map((x) => `${x.source}:${x.state}`).join(" · ") || "لا شيء";
+          out.push({ name: "قراءة من واتساب", ok: false, detail: `لا يوجد سوكت جاهز (الموجود: ${keys}) — اضغط «إعادة الاتصال» ثم أعد الفحص` });
+        } else {
+          try { const g = await sock.groupFetchAllParticipating(); out.push({ name: "قراءة من واتساب", ok: true, detail: Object.keys(g || {}).length + " مجموعة" }); }
+          catch (e) { out.push({ name: "قراءة من واتساب", ok: false, detail: String(e?.message || e).slice(0, 120) }); }
+        }
+        out.push({ name: "سوكتات في الذاكرة", ok: _res.all.length > 0, detail: _res.all.length ? `${_res.all.length} سوكت · ${_res.all.filter((x) => x.state === "open").length} مفتوح` : "لا يوجد أي سوكت مسجّل" });
+        // [WA-SOCK v8.31.0] هل الجلسة موجودة على القرص؟ (توضيح: المشكلة اتصال لا بيانات)
+        const _disk = diskSessions(uid);
+        const _creds = _disk.keys.filter((k) => k.hasCreds);
+        out.push({ name: "جلسة محفوظة على القرص", ok: _creds.length > 0, detail: _creds.length ? `${_creds.length} جلسة: ${_creds.map((k) => k.key).slice(0, 3).join(" · ")}${_disk.keys.length > 3 ? " …" : ""}` : `لا توجد جلسة محفوظة (${_disk.keys.length} مجلد بلا creds) — اربط الرقم من البوت` });
+        // سوكتات العملية كلها: قد يكون السوكت تحت مفتاح مختلف
+        const _allSocks = _waSockMod.scanAllSocks({ numberSocks: _numberSocks, sessions, memorySessions: inMemoryDB.sessions });
+        out.push({ name: "سوكتات العملية", ok: _allSocks.length > 0, detail: _allSocks.length ? `${_allSocks.length} سوكت (${_allSocks.filter((x) => x.state === "open").length} مفتوح) · مفاتيح: ${_allSocks.slice(0, 3).map((x) => x.key).join(" · ")}` : "لا يوجد أي سوكت في العملية — اضغط «توصيل من الجلسة المحفوظة»" });
+        let p = {}; try { p = (await import('../engine/msg-pipeline.mjs')).getPipelineStats(); } catch { }
+        out.push({ name: "طابور الإشعارات", ok: (p.lanes?.notify?.pending || 0) < 200, detail: `${p.lanes?.notify?.pending || 0} منتظرة / ${p.lanes?.notify?.running || 0} تعمل` });
+        return { ok: true, checks: out, message: out.every((c) => c.ok) ? "كل الفحوصات سليمة" : "توجد فحوصات فاشلة" };
+      }
+      // [WA-SOCK v8.30.0] إصلاح السجل: يبحث عن السوكت الحيّ ويعيد تسجيله في كل الخانات
+      case "rescan-sockets": {
+        let res = sockResolve(uid);
+        // [WA-SOCK v8.31.0] سيرفر برقم واحد: لو السوكت مسجّل بمفتاح آخر نتبنّاه بدل الفشل
+        if (!res.sock) {
+          const all = _waSockMod.scanAllSocks({ numberSocks: _numberSocks, sessions, memorySessions: inMemoryDB.sessions });
+          const open = all.find((x) => x.state === "open") || all[0];
+          if (open) {
+            const adopted = _waSockMod.resolveSockDetailed(open.owner, { numberSocks: _numberSocks, sessions, memorySessions: inMemoryDB.sessions });
+            if (adopted.sock) res = { ...adopted, source: `adopted:${open.source}` };
+          }
+        }
+        if (!res.sock) {
+          const _d = diskSessions(uid);
+          const _hasCreds = _d.keys.some((k) => k.hasCreds);
+          if (_hasCreds) {
+            await reconnectSession(uid, null);
+            return { ok: true, message: `لا سوكت في الذاكرة، لكن هناك ${_d.keys.length} جلسة محفوظة — بدأ الاتصال من الجلسة المحفوظة. انتظر 20 ثانية ثم أعد الفحص.` };
+          }
+          return { ok: false, message: "لا سوكت في الذاكرة ولا جلسة محفوظة على القرص — اربط الرقم من البوت (QR أو رقم)." };
+        }
+        const me = String(res.sock.user?.id || "").split(":")[0];
+        try { inMemoryDB.sessions.set(String(uid), res.sock); } catch { }
+        if (me) {
+          try { inMemoryDB.sessions.set(`${uid}_+${me.replace(/\D/g, "")}`, res.sock); } catch { }
+          try { _registerNumberSock(uid, `+${me.replace(/\D/g, "")}`, res.sock); } catch { }
+          try { setActiveNumberPhone(uid, `+${me.replace(/\D/g, "")}`); } catch { }
+        }
+        try { _waSockMod.registerGlobalSock(uid, me ? `+${me.replace(/\D/g, "")}` : null, res.sock); } catch { }
+        return { ok: true, message: `تم العثور على السوكت (${res.source}) وإعادة ربطه${me ? " — الرقم " + me : ""}` };
+      }
+      // [WA-SOCK v8.31.0] توصيل مباشر من الجلسات المحفوظة على القرص
+      case "auto-connect": {
+        const _d = diskSessions(uid);
+        const _creds = _d.keys.filter((k) => k.hasCreds);
+        if (!_creds.length) return { ok: false, message: `لا توجد جلسة محفوظة لهذا الحساب (${_d.root || "مسار غير معروف"}). اربط الرقم من البوت: QR أو رقم الهاتف.` };
+        await reconnectSession(uid, null);
+        return { ok: true, message: `بدأ الاتصال من ${_creds.length} جلسة محفوظة: ${_creds.map((k) => k.key).join(" · ")} — انتظر ~20 ثانية ثم أعد الفحص.` };
+      }
+      case "clear-trace": { _diag.trace.length = 0; _diag.conn.length = 0; return { ok: true, message: "تم تفريغ سجل التشخيص" }; }
+      default: throw Error("إجراء غير معروف");
+    }
+  }
+  return { overview, action, whatsappOverview, whatsappMessages, whatsappEvents, whatsappMedia, whatsappAction };
+}
+
+async function reportProcessingHealth(bot2,chatId,userId){
+  if(String(userId)!==String(DEVELOPER_ID)){await bot2.sendMessage(chatId,'هذا التقرير للمطور فقط.');return;}
+  try{
+    const d=getProcessingDiagnostics(userId),user=getUser(userId);
+    const sockets=[];
+    try{for(const [k,v] of sessions){if(k===userId||String(k).startsWith(userId+'_')||String(k).startsWith(userId+'+')){const rs=v?.sock?.ws?.readyState;sockets.push(k+(rs===1?' 🟢':rs===0?' 🟡 اتصال جارٍ':rs===undefined?' ⚪ لا سوكت':' 🔴 منقطع'))}}}catch{}
+    const nums=(user.whatsappNumbers||[]).map(n=>n.number+' '+(n.status==='active'?'✅':'⚠️'));
+    const ago=ms=>ms>0?Math.round(ms/1000)+' ثانية':'—';
+    let pipeline={};try{pipeline=(await import('../engine/msg-pipeline.mjs')).getPipelineStats()}catch{}
+    const lines=[
+      '🩺 *تشخيص معالجة الرسائل*',
+      '• معالجة الرسائل: '+(d.paused?'⏸ *متوقفة* — لن يُرد على أي رسالة حتى تشغيلها من زر الاتصال':'✅ تعمل'),
+      '• جلسات واتساب: '+(sockets.length?sockets.join(' · '):'لا توجد')+(nums.length?'\n• الأرقام: '+nums.join(' · '):''),
+      '• آخر رسالة واردة: '+(d.lastIncomingAt?ago(Date.now()-d.lastIncomingAt)+' مضت':'لم تُستقبل أي رسالة منذ التشغيل'),
+      '• رسائل مُستقبَلة: '+d.incoming,
+      '• متجاهَلة بسبب التوقف: '+d.pausedDrops+' · بسبب القَطع: '+d.staleDrops,
+      '• نقطة القطع: '+(d.cutoff?ago(d.cutoffAgeMs)+' مضت':'لا يوجد'),
+      '• الطابور: '+(pipeline.notify!==undefined?`notify ${pipeline.notify||0} · أوامر ${pipeline.commands||0} · مُهمَل ${pipeline.dropped||0}`:'غير متاح'),
+      '• أخطاء معالجات: '+(pipeline.handlerErrors||0),
+    ];
+    if(sockets.length===0)lines.push('\n⚠️ لا توجد جلسة واتساب في الذاكرة: البوت لن يستقبل رسائل. اضغط 🔄 إعادة الاتصال أو أعد الربط.');
+    else if(/🔴|⚪/.test(sockets.join(' ')))lines.push('\n⚠️ السوكت غير متصل فعلياً: اضغط 🔄 إعادة الاتصال (أو انتظر المشرف التلقائي).');
+    else if(d.paused)lines.push('\n🔧 الحل: لوحة الاتصال ← ▶️ تشغيل معالجة الرسائل.');
+    else if(d.incoming===0)lines.push('\n⚠️ لم تُستقبل أي رسالة بعد التشغيل: تحقق من اتصال الرقم ومن أن الرسائل تصل للرقم الصحيح.');
+    else if(d.staleDrops>0&&d.pausedDrops===0)lines.push('\n🔧 تُتجاهل الرسائل لأن وقتها أقدم من نقطة القطع أو من وقت تشغيل البوت؛ اضغط 🧹 تنظيف الرسائل المنتظرة ثم أرسل رسالة جديدة.');
+    await bot2.sendMessage(chatId,lines.join('\n'),{parse_mode:'Markdown',reply_markup:{inline_keyboard:[[{text:'🔗 لوحة الاتصال',callback_data:'menu_connect'}]]}});
+  }catch(e){await bot2.sendMessage(chatId,'تعذر بناء التقرير: '+String(e.message||e).slice(0,300));}
+}
+async function stopServerControlLink(bot2,chatId,userId){
+  if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId))return;
+  await bot2.sendMessage(chatId,'ℹ️ لا يوجد رابط سيرفر مستقل لإيقافه. أوقف لوحة /sc من داخل لوحة السيرفر الموحّدة إذا لزم الأمر.');
+}
+async function revokeDeveloperWeb(bot2,chatId,userId){
+  if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'افتح لوحة المطور من محادثة البوت الخاصة فقط.');return;}
+  developerConsole?.revoke(userId);await bot2.sendMessage(chatId,'🔒 أُلغيت جميع روابط لوحة المطور الحالية. الأوامر التي بدأت مسبقاً قد لا تتوقف.');
 }
 async function sendDevPanel(bot2, chatId, userId) {
   if (userId !== DEVELOPER_ID) {
@@ -301143,7 +306219,25 @@ async function sendDevPanel(bot2, chatId, userId) {
   const totalPts = Array.from(inMemoryDB.users.values()).reduce((s, u3) => s + (u3.points || 0), 0);
   const unreadMsgs = inMemoryDB.devMessages.filter((m) => !m.replied).length;
   const devKeyboard=devMenuKeyboard(inMemoryDB.users.size,stats.running,stats.stopped);
-  if(String(chatId)===String(userId)){try{devKeyboard.inline_keyboard[0]=[{text:'🌐 فتح لوحة المطوّر',url:developerConsole.issue(userId)}]}catch{}}
+  if(String(chatId)===String(userId)) devKeyboard.inline_keyboard.splice(1,0,[{text:"🖥 لوحة السيرفر (دائمة)",callback_data:"dev_servercontrol"}],[{text:"🔄 رابط جديد للوحة المطور",callback_data:"dev_open_web"},{text:"🔒 إلغاء روابط المطور",callback_data:"dev_revoke_web"}]);
+  // الأزرار لا تُبنى إلا من رابط HTTPS الموثّق الحالي؛ لا يوجد fallback محلي.
+  if(String(chatId)===String(userId)){try{
+    const _b=webappBaseUrl();
+    const _k=globalThis.__DEV_KEY__||"";
+    if(_b&&_k){
+      // [v8.55.0] «لوحة المطوّر» تُصدر الرابط كنص عبر callback؛ لا نضع
+      // التوكن في زر URL ولا نُصدر جلسة جديدة أثناء رسم القائمة.
+      const _devReady=Boolean(_b&&_k);
+      const _panel=globalThis.__PANEL_ENTRY__?globalThis.__PANEL_ENTRY__():`${_b}/srv?k=${_k}`;
+      const _panelSafe=(()=>{try{const u=new URL(String(_panel||''));return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&isSafePublicBase(u.origin)}catch{return false}})();
+      devKeyboard.inline_keyboard[0]=[
+        ...( _devReady ? [{text:'🛠 لوحة المطوّر (أرسل الرابط)',callback_data:'dev_open_web'}] : [] ),
+        ...( _panel && _panelSafe ? [{text:'🖥 لوحة السيرفر',url:_panel}] : [] ),
+      ];
+      const _web=webappUrlFor(userId);
+      if(_web)devKeyboard.inline_keyboard.splice(1,0,[{text:'🌐 الويب آب (المجموعات والردود)',url:_web}],[{text:'📊 أدوات رسائل واتساب',url:`${_b}/dev?k=${_k}`}]);
+    } else devKeyboard.inline_keyboard[0]=[{text:'⏳ الرابط العام غير جاهز',callback_data:'home'}];
+  }catch{}}
   await bot2.sendMessage(
     chatId,
     `\u{1F451} *\u0644\u0648\u062D\u0629 \u062A\u062D\u0643\u0645 \u0627\u0644\u0645\u0637\u0648\u0631 v7.0 - GOD MODE*
@@ -301249,6 +306343,18 @@ ${isDev2 ? "\u{1F451} *\u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u
 \u{1F4B0} \u0646\u0642\u0627\u0637\u0643: *${(freshUser.points || 0).toLocaleString()}*
 \u2B50 \u0641\u0626\u062A\u0643: *${TIER_NAMES[freshUser.tier] || "\u0645\u062C\u0627\u0646\u064A"}*
 \u{1F4F1} \u0627\u0644\u0623\u0631\u0642\u0627\u0645: *${(freshUser.whatsappNumbers || []).length}/${freshUser.maxNumbers || 1}*`;
+  const _webUrl=webappUrlFor(userId);
+  // زر الويب آب لا يظهر قبل نجاح فحص HTTPS الحقيقي.
+  const addWebButton=kb=>{
+    try{
+      if(kb&&Array.isArray(kb.inline_keyboard)){
+        kb.inline_keyboard=kb.inline_keyboard.filter(row=>!row.some(b=>/ويب\s*آب|WebApp|web_app|webapp/i.test(String(b&&b.text||''))));
+      }
+    }catch{}
+    const _u=_webUrl;
+    if(!kb||!Array.isArray(kb.inline_keyboard))return kb;
+    if(_u && /^https:\/\//i.test(_u))kb.inline_keyboard.unshift([{text:'🌐 فتح الويب آب',web_app:{url:_u}}]);
+    return kb};
   const displayedWelcome = texts.welcome !== undefined ? getText('welcome',{name:from.first_name||'',points:freshUser.points||0,tier:TIER_NAMES[freshUser.tier]||'مجاني'}) : text;
   // [MULTI-NUM] المستخدم متعدد الأرقام: اعرض قائمة اختيار الرقم النشط أولاً
   const _numsList = freshUser.whatsappNumbers || [];
@@ -301256,11 +306362,11 @@ ${isDev2 ? "\u{1F451} *\u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0627\u0644\u
     const _activeP = getActiveNumberPhone(userId);
     await bot2.sendMessage(chatId, displayedWelcome + `\n\n\u{1F4F2} *\u0627\u062E\u062A\u0631 \u0627\u0644\u0631\u0642\u0645 \u0627\u0644\u0630\u064A \u062A\u0631\u064A\u062F \u0627\u0644\u062A\u062D\u0643\u0645 \u0641\u064A\u0647:*\n\u0643\u0644 \u0623\u0631\u0642\u0627\u0645\u0643 \u062A\u0639\u0645\u0644 \u0645\u0639\u0627\u064B \u2014 \u0627\u0644\u0627\u062E\u062A\u064A\u0627\u0631 \u064A\u062D\u062F\u062F \u0641\u0642\u0637 \u0623\u064A \u0631\u0642\u0645 \u062A\u062F\u064A\u0631\u0647 \u0627\u0644\u0623\u0642\u0633\u0627\u0645.`, {
       parse_mode: texts.welcome !== undefined ? undefined : "Markdown",
-      reply_markup: numbersPickerKeyboard(_numsList, 0, _activeP, (ph) => !!getSockForPhone(userId, ph))
+      reply_markup: addWebButton(numbersPickerKeyboard(_numsList, 0, _activeP, (ph) => !!getSockForPhone(userId, ph)))
     });
     return;
   }
-  await bot2.sendMessage(chatId, displayedWelcome, { parse_mode: texts.welcome !== undefined ? undefined : "Markdown", reply_markup: mainMenuKeyboard(freshUser.points || 0, freshUser.tier, isDev2) });
+  await bot2.sendMessage(chatId, displayedWelcome, { parse_mode: texts.welcome !== undefined ? undefined : "Markdown", reply_markup: addWebButton(mainMenuKeyboard(freshUser.points || 0, freshUser.tier, isDev2)) });
 }
 // [MULTI-NUM] القائمة الرئيسية بعد اختيار رقم — تعرض الرقم النشط وزر التبديل
 async function sendMainMenuWithActive(bot2, chatId, userId) {
@@ -301304,7 +306410,7 @@ async function handleSiteGenCommand(bot2, chatId, text) {
   if (sub === "\u0642\u0627\u0626\u0645\u0629") {
     const sites = listSites();
     if (!sites.length) return bot2.sendMessage(chatId, "\u2139\uFE0F \u0644\u0627 \u062A\u0648\u062C\u062F \u0645\u0648\u0627\u0642\u0639 \u0634\u063A\u0651\u0627\u0644\u0629 \u062D\u0627\u0644\u064A\u0627\u064B");
-    const lines = sites.map((s) => `\u2022 \`${s.code}\` — ${s.siteName} (\u0628\u0648\u0631\u062A ${s.port})`);
+    const lines = sites.map((s) => `\u2022 \`${s.code}\` — ${s.siteName}`);
     return bot2.sendMessage(chatId, `\u{1F4CB} *\u0627\u0644\u0645\u0648\u0627\u0642\u0639 \u0627\u0644\u0634\u063A\u0651\u0627\u0644\u0629 (${sites.length}):*\n\n${lines.join("\n")}`, { parse_mode: "Markdown" });
   }
 
@@ -301491,7 +306597,7 @@ var require_depd = __commonJS({
   "../../node_modules/.pnpm/depd@2.0.0/node_modules/depd/index.js"(exports2, module2) {
     var relative = __require("path").relative;
     module2.exports = depd;
-    var basePath = process.cwd();
+    var basePath = BOT_ROOT;
     function containsNamespace(str, namespace) {
       var vals = str.split(/[ ,]+/);
       var ns = String(namespace).toLowerCase();
@@ -323162,9 +328268,21 @@ async function showConnect2(bot2, chatId, userId) {
   text += "\n\u0627\u062E\u062A\u0631 \u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u0631\u0628\u0637:";
   await bot2.sendMessage(chatId, text, {
     parse_mode: "Markdown",
-    reply_markup: connectMenuKeyboard(nums, user.maxNumbers || 1, user.cleanRestartHours || 0)
+    reply_markup: connectMenuKeyboard(nums, user.maxNumbers || 1, user.cleanRestartHours || 0, !!user.messageProcessingPaused)
   });
 }
+// [v8.98.3] كل بيانات الأزرار التي تعالجها handleLinkingCallback فعلياً.
+// تُبنى تلقائياً من الشروط نفسها، فلا تنسى تحديثها يدوياً.
+const _LINKING_KNOWN = new Set([
+  "menu_connect", "connect_qr", "connect_add", "connect_pairing", "noop",
+  "connect_disconnect", "connect_reconnect", "connect_processing_stop",
+  "connect_processing_start", "connect_clean_restart", "connect_refresh",
+  "connect_cancel_session", "connect_schedule_clean", "connect_cod",
+  "connect_pairing_cancel", "connect_qr_refresh",
+]);
+// prefixes مقبولة دائماً
+const _LINKING_PREFIXES = ["numsel_", "numpage_", "disconnect_", "connect_", "session_"];
+
 async function handleLinkingCallback(bot2, chatId, userId, data) {
   const user = getUser(userId);
   if (data === "menu_connect") {
@@ -323315,6 +328433,23 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     );
     return true;
   }
+  if (data === "session_export") {
+    try { await exportSessionFile(bot2, chatId, userId); } catch (error) {
+      await bot2.sendMessage(chatId, "❌ " + String(error?.message || error).slice(0, 140)).catch(() => { });
+    }
+    return true;
+  }
+  if (data === "session_import") {
+    // [v8.98.3] نُسجّل الحالة حتى يعرف مستلم المستندات أن أي ملف قادم = جلسة،
+    // ويستطيع الردّ بوضوح لو كان الملف غير صالح (بدل الصمت).
+    try { setState(userId, "awaiting_session_import"); } catch { }
+    await bot2.sendMessage(
+      chatId,
+      "📥 *استيراد جلسة*\n\nأرسل الآن ملف الجلسة المضغوط (`.zip`) الذي صدّرته سابقاً — أرسله كـ«ملف» (Document) وليس كصورة.\n\nسأستبدل الجلسة الحالية لنفس الرقم وأعيد الاتصال تلقائياً، وسأخبرك بالنتيجة في كل الأحوال.",
+      { parse_mode: "Markdown", reply_markup: cancelKeyboard() },
+    ).catch(() => { });
+    return true;
+  }
   if (data === "connect_reconnect") {
     // [FIX-MUTEX] منع التنافس مع clean_restart
     if (_reconnectLocks.has(userId)) {
@@ -323333,79 +328468,24 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     return true;
   }
 
-  // [FIX-CLEAN-RESTART v2] إعادة تشغ����ل نظيفة محكمة:
-  // - mutex يمنع التنافس مع connect_reconnect
-  // - يُغلق جميع المفاتيح المرتبطة بالمستخدم (بما فيها userId_+phone)
+  // Stop/resume is independent of the WhatsApp connection and persists across restarts.
+  if (data === "connect_processing_stop" || data === "connect_processing_start") {
+    const pause = data === "connect_processing_stop";
+    // Fence in-flight work and remove pending work before exposing the new state.
+    setMessageProcessingPaused(userId, true);
+    _discardOldMessages(userId);
+    saveUser(userId, { messageProcessingPaused: false });
+    if (!pause) setMessageProcessingPaused(userId, false);
+    await bot2.sendMessage(chatId, pause
+      ? "⏸ تم إيقاف معالجة رسائل واتساب لهذا الحساب. الرسائل أثناء التوقف لن تُعالَج عند التشغيل. اتصال واتساب لم يُفصل.\nℹ️ التوقف ينتهي تلقائياً عند إعادة تشغيل البوت؛ اضغط زر التشغيل لاستئناف المعالجة دون انتظار."
+      : "▶️ تم تشغيل المعالجة من الآن؛ الرسائل الأقدم وثانية التشغيل تُتجاهل. اتصال واتساب لم يُفصل.");
+    await showConnect2(bot2, chatId, userId);
+    return true;
+  }
   if (data === "connect_clean_restart") {
-    if (_reconnectLocks.has(userId)) {
-      await bot2.sendMessage(chatId, "\u23F3 \u0639\u0645\u0644\u064A\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u062A\u0635\u0627\u0644 \u062C\u0627\u0631\u064A\u0629 \u0628\u0627\u0644\u0641\u0639\u0644 — \u0627\u0646\u062A\u0638\u0631 \u062B\u0648\u0627\u0646\u064A...").catch(() => {});
-      return true;
-    }
-    _reconnectLocks.add(userId);
-    try {
-      _discardOldMessages(userId);
-      await bot2.sendMessage(chatId, "\uD83E\uDDF9 \u062C\u0627\u0631\u064A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0646\u0638\u064A\u0641\u0629...\n\u26A0\uFE0F \u0633\u064A\u062A\u0645 \u0625\u063A\u0644\u0627\u0642 \u0627\u0644\u062C\u0644\u0633\u0629 \u0648\u062D\u0630\u0641 \u0627\u0644\u0630\u0627\u0643\u0631\u0629 \u0627\u0644\u0645\u0624\u0642\u062A\u0629 \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u062F\u0648\u0646 \u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0627\u0631\u064A\u062E...");
-
-      // 1. أغلق جميع sockets المرتبطة بالمس��خدم (بما فيها composite keys مثل userId_+phone)
-      const _keysToClose = [];
-      for (const [_k] of inMemoryDB.sessions) {
-        if (_k === userId || _k.startsWith(userId + "_") || _k.startsWith(userId + "+")) {
-          _keysToClose.push(_k);
-        }
-      }
-      for (const _k of _keysToClose) {
-        const _s = inMemoryDB.sessions.get(_k);
-        if (_s) {
-          try { _s.ev?.removeAllListeners?.(); } catch {}
-          try { _s.ws?.terminate?.(); } catch {}
-          try { _s.ws?.close?.(); } catch {}
-          try { _s.end?.(); } catch {}
-        }
-        inMemoryDB.sessions.delete(_k);
-      }
-      logger.info({ userId, closedKeys: _keysToClose.length }, "[clean_restart] closed all sockets");
-
-      // 2. إلغاء أي sessions جارية (كل مفاتيح هذا المستخدم — القديمة والمتعددة)
-      for (const [_sk, _sv] of [...sessions.entries()]) {
-        if (_sk === userId || String(_sk).startsWith(userId + "_")) {
-          _sv.cancelled = true;
-          try { _sv.sock?.ws?.close?.(); } catch {}
-          sessions.delete(_sk);
-        }
-      }
-      // [MULTI-NUM] صفّر سجل سوكتات الأرقام أيضاً — سيعاد بناؤها عند إعادة الاتصال
-      _numberSocks.delete(String(userId));
-
-      // 3. تأخير قصير لضمان إغلاق كامل قبل إعادة الاتصال
-      await new Promise(r => setTimeout(r, 1200));
-
-      // 4. إعادة الاتصال من صفر (ملفات auth موجودة — لا نحتاج QR)
-      await reconnectSession(userId, chatId);
-      // [FIX-CLEAN-VERIFY] تحقق فعلي من نجاح إعادة الاتصال وأخبر المستخدم بالنتيجة
-      // (سابقاً: مع تعدد الأرقام كانت الاستعادة صامتة فيظن المستخدم أن لا شيء حدث)
-      setTimeout(async () => {
-        try {
-          const _nums = getUser(userId).whatsappNumbers || [];
-          const _alive = _nums.filter((n) => !!getSockForPhone(userId, n.number));
-          if (_alive.length > 0) {
-            await bot2.sendMessage(chatId, `\u2705 *اكتمل التشغيل النظيف بنجاح*\n\nالأرقام المتصلة الآن (${_alive.length}/${_nums.length}):\n${_alive.map((n) => `\u{1F7E2} ${n.number}`).join("\n")}`, { parse_mode: "Markdown" }).catch(() => {});
-          } else {
-            await bot2.sendMessage(chatId, "\u26A0\uFE0F لم يكتمل الاتصال بعد التنظيف.\n\nاضغط \u{1F504} إعادة الاتصال للمحاولة مجدداً، أو أعد الربط بالرمز إذا استمرت المشكلة.", {
-              reply_markup: { inline_keyboard: [
-                [{ text: "\u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644", callback_data: "connect_reconnect" }],
-                [{ text: "\u{1F522} \u0631\u0628\u0637 \u0628\u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641", callback_data: "connect_pairing" }]
-              ] }
-            }).catch(() => {});
-          }
-        } catch {}
-      }, 25e3);
-    } catch (_cre) {
-      logger.warn({ err: _cre?.message, userId }, "[clean_restart] error");
-      await bot2.sendMessage(chatId, "\u274C \u0641\u0634\u0644\u062A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u062A\u0634\u063A\u064A\u0644. \u062C\u0631\u0651\u0628 '\u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644' \u0628\u062F\u0644\u0627\u064B.").catch(() => {});
-    } finally {
-      // المفتاح يُزال دائماً حتى عند الفشل
-      _reconnectLocks.delete(userId);
-    }
+    _discardOldMessages(userId);
+    await bot2.sendMessage(chatId, "🧹 تم تنظيف الرسائل المنتظرة وتجاهل القديمة دون فصل واتساب. حالة المعالجة لم تتغير.");
+    await showConnect2(bot2, chatId, userId);
     return true;
   }
   if (data === "connect_refresh") {
@@ -323417,13 +328497,23 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     const _pend = _pendingConnect.get(String(userId));
     if (_pend) { await cancelSession(_pend); _pendingConnect.delete(String(userId)); }
     else await cancelSession(userId); // توافق قديم: جلسة قديمة بمفتاح userId
+    // [FIX-CANCEL-ALL] الإلغاء كان يترك محاولات ربط أخرى (QR/كود) عالقة تعمل وتُرسل QR
+    try {
+      for (const [_k2, _v2] of [...sessions.entries()]) {
+        const _ks = String(_k2);
+        if (_ks === String(userId) || !_ks.startsWith(String(userId) + "_")) continue;
+        if (_v2?.state === "qr_pending" || _v2?.state === "pairing_pending") await cancelSession(_k2);
+      }
+      _pendingConnect.delete(String(userId));
+    } catch { }
     clearState(userId);
     const freshUser = getUser(userId);
     await bot2.sendMessage(chatId, "\u2705 \u062A\u0645 \u0625\u0644\u063A\u0627\u0621 \u0639\u0645\u0644\u064A\u0629 \u0627\u0644\u0631\u0628\u0637", {
       reply_markup: connectMenuKeyboard(
         freshUser.whatsappNumbers || [],
         freshUser.maxNumbers || 1,
-        freshUser.cleanRestartHours || 0
+        freshUser.cleanRestartHours || 0,
+        !!freshUser.messageProcessingPaused
       )
     });
     return true;
@@ -323459,18 +328549,33 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     if (hours > 0) {
       await bot2.sendMessage(chatId,
         `✅ *تم تفعيل الج��ولة*\n\nسيتم تنفيذ تشغيل نظيف ت��قائي��ً *كل ${hours} ساعة*.`,
-        { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(freshUser2.whatsappNumbers || [], freshUser2.maxNumbers || 1, hours) }
+        { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(freshUser2.whatsappNumbers || [], freshUser2.maxNumbers || 1, hours, !!freshUser2.messageProcessingPaused) }
       );
     } else {
       await bot2.sendMessage(chatId,
         "🔕 *تم إيقاف الجدولة التلقائية.*",
-        { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(freshUser2.whatsappNumbers || [], freshUser2.maxNumbers || 1, 0) }
+        { parse_mode: "Markdown", reply_markup: connectMenuKeyboard(freshUser2.whatsappNumbers || [], freshUser2.maxNumbers || 1, 0, !!freshUser2.messageProcessingPaused) }
       );
     }
     return true;
   }
 
-  return false;
+  // ═══ [v8.98.3] 🔴 شبكة الأزرار — إصلاح «أضغط فلا يحدث أي شيء» ═══
+  // handleLinkingCallback دالة واحدة طويلة بعشرات الشروط، ولم يكن هناك ردّ
+  // احتياطي. فإذا لم يطابق الحدث أي شرط (زر أُضيف ولم يُوصَّل، أو نُسي، أو
+  // تغيّر نصه) كان الحدث يسقط **بصمت تام**: لا رسالة، لا خطأ، لا سجل.
+  // وهذا بالضبط ما كان يحدث لزرّي «تصدير الجلسة» و«استيراد جلسة».
+  // الآن: لا صمت. أي حدث غير معروف يُبلَّغ عنه فوراً.
+  try { logger.warn({ data, userId }, "[LINKING] callback بلا معالج — رُدّ عليه بدل الصمت"); } catch { }
+  if (data.startsWith("session_")) {
+    await bot2.sendMessage(
+      chatId,
+      `⚠️ زر «${data === "session_export" ? "تصدير الجلسة" : "استيراد جلسة"}» غير موصول في هذا الإصدار.\n\nأرسل /start ثم افتح «قسم الربط» من جديد، أو أبلغ المطوّر بهذه الرسالة.`,
+    ).catch(() => { });
+    return true;
+  }
+  await bot2.sendMessage(chatId, "⚠️ هذا الزر لم يعد معروفاً — أرسل /start وافتح القسم من جديد.").catch(() => { });
+  return true;
 }
 
 // src/bot/handlers/callbacks.ts
@@ -324145,6 +329250,13 @@ ${sock ? "\u2705 \u0648\u0627\u062A\u0633\u0627\u0628 \u0645\u062A\u0635\u0644" 
     );
     return;
   }
+  if(data === 'msgs_bcast_confirm' || data === 'msgs_bcast_cancel') {
+    const pending=getState(userId);
+    if(pending?.state!=='awaiting_msgs_broadcast_confirm'){await bot2.sendMessage(chatId,'المعاينة غير متاحة أو انتهت صلاحيتها.');return;}
+    clearState(userId);
+    if(data==='msgs_bcast_cancel'){await bot2.sendMessage(chatId,'تم إلغاء الإرسال.');return;}
+    try{const {confirmMessagesBroadcast}=await import('./handlers/state-switch-handler.mjs');const result=await confirmMessagesBroadcast(userId,pending.data?.id);await bot2.sendMessage(chatId,`اكتمل الإرسال: ${result.sent} ناجح، ${result.failed} فشل.`)}catch(e){await bot2.sendMessage(chatId,'تعذر الإرسال: '+e.message)}return;
+  }
   if (data === "msgs_bcast_contacts" || data === "msgs_bcast_groups" || data === "msgs_bcast_all" || data === "msgs_bcast_custom") {
     const sock = inMemoryDB.sessions.get(userId);
     if (!sock) {
@@ -324170,7 +329282,8 @@ _(\u064A\u0645\u0643\u0646 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 {name})_`,
     return;
   }
   if (data === "msgs_bcast_stats") {
-    const stats = user.bulkStats || { sent: 0, failed: 0, total: 0 };
+    const last = user.lastBroadcastStats;
+    const stats = last ? {...last,total:last.sent+last.failed} : user.bulkStats || { sent: 0, failed: 0, total: 0 };
     await bot2.sendMessage(
       chatId,
       `\u{1F4CA} *\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0627\u0644\u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u062C\u0645\u0627\u0639\u064A*
@@ -324334,9 +329447,15 @@ _\u0627\u0636\u063A\u0637 \u0644\u0646\u0633\u062E\u0647 \u0623\u0648 \u0625\u06
     );
     return;
   }
+  if(data.startsWith('msgs_tmpl_send_')){
+    const idx=Number(data.slice('msgs_tmpl_send_'.length)),tmpl=(user.msgTemplates||[])[idx];
+    if(!Number.isInteger(idx)||idx<0||!tmpl){await bot2.sendMessage(chatId,'القالب غير موجود.');return;}
+    setState(userId,'awaiting_msgs_template_recipient',{content:tmpl.content});await bot2.sendMessage(chatId,'أرسل رقم المستلم مع رمز الدولة لإرسال القالب.');return;
+  }
   if (data.startsWith("msgs_tmpl_del_")) {
     const idx = parseInt(data.replace("msgs_tmpl_del_", ""));
-    const templates = user.msgTemplates || [];
+    const templates = [...(user.msgTemplates || [])];
+    if(!Number.isInteger(idx)||idx<0||idx>=templates.length){await bot2.sendMessage(chatId,"القالب غير موجود.");return;}
     templates.splice(idx, 1);
     saveUser(userId, { msgTemplates: templates });
     await bot2.sendMessage(chatId, "\u2705 \u062A\u0645 \u062D\u0630\u0641 \u0627\u0644\u0642\u0627\u0644\u0628");
@@ -324395,7 +329514,8 @@ ${qrs.length > 0 ? qrs.slice(0, 5).map((q2) => `\u26A1 /${q2.trigger} \u2192 "${
   }
   if (data.startsWith("msgs_qr_del_")) {
     const idx = parseInt(data.replace("msgs_qr_del_", ""));
-    const qrs = user.quickReplies || [];
+    const qrs = [...(user.quickReplies || [])];
+    if(!Number.isInteger(idx)||idx<0||idx>=qrs.length){await bot2.sendMessage(chatId,"الرد غير موجود.");return;}
     qrs.splice(idx, 1);
     saveUser(userId, { quickReplies: qrs });
     await bot2.sendMessage(chatId, "\u2705 \u062A\u0645 \u062D\u0630\u0641 \u0627\u0644\u0631\u062F \u0627\u0644\u0633\u0631\u064A\u0639");
@@ -324557,7 +329677,17 @@ init_database();
 init_state();
 init_keyboards();
 async function handleAiCallback2(bot2, chatId, userId, data) {
-  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, init_ai_manager, ai_manager_exports });
+  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, hasNvidiaKey, getUserSelectedModel, init_ai_manager, ai_manager_exports, inMemoryDB, getSock: (uid) => _metaAiSock(uid), freeAiReply: (uid, prompt, text) => _freeAiReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), aiHealth: (uid) => _aiHealth(uid),
+    // [META-ASSISTANT v8.36.0] إدارة محادثة المساعد من اللوحة
+    assistantStatus: (uid) => { try { return _metaAssistantMod.assistantStatus(uid); } catch { return null; } },
+    assistantReset: (uid) => { try { return _metaAssistantMod.resetAssistant(uid); } catch { return { ok: false }; } },
+    assistantSetManual: (uid, value) => { try { return _metaAssistantMod.setManualAssistant(uid, value); } catch { return { ok: false }; } },
+    assistantProbe: async (uid) => {
+      const sock = _metaAiSock(String(uid));
+      if (!sock) return { ok: false, reason: "no-sock" };
+      const jid = await _ensureAssistantChat(String(uid), sock, { budgetMs: 7000, allowProbe: false });
+      return jid ? { ok: true, jid } : { ok: false, reason: "no-reply", candidates: _metaAssistantJids(String(uid)) };
+    } });
   return _aiMod.handleAiCallback2(bot2, chatId, userId, data);
 }
 // src/bot/features/groups/index.ts — فُصِل في dist/groups.mjs [PATCH_GROUPS_SPLIT_APPLIED]
@@ -324565,7 +329695,10 @@ init_database();
 init_state();
 init_keyboards();
 async function handleGroupsCallback(bot2, chatId, userId, data) {
-  _groupsMod.setDeps({ getUser, setState, cancelKeyboard, inMemoryDB });
+  _groupsMod.setDeps({ getUser, setState, cancelKeyboard, inMemoryDB,
+    // [META-AI] بديل مجاني لمفتاح NVIDIA في النشر التلقائي (مقتطف بالذكاء)
+    metaAiReply: async (uid, systemPrompt, text) => _freeAiReply(uid, systemPrompt, "المستخدم", text, `autopost_${uid}`),
+  });
   return _groupsMod.handleGroupsCallback(bot2, chatId, userId, data);
 }
 // src/bot/handlers/callbacks.ts
@@ -324785,26 +329918,8 @@ async function handleCallback(bot2, query) {
   return _cbHandlerMod.handleCallback(bot2, query);
 }
 async function showHelp(bot2, chatId, userId, user, isDev2) {
-  const { helpKeyboard } = await Promise.resolve().then(() => (init_keyboards(), keyboards_exports));
-  await bot2.sendMessage(
-    chatId,
-    `\u2753 *\u0627\u0644\u0645\u0633\u0627\u0639\u062F\u0629*
-
-\u{1F4F1} *\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629:*
-/start \u2014 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629
-/link \u2014 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628
-/autoreply \u2014 \u0627\u0644\u0631\u062F\u0648\u062F \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629
-/groups \u2014 \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0627\u062A
-/persons \u2014 \u0627\u0644\u0623\u0634\u062E\u0627\u0635
-/schedule \u2014 \u062C\u062F\u0648\u0644\u0629 \u0631\u0633\u0627\u0626\u0644
-/status \u2014 \u0627\u0644\u062D\u0627\u0644\u0627\u062A
-/points \u2014 \u0627\u0644\u0646\u0642\u0627\u0637
-/security \u2014 \u0627\u0644\u0623\u0645\u0627\u0646
-/ai \u2014 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A
-
-\u{1F4AC} *\u0627\u0644\u062F\u0639\u0645:* \u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0627\u0644\u0645\u0637\u0648\u0631 \u0639\u0628\u0631 "\u0631\u0633\u0627\u0644\u0629 \u0644\u0644\u0645\u0637\u0648\u0631"`,
-    { parse_mode: "Markdown", reply_markup: helpKeyboard ? helpKeyboard() : mainMenuKeyboard(user.points || 0, user.tier, isDev2) }
-  );
+  // [HELP-CENTER v8.29.0] نفس الدليل التفاعلي
+  return handleHelp(bot2, chatId, userId);
 }
 async function showInfo2(bot2, chatId, userId, user, isDev2) {
   const { TIER_NAMES: TIER_NAMES2 } = await Promise.resolve().then(() => (init_constants(), constants_exports));
@@ -325029,28 +330144,130 @@ var BOT_COMMANDS = [
   { command: "lookup", description: "\u{1F50D} \u0628\u062D\u062B \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0631\u0642\u0645 \u0647\u0627\u062A\u0641" },
   { command: "evil", description: "\u{1F608} \u0627\u0644\u0645\u064A\u0632\u0627\u062A \u0627\u0644\u062E\u0627\u0635\u0629 (\u0645\u064A\u0632\u0627\u062C \u0641\u0642\u0637)" }
 ];
-async function startBot() {
-  // [FIX-TOKEN-CHANGE] قراءة التوكن المحفوظ من data/telegram_token.json أولاً
-  let savedToken = "";
-  try {
-    const { readFileSync } = await import("fs");
-    const raw = readFileSync("data/telegram_token.json", "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed?.token && parsed.token.match(/^\d{8,12}:[\w-]{35,}$/)) {
-      savedToken = parsed.token;
-      process.env.TELEGRAM_BOT_TOKEN = savedToken;
+// [FIX-TG v8.92.4] 🐞 سبب «البوت صار ما يشتغل في تلجرام»:
+// v8.92.3 أخرجت data/telegram_token.json من git (لحماية القنوات)، فسحبُ
+// التحديث **حذف الملف من السيرفر**. هنا كان السقوط على توكن مدمج يعود
+// لبوت آخر (@gsguuje_bot) — فيبدو البوت حياً لكنه لا يقرأ رسائلك إطلاقاً،
+// بلا أي رسالة خطأ. القاعدة الآن: **لا توكن مدمج أبداً**، وإن ضاع التوكن
+// نُبلّغ بصوت عالٍ بدل تشغيل بوت غريب.
+const _TG_TOKEN_RE = /^\d{8,12}:[\w-]{35,}$/;
+// ═══ [v8.98.9] 🔴 الترتيب الحرج — bot-data أولاً ═══
+// المشكلة: data/ داخل المشروع ويُمحى عند كل إعادة تشغيل (index.js يعيد التنزيل).
+// كان ترتيب القراءة يبدأ بـ data/ فتُقرأ نسخة قديمة/مُستعادة من git،
+// والتوكن الجديد في bot-data (خارج المشروع) يُهمَل ⇒ «غيّرت التوكن ولم يتغيّر».
+// الآن: bot-data أولاً (خارج المشروع، لا يُمحى)، ثم data/ كاحتياطي.
+const _TG_TOKEN_CANDIDATES = () => [
+  __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
+  __botRootJoin(BOT_ROOT, "data", "telegram_token.json"),
+  __botRootJoin(BOT_ROOT, "data", "telegram_token.json.bak"),
+];
+async function _readTelegramToken() {
+  const { readFileSync, existsSync } = await import("fs");
+  const _scan = [];
+  for (const file of _TG_TOKEN_CANDIDATES()) {
+    try {
+      if (!existsSync(file)) { _scan.push(`❌ مفقود: ${file}`); continue; }
+      let parsed;
+      try { parsed = JSON.parse(readFileSync(file, "utf8")); }
+      catch (e) { _scan.push(`❌ JSON تالف: ${file} (${e.message})`); continue; }
+      const t = String(parsed?.token || "").trim();
+      if (!t) { _scan.push(`❌ بلا حقل token: ${file}`); continue; }
+      if (!_TG_TOKEN_RE.test(t)) { _scan.push(`❌ صيغة غير صالحة (طول ${t.length}): ${file}`); continue; }
+      _scan.push(`✅ صالح: ${file}`);
+      try { process.stderr.write("\n[TOKEN-SCAN] " + _scan.join("\n[TOKEN-SCAN] ") + "\n"); } catch { }
+      return { token: t, from: file };
+    } catch (e) {
+      _scan.push(`❌ خطأ قراءة: ${file} (${e?.message || e})`);
     }
-  } catch {}
-  const token = savedToken || process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+  }
+  try { process.stderr.write("\n[TOKEN-SCAN] فُحصت كل المسارات:\n[TOKEN-SCAN] " + (_scan.join("\n[TOKEN-SCAN] ") || "(لا مسارات)") + "\n"); } catch { }
+  return { token: "", from: null };
+}
+async function _writeTelegramToken(token) {
+  try {
+    const { writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } = await import("fs");
+    const dir = __botRootJoin(BOT_ROOT, "data");
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const body = JSON.stringify({ token, savedAt: new Date().toISOString() }, null, 2);
+    for (const file of _TG_TOKEN_CANDIDATES().slice(0, 2)) {
+      try {
+        const tmp = `${file}.tmp-${process.pid}`;
+        writeFileSync(tmp, body, "utf8");
+        renameSync(tmp, file);
+      } catch { try { writeFileSync(file, body, "utf8"); } catch { } finally { try { unlinkSync(`${file}.tmp-${process.pid}`); } catch { } } }
+    }
+    return true;
+  } catch { return false; }
+}
+
+async function startBot() {
+  // [FIX-TG v8.92.4] قراءة التوكن من الملف أو نسخته الاحتياطية أو البيئة — بلا توكن مدمج
+  const _found = await _readTelegramToken();
+  const savedToken = _found.token;
+  if (savedToken) process.env.TELEGRAM_BOT_TOKEN = savedToken;
+  const token = savedToken || String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!_TG_TOKEN_RE.test(token)) {
+    // لا توكن صالح ⇒ لا نُشغّل بوتاً آخر بالخطأ. نُبلّغ ونكمل بقية الخدمات.
+    try {
+      logger.error("[TELEGRAM] ⛔ لا يوجد توكن بوت صالح — لن يبدأ تيليجرام.");
+      process.stderr.write(
+        "\n[TELEGRAM] ⛔ لا يوجد توكن بوت تيليجرام صالح.\n" +
+        "   الملف المطلوب (بأولوية): bot-data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
+        "   المسارات المفحوصة:\n" +
+        _TG_TOKEN_CANDIDATES().map((f, i) => `     ${i + 1}. ${f}`).join("\n") + "\n" +
+        "   لن يبدأ البوت بدل منك ببوت آخر. أرسل /start للبوت الآخر أو أعد ربط توكنك.\n\n"
+      );
+    } catch { }
+    return false;
+  }
   await connectDatabase();
   bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true } });
   setBotRef(bot);
+  // [v8.51.0] مرجع لتيليجرام يستخدمه الويب آب (إرسال البروفايل من بطاقة العضو)
+  import("./lib/tg-send.mjs").then((m) => m.setTgBot(bot)).catch(() => {});
   // [PATCH_FORWARD_INIT_FIX] تهيئة forward.mjs فور إنشاء البوت — بدلاً من الانتظ��ر لأول رسالة واتساب
   // بدون هذ��: _bot=null داخل forward.mjs → handleForwardCallback ترجع false عند كل ضغطة على قسم التحويل
   import('./forward.mjs').then(({ initForward }) => initForward(bot)).catch(() => {});
   // [NEW-FEATURE-SITEGEN] تزويد أداة المواقع المؤقتة بمرجع البوت لإعادة توجيه بيانات النماذج للمحادثة
   import('./site-generator.mjs').then(({ setSiteGeneratorBot }) => setSiteGeneratorBot(bot)).catch(() => {});
-  setTimeout(() => {
+  setTimeout(async () => {
+    // [RAM-HYGIENE] احذف مجلدات الربط غير المكتملة قبل الاستعادة — وإلا فُتح سوكت لكل واحدة
+    try { await _pruneJunkSessionDirs("boot"); } catch { }
+    // ═══ [v8.98.9] 🧹 تنظيف الحجر الصحي عند كل إقلاع (47,499 ملف / 189MB) ═══
+    try { _pruneQuarantine(WA_SESSIONS_ROOT, 2); } catch { }
+    try { _startSessionHygiene(); } catch { }
+    // ═══ [v8.98.9] 🛡️ حرس البيانات الدائمة — علاج «القنوات والصور تُحذف» ═══
+    //
+    // القياس: bot-data/ وdata/auto-reply-media/ وdata/channel-images/ كلها
+    // في .gitignore (0 ملف في git) ⇒ أي إعادة بناء للمجلد تمسحها بلا استعادة.
+    // وbackup-areas ينسخ حقول JSON فقط — لا ملفات وسائط.
+    //
+    // الحل: لقطة مضغوطة (gzip) لكل المجلدات المحمية كل 30 دقيقة، تُحفظ في
+    // data/persist-backups (خارج المجلدات المحمية نفسها)، مع استعادة تلقائية
+    // إن وُجد أحد المجلدات فارغاً بعد إقلاع.
+    try {
+      const _pg = await import("../services/persist-guard.mjs");
+      const _root = BOT_ROOT;
+      // ① استعادة تلقائية: إن كان bot-data فارغاً أو مفقوداً وثمة لقطة ⇒ نستعيد
+      try {
+        const _fs = await import("node:fs");
+        const _bd = __botRootJoin(_root, "bot-data");
+        const _empty = !_fs.existsSync(_bd) || _fs.readdirSync(_bd).filter((n) => !n.startsWith("persist-backups")).length === 0;
+        if (_empty) {
+          const _latest = _pg.latestSnapshotOnDisk();
+          if (_latest) {
+            const _buf = _fs.readFileSync(_latest);
+            const _res = _pg.restoreSnapshot(_buf, { rootDir: _root });
+            process.stderr.write("[PERSIST-GUARD] 🔄 استعادة تلقائية: " + _res.written + " ملف من " + _latest.split("/").pop() + "\n");
+            try { logger.warn({ restored: _res.written, files: _res.files }, "[PERSIST-GUARD] استعادة تلقائية بعد فقدان البيانات"); } catch { }
+          } else {
+            process.stderr.write("[PERSIST-GUARD] bot-data فارغ ولا لقطة — سيبدأ من جديد\n");
+          }
+        }
+      } catch (e) { process.stderr.write("[PERSIST-GUARD] تعذّرت الاستعادة: " + String(e?.message || e).slice(0, 100) + "\n"); }
+      // ② تشغيل الحرس الدوري
+      globalThis.__PERSIST_GUARD__ = _pg.startPersistGuard({ rootDir: _root, intervalMs: 30 * 60 * 1000, keep: 5, logger });
+    } catch (e) { try { logger.warn({ e }, "[PERSIST-GUARD] تعذّر التشغيل"); } catch { } }
     restoreAllSessions().catch((err) => logger.error({ err }, "Session restore failed"));
   }, 5e3);
   await bot.setMyCommands(BOT_COMMANDS).catch(() => {
@@ -325082,6 +330299,8 @@ async function startBot() {
       logger.error({ err }, "Watchdog restart failed");
     }
   });
+  // [NO-DISK v8.41.0] لا رسائل ولا وسائط محفوظة على السيرفر: نمسح بقايا النسخ السابقة مرة واحدة عند الإقلاع
+  try { const _wiped = _rcStoreMod.wipeMedia(); if (_wiped) logger.info({ removed: _wiped }, "[NO-DISK] حُذفت ملفات وسائط قديمة من القرص"); } catch { }
   startKeepalive();
   // ── Phase 3: تهيئة الراوتر والمنتقل [PATCH_ROUTER_INIT_APPLIED] ─────────────────────────
   _routerMod.setDeps({ logger });
@@ -325123,6 +330342,7 @@ async function startBot() {
 
   _documentHandlerMod.setDeps({
     DEVELOPER_ID,
+    _sessionImport: (bot2, msg2, buffer) => importSessionFile(bot2, msg2.chat.id, String(msg2.from?.id), buffer),
     _getState:    () => (init_state(), state_exports),
     _getAutoReply: () => (init_auto_reply(), auto_reply_exports),
     saveAutoReply
@@ -325142,6 +330362,11 @@ async function startBot() {
   // ── [PATCH_PHASE6_FIX] تعريف المتغيرا�� الناقصة من _p5TxtDeps ──────────��─────────────────────
   const _botInfo = await bot.getMe().catch(() => ({}));
   BOT_USERNAME = _botInfo.username || '';
+  // [v8.98.11] هوية البوت الحيّ — يُقارن عند تغيير التوكن لتحذير المطوّر
+  try {
+    globalThis.__CURRENT_BOT_ID__ = String(_botInfo.id || "");
+    process.stderr.write("[TG-IDENT] \u{1F916} البوت الحالي: @" + (_botInfo.username || "?") + " (id " + (_botInfo.id || "?") + ")\n");
+  } catch { }
   const DEVELOPER_NAME = _botInfo.first_name || '\u0627\u0644\u0645\u0637\u0648\u0651\u0631';
   // ── Phase 5: Text & Callback Handlers Extraction [PATCH_PHASE5_HANDLERS_EXTRACTED] ──────────────
   {
@@ -325158,6 +330383,11 @@ async function startBot() {
       replyTargetKeyboard, personsMenuKeyboard,
       callsMenuKeyboard, securityMenuKeyboard, bridgeMenuKeyboard,
       scheduleMenuKeyboard,
+      // [FREE-AI-DEPS v8.34.0] كان النشر التلقائي بالذكاء وقسم المطوّر يطلبان مفتاح API
+      // لأن هذه الدوال لم تُمرَّر لأي handler من registry (WEB). الآن متاحة للجميع.
+      metaAiReply: async (uid, systemPrompt, text) => _freeAiReply(uid, systemPrompt, "المستخدم", text, `autopost_${uid}`),
+      freeAiReply: async (uid, systemPrompt, senderName, text, key) => _freeAiReply(uid, systemPrompt, senderName || "المستخدم", text, key || `free_${uid}_${Date.now()}`),
+      hasFreeAi: () => true,
       // [PATCH_PHASE6] Bundle-internal functions needed by state-switch-handler
       addPoints, saveAutoReply,
       triggerTypeKeyboard, replyScopeKeyboard, personChatKeyboard, getContacts,
@@ -325175,6 +330405,10 @@ async function startBot() {
       _mod_phone_lookup:     () => { init_phone_lookup();     return phone_lookup_exports;     },
       _mod_search_utils:     () => { init_search_utils();     return search_utils_exports;     },
       _mod_status:           () => { init_status();           return status_exports;           },
+      // [VIEW-ONCE v8.37.0] استخراج «عرض مرة واحدة» وإرساله من محادثة تيليجرام مباشرة
+      peekViewOnce: async (uid, query, bot, chatId) => _peekViewOnce(uid, query, bot, chatId),
+      viewOnceCommand: (uid, arg) => _viewOnceCommand(uid, arg),
+      viewOnceDebug: async (uid) => _voDebugText(uid),
     };
 
     // ── deps الـ text-handler ──────────────────────────────────────────────────
@@ -325183,6 +330417,7 @@ async function startBot() {
       BOT_USERNAME, DEVELOPER_NAME, TIER_NAMES, setDynamicPrice,
       // Command handlers (defined later in index.mjs but hoisted as functions)
       handleStart, handleHelp, showConnect, handleLinkQr, handleLinkNumber,
+      showMyMsgsCommands, toggleMyMsgsCommand, toggleAllMyMsgsCommands,
       handleAddReply2, showPoints, showFeatures, handleNumbersMenu, handleAiMenu,
       showReplies2, handleNumberStateInput, handleAutoReplyTextInput,
       handleGithubTextInput2: handleGithubTextInput, handleGroupsTextInput, handleStatusTextInput2: handleStatusTextInput,
@@ -325198,9 +330433,45 @@ async function startBot() {
     };
 
     // ── deps الـ callback-handler ─────────────────────────────────────────────
+    // ═══ [v8.98.9] 🔴 السبب الجذري لعطل «الأزرار لا تعمل و/start يعمل» ═══
+    //
+    // system-handler (cbOrder=1) يطلب من _deps:
+    //   handleStart · handleHelp · showConnect · handleLinkQr · handleLinkNumber
+    //   · showHelp · showInfo2 · showMyMsgsCommands · viewOnceCommand
+    //   · toggleMyMsgsCommand · toggleAllMyMsgsCommands · handleBuyMizajStars
+    //   · handleMsgToDev · getWelcomeText · mainMenuKeyboard ...
+    //
+    // وlinking-handler (cbOrder=2) يطلب:
+    //   showConnect · handleLinkQr · handleLinkNumber · handleLinkingCallback
+    //
+    // لكن _p5CbDeps كانت تنسخ _p5CommonDeps التي **لا تحتوي أي منها**!
+    // ⇒ كل handleCallback يرمي "TypeError: _deps.X is not a function"
+    // ⇒ dispatchCallback يبتلعه (recordError ← _logger كان no-op)
+    // ⇒ **لا شيء يحدث، لا رسالة، لا خطأ، لا سجل** — بالضبط ما تراه.
+    //
+    // والدليل: _p5TxtDeps يحوي هذه الدوال صراحةً ⇒ /start و/link يعملان.
+    //
+    // الإصلاح: نُضيف لكل ما تحتاجه الوحدات المسجَّلة في cb.
     const _p5CbDeps = {
       ..._p5CommonDeps,
       logger,
+      // Navigation & menus المطلوبة من system-handler (cbOrder=1)
+      handleStart, handleHelp, showHelp, showInfo2,
+      showConnect, handleLinkQr, handleLinkNumber,
+      showMyMsgsCommands: typeof showMyMsgsCommands !== "undefined" ? showMyMsgsCommands : undefined,
+      toggleMyMsgsCommand: typeof toggleMyMsgsCommand !== "undefined" ? toggleMyMsgsCommand : undefined,
+      toggleAllMyMsgsCommands: typeof toggleAllMyMsgsCommands !== "undefined" ? toggleAllMyMsgsCommands : undefined,
+      viewOnceCommand: (uid, arg) => _viewOnceCommand(uid, arg),
+      // دستورات أخرى تطلبها الوحدات
+      showFeatures: typeof showFeatures !== "undefined" ? showFeatures : undefined,
+      handleNumbersMenu: typeof handleNumbersMenu !== "undefined" ? handleNumbersMenu : undefined,
+      // [v8.98.9] ai-handler يطلب handleAiMenu وhandleAiCallback2
+      handleAiMenu,
+      handleAiCallback2,
+      groupWorldServiceOverride: null,
+      // [v8.98.9] ما تطلبه الوحدات الأخرى ولم يكن مُمرَّراً
+      reportsMenuKeyboard, statusMenuKeyboard, groupsMenuKeyboard,
+      handleNumbersCallback, handleGroupsCallback,
       // Callback sub-handlers (functions defined in index.mjs)
       handleMsgsCallback, handleMyMsgsCallback, handleLinkingCallback,
       handleNumbersCallback, handleNumberCallback,
@@ -325210,17 +330481,42 @@ async function startBot() {
       handleAiCallback, handleAiCallback2, handleGroupsCallback, handleGroupsV2,
       handleStatusCallback,
       handleDevTexts, handleDevChannels, handleDevKeepalive,
-      handleDevTextCallback, handleDevChannelsCallback, handleDevCallback, openDeveloperWeb,
+      handleDevTextCallback, handleDevChannelsCallback, handleDevCallback, openDeveloperWeb, revokeDeveloperWeb, showServerControlMenu, openServerControl, stopServerControlLink, sendServerControlLinkText, reportProcessingHealth,
       handleBulkPoints, handleEvilFeature, handleDevEconomy, handleDevInbox,
       showHelp, showInfo2, handleMsgToDev, handleBuyMizajStars,
     };
 
-    _txtHandlerMod.setDeps(_p5TxtDeps);
-    _cbHandlerMod.setDeps(_p5CbDeps);
-
-    // إعادة تسجيل معالج الرسائل ومعالج الـ callbacks للوحدات المستخرجة
-    _routerMod.setMessageHandler(_txtHandlerMod.handleTextMessage);
-    _dispatcherMod.setCallbackHandler(_cbHandlerMod.handleCallback);
+    // ═══ [v8.98.9] 🔴 عزل حرج: كل مرحلة في try/catch مستقل ═══
+    //
+    // السبب: كانت هذه المراحل بلا أي حماية. أي استثناء واحد — في بناء
+    // _p5TxtDeps أو _p5CbDeps أو في setDeps — يوقف **كل المراحل التالية**
+    // بلا سجل ولا أثر، لأن main() يبتلع الخطأ في .catch.
+    // ⇒ بالضبط: /start يعمل (نصوص) والأزرار لا تعمل (callbacks) أو العكس.
+    //
+    // الآن: كل مرحلة معزولة. فشل واحدة لا يمنع الأخريات، ويُطبع السبب كاملاً.
+    let _txtOk = false, _cbOk = false;
+    try {
+      _txtHandlerMod.setDeps(_p5TxtDeps);
+      _routerMod.setMessageHandler(_txtHandlerMod.handleTextMessage);
+      _txtOk = true;
+      process.stderr.write("[P5-WIRE] ✅ text-handler موصول\n");
+    } catch (e) {
+      process.stderr.write("[P5-WIRE] ❌ فشل text-handler: " + String(e?.stack || e).slice(0, 600) + "\n");
+    }
+    try {
+      _cbHandlerMod.setDeps(_p5CbDeps);
+      _dispatcherMod.setCallbackHandler(_cbHandlerMod.handleCallback);
+      _cbOk = true;
+      process.stderr.write("[P5-WIRE] ✅ callback-handler موصول — الأزرار تعمل\n");
+    } catch (e) {
+      process.stderr.write("[P5-WIRE] ❌ فشل callback-handler: " + String(e?.stack || e).slice(0, 600) + "\n");
+    }
+    // فحص نهائي: هل أي مفتاح في _p5CbDeps قيمته undefined؟
+    // (undefined لا يرمي، لكنه ينتج "is not a function" عند الاستخدام)
+    try {
+      const _undef = Object.entries(_p5CbDeps).filter(([k, v]) => v === undefined && !k.startsWith("_")).map(([k]) => k);
+      if (_undef.length) process.stderr.write("[P5-WIRE] ⚠️ مفاتيح undefined في _p5CbDeps: " + _undef.join(", ") + "\n");
+    } catch { }
 
     logger.info({ phase: 5 }, '[PATCH_PHASE5_HANDLERS_EXTRACTED] Text & Callback handlers extracted to separate modules');
   }
@@ -325248,6 +330544,23 @@ async function startBot() {
   });
   bot.on("message", async (msg) => {
     heartbeat();
+    // ═══ [PANEL-CMD v8.47.0] /panel و /start panel — الرابط الحالي + المدخل الثابت ═══
+    try {
+      const _pt = String(msg.text || "").trim();
+      const _isPanel = /^\/(panel|devkey|لوحة|رابط)(@\w+)?(\s|$)/i.test(_pt) || /^\/start\s+panel/i.test(_pt);
+      if (_isPanel && String(msg.from?.id || "") === String(DEVELOPER_ID)) {
+        const DC = await import("./dev-console.mjs");
+        let _uname = null;
+        try { _uname = (await bot.getMe())?.username || null; } catch { }
+        // الرابط الموحّد: Cloudflare Quick Tunnel الموثّق فقط.
+        const _wa2 = await import("./webapp-auth.mjs");
+        const _base = _wa2.webappBaseUrl?.() || null;
+        await bot.sendMessage(msg.chat.id, DC.panelCommandText({ base: _base, username: _uname, key: DC.devKey() }), { parse_mode: "Markdown", disable_web_page_preview: true });
+        return;
+      }
+    } catch (_pe) {
+      try { logger.warn({ err: _pe?.message }, "[PANEL-CMD] فشل"); } catch { }
+    }
     try {
       // [SCHED-FIX-V2] ── حالة الجدولة تُفحص أولاً (قبل خطاف التحويل) حتى لا
       // يبتلع قسم التحويل رقم الهاتف المُرسَل أثناء خطوات الجدولة ──
@@ -325345,9 +330658,12 @@ async function startBot() {
       workerManager.pingWorker(userId);
       const bypassCallbacks = ["home", "cancel", "back", "noop"];
       const data = query.data || "";
+      // [v8.98.11] أثَر مطلق: أي ضغطة تصل البوت الحالي تُطبع هنا حتى لو حُجبت لاحقاً
+      try { process.stderr.write("[CB-RAW] " + data.slice(0, 40) + " ← user " + userId + " @ " + (BOT_USERNAME || "?") + "\n"); } catch { }
       if (!bypassCallbacks.includes(data)) {
         const { subscribed, missing } = await checkUserSubscription(bot, userId);
         if (!subscribed) {
+          try { process.stderr.write("[CB-GUARD] \u26D4 حُجبت " + data.slice(0, 40) + " \u2190 " + userId + " | قنوات: " + missing.map((m) => m.name).join(", ") + "\n"); } catch { }
           const text = buildChannelRequiredMessage(missing);
           await bot.answerCallbackQuery(query.id, { text: "\u274C \u0627\u0634\u062A\u0631\u0643 \u0641\u064A \u0627\u0644\u0642\u0646\u0627\u0629 \u0623\u0648\u0644\u0627\u064B" });
           await bot.sendMessage(query.message.chat.id, text, {
@@ -325368,6 +330684,18 @@ async function startBot() {
     }
   });
   bot.on("polling_error", (err) => {
+    // [v8.98.11] 409/401 كانا يُبتلعان بصمت (ETELEGRAM) ⇒ بوت «زومبي»: العملية حيّة ولا تستقبل شيئاً
+    try {
+      const _m = String(err?.message || err || "");
+      if (/409|Conflict/i.test(_m)) {
+        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 409 Conflict \u2014 نسخة أخرى تعمل بنفس التوكن الآن! " + _m.slice(0, 200) + "\n");
+        return;
+      }
+      if (/401|Unauthorized/i.test(_m)) {
+        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 401 Unauthorized \u2014 التوكن مرفوض/ملغى. " + _m.slice(0, 200) + "\n");
+        return;
+      }
+    } catch { }
     if (err?.code !== "ETELEGRAM") logger.error({ err }, "Polling error");
   });
   const devId = parseInt(DEVELOPER_ID);
@@ -329326,7 +334654,7 @@ var router2 = (0, import_express2.Router)();
 var __dirnameHere = path6.dirname(fileURLToPath2(import.meta.url));
 var BOT_ROOT = path6.resolve(__dirnameHere, "..");
 var SECRET = process.env.BOT_DOWNLOAD_SECRET || "bot-dl-2024";
-var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || ""; // [FIX-TG v8.92.4] لا توكن مدمج
 var DEVELOPER_ID2 = process.env.DEVELOPER_ID || "7428421245";
 function getServerBaseUrl(req) {
   const replitDomain = (process.env.REPLIT_DOMAINS || "").split(",")[0].trim();
@@ -329412,7 +334740,8 @@ const ok  = m => console.log(G+"\u2705 "+m+N);
 const wrn = m => console.log(Y+"\u26A0\uFE0F  "+m+N);
 const err = m => { console.error(R+"\u274C "+m+N); process.exit(1); };
 
-if (!process.env.TELEGRAM_BOT_TOKEN) process.env.TELEGRAM_BOT_TOKEN = "8648687130:AAHjEUZibwFPlToGwS65bHRGnwzPOQ91CDY"; // PATCH_FIX_TOKEN_APPLIED
+// [FIX-TG v8.92.4] ⛔ كان يزرع توكناً مدمجاً لبوت آخر (@bsvvs_bot) في البيئة
+// قبل startBot ⇒ تشغيل بوت غريب بصمت. أُزيل نهائياً؛ لا توكن مدمج في الكود.
 if (!process.env.DEVELOPER_ID)       process.env.DEVELOPER_ID       = "7428421245";
 if (!process.env.PORT)               process.env.PORT               = "5000";
 
@@ -329627,6 +334956,13 @@ var routes_default = router3;
 // src/app.ts
 init_logger();
 var app = (0, import_express4.default)();
+// [v8.48.7] تسريع صفحات الويب آب: gzip + تخزين مؤقت + قياس الزمن (بلا مكتبات)
+try {
+  const { installFastHttp } = await import("./lib/http-fast.mjs");
+  installFastHttp(app, { log: (m) => { try { logger.info(m); } catch { } } });
+} catch (e) {
+  try { logger.warn({ err: e?.message }, "[FAST-HTTP] تعذّر التركيب"); } catch { }
+}
 app.use(
   (0, import_pino_http.default)({
     logger,
@@ -329643,13 +334979,19 @@ app.use(
 app.use((0, import_cors.default)());
 // Allow the reply media endpoint to receive its documented 4 MB base64 payload.
 app.use("/api/replies/upload", import_express4.default.json({ limit: "6mb" }));
+app.use("/api/status/publish", import_express4.default.json({ limit: "28mb" }));
 app.use("/api/developer", import_express4.default.json({ limit: "1mb" }));
+// [MEDIA-TOOLS v8.96.0] ملف الكوكيز قد يصل كـ text/plain (لصق خام) — نقرأه كنص
+app.use("/api/developer/media-lib/cookies", import_express4.default.text({ limit: "1mb", type: ["text/*", "application/octet-stream"] }));
 app.use(import_express4.default.json());
 app.use(import_express4.default.urlencoded({ extended: true }));
 app.use("/api", routes_default);
 app.use("/bot/api", routes_default);
 // [HEALTHZ-FIX] يمنع health-monitor من إصدار SIGTERM بسبب 404
 app.get("/healthz", (_req, res) => res.status(200).json({ ok: true, ts: Date.now() }));
+// [ROOT-REDIRECT v8.26.0] الرابط العام كان يُفتح على "/" فيرجع 404 ⇒ «الرابط لا يعمل».
+// الآن الجذر يحوّل مباشرة إلى واجهة الويب آب الحقيقية.
+app.get("/", (_req, res) => res.redirect(302, "/webapp"));
 // [NEW-FEATURE-SITEGEN] بوّابة المواقع ��لمؤقتة — تمرّر أي طلب على
 // /tool/<code>/... إلى البورت الداخلي الخاص بذلك الموقع
 app.all("/tool/:code", (req, res) => {
@@ -329670,13 +335012,76 @@ var developerConsole;
 // بدون أي خدمة خارجية: تعمل تلقائياً على أي استضافة
 try {
   const { createDeveloperWeb } = await import("./developer-web.mjs");
+  // [v8.98.1] ثبّت مجلد المكتبات قبل أي استخدام: bin/libraries → مجلد دائم
+  // خارج المشروع، فلا تُحذف مكتبات يوتيوب (277MB) مع كل تحديث.
+  try {
+    const _mt = await import("../services/developer/media-tools.mjs");
+    if (_mt.ensurePersistentLibDir) {
+      const _rep = await _mt.ensurePersistentLibDir();
+      logger.info({ persistent: _rep.persistent, moved: _rep.moved, linked: _rep.linked, error: _rep.error }, "[MEDIA-TOOLS] مجلد المكتبات الدائم");
+    }
+  } catch (e) { try { logger.warn({ err: e?.message }, "[MEDIA-TOOLS] تعذّر تثبيت المجلد الدائم"); } catch { } }
+  const { createDiagnostics } = await import("../services/developer/diagnostics.mjs");
+  const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,lastCommands:()=>_pipelineCmdTrace?.() || null,lastHandler:()=>_pipelineHandlerFact?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
   const { createAdminService } = await import("../services/developer/admin.mjs");
   init_text_editor();init_ai_manager();
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
   init_channel_guard();
   const adminService=createAdminService({getAllUsers,saveUser,addPoints,workerManager,inMemoryDB,tiers:TIER_MAX_NUMBERS,tierNames:TIER_NAMES,tierCosts:TIER_COSTS,getDynamicPrice,setDynamicPrice,getBot:()=>bot,channelGuard:{get:getGuardConfig,enabled:setGuardEnabled,add:addGuardChannel,remove:removeGuardChannel,message:setGuardMessage}});
-  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();return !!GITHUB_TOKEN},repos:()=>{init_github();return getAllRepos()},fetch:(...args)=>{init_github();return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
+  let _fwModRef = null;
+  const _fwModLazy = () => _fwModRef;
+  try { _fwModRef = await import("./forward.mjs"); } catch { }
+  const { createBackupService } = await import("../services/developer/backup-service.mjs");
+  const backupService = createBackupService({
+    getAllUsers,
+    getUser,
+    saveUser,
+    getReplies: getUserReplies,
+    setReplies: setUserReplies,
+    guardExport: exportGuardSettings,
+    guardImport: importGuardSettings,
+    guardUsers: listGuardUserIds,
+    // [FIX-BACKUP v8.92.2] الوصلة المفقودة: بدونهما كان القسم «تحويلات»
+    // يُحذف من كل نسخة احتياطية وتُستعاد فارغة (القيم الافتراضية في backup-service).
+    getForwarding: (uid) => { try { return _fwModLazy().exportForwarding(uid); } catch { return null; } },
+    importForwarding: (uid, data, opts) => { try { return _fwModLazy().importForwarding(uid, data, opts); } catch { return { rules: 0 }; } },
+    // [FIX-BACKUP v8.92.2] نفس عطل التحويلات: `operational` (إعدادات الأشخاص
+    // وإحصاءات الحزم وقوائم جهات الاتصال المخصّصة) كانت **تُحذف من النسخة**
+    // لأن getOperational لم يكن مُمرَّراً ⇒ يُفقد عند الاستعادة بصمت.
+    getOperational: (uid) => {
+      try {
+        const u = getUser(uid) || {};
+        const o = {
+          personSettings: u.personSettings || null,
+          bulkStats: u.bulkStats || null,
+          bridgeRelays: u.bridgeRelays || null,
+          customContactLists: u.customContactLists || null,
+        };
+        return Object.values(o).some((v) => v && Object.keys(v).length) ? o : null;
+      } catch { return null; }
+    },
+    saveOperational: (uid, data, opts) => {
+      try {
+        if (!data || typeof data !== "object") return { applied: 0 };
+        const patch = {};
+        for (const k of ["personSettings", "bulkStats", "bridgeRelays", "customContactLists"]) {
+          if (data[k] != null) patch[k] = data[k];
+        }
+        if (Object.keys(patch).length) saveUser(uid, patch);
+        return { applied: Object.keys(patch).length };
+      } catch { return { applied: 0 }; }
+    },
+    github: { hasToken: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return !!GITHUB_TOKEN; }, repos: (force) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return getAllRepos(force); }, status: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghStatus(); }, fetch: (...args) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghFetch(...args); } },
+  });
+  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID),null,"المطور",String(prompt||"").slice(0,12000),"devcode")},sessionVault:{sessionsRoot:WA_SESSIONS_ROOT,backupsRoot:BOT_DATA_DIR,reconnect:async(uid,phone)=>{try{await reconnectSession(uid,null)}catch(e){throw e}},sendToTelegram:async(chatId,zipBuffer,filename)=>{try{if(!botRef) return {ok:false,error:"بوت تلجرام غير جاهز بعد — أعد المحاولة بعد ثوانٍ"};const r=await _voSendToTelegram(botRef,Number(chatId),{buffer:zipBuffer,kind:"document",caption:"📦 نسخة جلسة واتساب",mimetype:"application/zip",filename:filename});return r&&r.ok!==false?{ok:true,error:null}:{ok:false,error:String(r?.errors?.[0]||r?.error||"رفض تلجرام الملف")};}catch(e){return {ok:false,error:String(e?.message||e)}}}},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
   developerConsole.register(app);
+  // [SETTINGS-BACKUP][LEVEL-2] النسخ التلقائي المجدول يعمل داخل البوت (لا يحتاج لوحة مفتوحة)
+  try {
+    const { startBackupScheduler } = await import("../services/developer/backup-scheduler.mjs");
+    globalThis.__backupScheduler = startBackupScheduler({ backup: backupService, logger });
+  } catch (error) {
+    logger.warn({ error }, "[SETTINGS-BACKUP] تعذر تشغيل المجدول");
+  }
 } catch (e) {logger.warn({e}, "[DEVELOPER WEB] mount failed");}
 try {
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
@@ -329684,10 +335089,202 @@ try {
   const { createAutoReplyWebService } = await import("./auto-reply-web.mjs");
   const { createAiWebService } = await import("./ai-web.mjs");
   const { createMyMsgsWebService } = await import("./my-msgs-web.mjs");
+  const { createMessagesWebService } = await import("../services/messages-settings.mjs");
+  const { createGroupMemberManager } = await import("../services/group-member-manager.mjs");
   init_my_msgs();
   init_ai_manager();
-  const aiWebService = createAiWebService({getUser,saveUser,getUserNumbers,updateNumber,ai:ai_manager_exports,clearMemory:uid=>{let count=0;for(const key of [...conversationHistory.keys()]) if(key.startsWith(`${uid}_`) || [ `rule_${uid}`, `test_${uid}`, `webtest_${uid}` ].includes(key)){conversationHistory.delete(key);count++;}return count;}});
-  registerWebApp(app, { replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+  const aiWebService = createAiWebService({getUser,saveUser,getUserNumbers,updateNumber,ai:ai_manager_exports,clearMemory:uid=>{let count=0;for(const key of [...conversationHistory.keys()]) if(key.startsWith(`${uid}_`) || [ `rule_${uid}`, `test_${uid}`, `webtest_${uid}` ].includes(key)){conversationHistory.delete(key);count++;}return count;},inMemoryDB});
+  // [SESSION-PORT] مشاركة مسار جلسات واتساب مع تطبيق الويب — كان يقرأ process.cwd()
+  // فيرى مجلداً فارغاً ولا يجد أي جلسة للتصدير.
+  try { process.env.WA_SESSIONS_ROOT = BOT_WA_SESSIONS_DIR; process.env.BOT_WA_SESSIONS_DIR = BOT_WA_SESSIONS_DIR; } catch { }
+  // نتائج فشل واجهة الويب قصيرة العمر؛ لا نضع فيها أي مفاتيح أو بيانات جلسة.
+  const _webPairFailures = new Map();
+  const _webPairStarts = new Map();
+  const _myMsgsMetaImage = async ({ uid, phone, prompt, to }) => {
+    const clean = String(phone || '').replace(/\D/g, '');
+    const pick = (value) => {
+      const sock = value?.sock || value;
+      return sock && typeof sock.sendMessage === 'function' ? sock : null;
+    };
+    const sock = pick(inMemoryDB.sessions.get(`${uid}_+${clean}`))
+      || pick(inMemoryDB.sessions.get(`${uid}_${clean}`))
+      || _metaAiSock(String(uid));
+    if (!sock) throw Error('لا يوجد رقم واتساب متصل الآن. اربط رقماً أولاً.');
+    const download = async (message) => {
+      try {
+        const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+        return await downloadMediaMessage(message, 'buffer', {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
+      } catch { return null; }
+    };
+    const result = await _metaImagineImage(sock, prompt, download, null, String(uid));
+    if (!result?.buffer?.length) throw Error('لم تُرجع Meta AI bytes صورة فعلية');
+    await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
+    return result;
+  };
+  registerWebApp(app, { sessionBridge: {
+      reconnect: (uid) => reconnectSession(uid, null),
+      // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
+      // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار
+      // مصافحة واتساب، ثم تقرأ الواجهة الكود والحالة من endpoint منفصل وآمن للمستخدم.
+      pairAndroid: async (uid, phone) => {
+        const userId = String(uid);
+        const cleanPhone = String(phone || "").replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(cleanPhone)) throw new Error("أدخل رقم الهاتف مع رمز الدولة، مثل 249960506662");
+        const shape = _checkPhoneShape(cleanPhone);
+        if (!shape.ok) throw new Error(shape.hint || "رقم الهاتف غير صحيح");
+        const account = getUser(userId) || {};
+        const registeredNumbers = (() => {
+          try {
+            const managed = getUserNumbers(userId);
+            if (Array.isArray(managed) && managed.length) return managed;
+          } catch { }
+          return Array.isArray(account.whatsappNumbers) ? account.whatsappNumbers : [];
+        })();
+        const alreadyLinked = registeredNumbers.some((n) => String(n?.number || "").replace(/\D/g, "") === cleanPhone);
+        if (!alreadyLinked && registeredNumbers.length >= (account.maxNumbers || 1)) {
+          throw new Error(`وصلت للحد الأقصى للأرقام (${account.maxNumbers || 1}). افصل رقماً أو رقِّ الباقة أولاً.`);
+        }
+        const sessKey = `${userId}_${cleanPhone}`;
+        _webPairFailures.delete(sessKey);
+        _webPairStarts.set(sessKey, Date.now());
+        const chatId = account.telegramChatId || userId;
+        Promise.resolve(startPairingSession(userId, chatId, cleanPhone)).then((result) => {
+          if (result?.ok === false) _webPairFailures.set(sessKey, { error: result.error || "تعذر بدء جلسة الربط", at: Date.now() });
+        }).catch((error) => {
+          _webPairFailures.set(sessKey, { error: String(error?.message || error), at: Date.now() });
+        });
+        return { ok: true, state: "starting", platform: "android", phone: `+${cleanPhone}`, sessKey };
+      },
+      pairAndroidStatus: async (uid, sessKey) => {
+        const userId = String(uid);
+        const key = String(sessKey || "");
+        const prefix = `${userId}_`;
+        if (!key.startsWith(prefix) || !/^\d{7,15}$/.test(key.slice(prefix.length))) throw new Error("جلسة الربط غير صالحة");
+        const phone = `+${key.slice(prefix.length)}`;
+        const failure = _getPairingFailure(key) || _webPairFailures.get(key);
+        if (failure) {
+          if (Date.now() - failure.at > 10 * 60e3) _webPairFailures.delete(key);
+          else {
+            _webPairStarts.delete(key);
+            return { ok: false, state: "failed", phone, sessKey: key, error: failure.error, statusCode: failure.statusCode || null };
+          }
+        }
+        const current = sessions.get(key);
+        if (current?.state === "failed" || current?.failureReason) return { ok: false, state: "failed", phone, sessKey: key, error: current.failureReason || "فشل ربط واتساب" };
+        if (!current) {
+          const startedAt = _webPairStarts.get(key) || 0;
+          if (startedAt && Date.now() - startedAt > 8000) {
+            _webPairStarts.delete(key);
+            return { ok: false, state: "failed", phone, sessKey: key, error: "لم تبدأ جلسة الربط؛ قد يكون واتساب يقيّد طلبات الربط مؤقتاً. انتظر ثم أعد المحاولة." };
+          }
+          return { ok: true, state: "starting", phone, sessKey: key };
+        }
+        if (current.cancelled) return { ok: false, state: "cancelled", phone, sessKey: key };
+        const livePhone = phoneDigits(current.sock?.user?.id);
+        if (current.state === "connected" || current.connState === "open") {
+          _webPairStarts.delete(key);
+          return { ok: true, state: "connected", platform: "android", phone: livePhone ? `+${livePhone}` : phone, sessKey: key };
+        }
+        if (_pairingCodeExpired(current)) {
+          _expirePairingSession(key, current);
+          const expired = _getPairingFailure(key);
+          return { ok: false, state: "failed", phone, sessKey: key, error: expired?.error || "انتهت صلاحية كود الربط؛ اطلب كوداً جديداً", statusCode: 408 };
+        }
+        if (current.pairingCode) {
+          return { ok: true, state: "code", platform: "android", phone, sessKey: key, code: _displayPairingCode(current.pairingCode), codeAt: current.codeAt || null, connection: current.connState || "connecting" };
+        }
+        return { ok: true, state: "pending", platform: "android", phone, sessKey: key, connection: current.connState || "connecting" };
+      },
+      cancelPairAndroid: async (uid, sessKeyOrPhone) => {
+        const userId = String(uid);
+        const raw = String(sessKeyOrPhone || "");
+        const cleanPhone = raw.startsWith(`${userId}_`) ? raw.slice(`${userId}_`.length).replace(/\D/g, "") : raw.replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(cleanPhone)) throw new Error("جلسة الربط غير صالحة");
+        const sessKey = `${userId}_${cleanPhone}`;
+        const current = sessions.get(sessKey);
+        if (current?.state === "connected" || current?.connState === "open" || current?.wasEverConnected) {
+          throw new Error("هذه الجلسة متصلة بالفعل؛ لا يمكن إلغاؤها من طلب الربط");
+        }
+        _webPairFailures.delete(sessKey);
+        _webPairStarts.delete(sessKey);
+        await cancelSession(sessKey);
+        return { ok: true, state: "cancelled", phone: `+${cleanPhone}`, sessKey };
+      },
+      // [SESSION-TELEGRAM] إرسال ملف الجلسة إلى محادثة تيليجرام مباشرة
+      sendExport: async (uid, key) => {
+        const { createZip } = await import("../services/zip-lite.mjs");
+        const dirs = _sessionKeysFor(uid);
+        if (!dirs.length) throw Error("لا توجد جلسة محفوظة لهذا الحساب بعد — اربط رقماً أولاً");
+        const wanted = String(key || "");
+        const sessionKey = dirs.includes(wanted) ? wanted : dirs[0];
+        const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
+        const files = [];
+        let total = 0;
+        const walk = (dir, prefix) => {
+          for (const entry of fs6.readdirSync(dir, { withFileTypes: true })) {
+            if (total > 64 * 1024 * 1024) return;
+            const full = path3.join(dir, entry.name);
+            const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) { walk(full, rel); continue; }
+            try {
+              const size = fs6.statSync(full).size;
+              if (size > 20 * 1024 * 1024) continue;
+              files.push({ name: rel, data: fs6.readFileSync(full) });
+              total += size;
+            } catch { }
+          }
+        };
+        walk(base, "");
+        if (!files.some((f) => f.name === "creds.json" || f.name.endsWith("/creds.json"))) {
+          throw Error("الجلسة غير مكتملة (creds.json مفقود) — أعد ربط الرقم");
+        }
+        if (!botRef) throw Error("تيليجرام غير متصل الآن؛ أعد المحاولة بعد لحظات");
+        const zip = createZip(files);
+        const chatId = (() => { try { return getUser(uid)?.telegramChatId || uid; } catch { return uid; } })();
+        await botRef.sendDocument(chatId, zip,
+          { caption: `📦 *ملف جلسة واتساب*\n\nالرقم: \`${sessionKey.includes("_") ? sessionKey.split("_").pop() : sessionKey}\`\nالملفات: ${files.length}\n\n⚠️ يحتوي مفاتيح رقمك — لا تشاركه.\nلاستعادته: أرسل الملف للبوت هنا في أي وقت.`, parse_mode: "Markdown" },
+          { filename: `wa-session-${sessionKey}.zip`, contentType: "application/zip" });
+        return { ok: true, key: sessionKey, files: files.length, bytes: total };
+      },
+    }, devDiag: createDevDiagService(),
+    // [GENERAL] صحة النظام: عدد الجلسات المتصلة والأرقام وحالة الذاكرة
+    health: (uid) => {
+      try {
+        const socks = [...(inMemoryDB.sessions?.values?.() || [])].map((v) => v?.sock || v).filter((s) => s?.user?.id);
+        const numbers = (() => { try { return getUserNumbers(String(uid)) || []; } catch { return []; } })();
+        const replies = (() => { try { return getUserReplies(String(uid)) || []; } catch { return []; } })();
+        return {
+          connectedSockets: socks.length,
+          numbers: numbers.length,
+          activeNumbers: numbers.filter((n) => n?.status === "active").length,
+          replies: replies.length,
+          activeReplies: replies.filter((r) => r.isActive).length,
+          uptimeMinutes: Math.floor(process.uptime() / 60),
+          memoryMB: Math.round(process.memoryUsage().rss / 1048576),
+          heapMB: Math.round(process.memoryUsage().heapUsed / 1048576),
+          sessionSlots: (() => { try { return sessions.size; } catch { return 0; } })(),
+          liveSockets: (() => { try { return [...sessions.values()].filter((v) => v?.sock?.ws?.readyState === 1).length; } catch { return 0; } })(),
+          unregisteredDirs: (() => { try { return _hygieneStats.prunedDirs; } catch { return 0; } })(),
+          node: process.version,
+        };
+      } catch (e) { return { error: String(e?.message || e) }; }
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser,
+    // ═══ [v8.98.9] 🚫 مصدر قائمة المجموعات لقسم «استثناء من الرد» ═══
+    // كان قسم الاستثناء غائباً من الويب آب تماماً. الآن نُمرّر المجموعات
+    // المخزّنة في groupsCache (تُملأ تلقائياً من واتساب بعد الربط).
+    getGroupsForExclusion: (uid) => {
+      try {
+        const key = String(uid || "");
+        const list = inMemoryDB.groupsCache?.get(key) || inMemoryDB.groupsCache?.get(uid) || [];
+        if (Array.isArray(list) && list.length) {
+          return list.map((g) => ({ id: g.id, name: g.subject || g.name || String(g.id || "").split("@")[0], participants: g.participants || 0 }));
+        }
+      } catch { }
+      return [];
+    }}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
+      // [NUMBER-INFO v8.67.0] سوكت حيّ لرقم القسم + جهات الاتصال المحفوظة
+      resolveSock:(uid,phone)=>{try{const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});const sock=found?.sock||_waSockMod.unwrapSock(found?.value);if(sock)return sock;const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const s2=live(String(uid));if(s2)return s2;}}catch{}return null;},
+      getContacts:(uid)=>{try{return inMemoryDB.contacts?.get?.(String(uid))||getContacts?.(String(uid))||[];}catch{return [];}}}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");
@@ -329744,15 +335341,85 @@ var port = Number(process.env["PORT"] || 5e3);
 async function main() {
   await new Promise((resolve) => {
     app_default.listen(port, () => {
+      // [BUILD] بصمة الإصدار — للتأكد من أن السيرفر يعمل بالنسخة الجديدة فعلاً
+      try {
+        const _pkg = JSON.parse(fs6.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+        logger.info({ build: _pkg.version, node: process.version }, "[BUILD] نسخة البوت");
+        try { process.stderr.write(`[BUILD] v${_pkg.version} · node ${process.version}\n`); } catch { }
+      } catch { }
       logger.info({ port }, "Server listening");
       resolve();
+
+      // [PUBLIC-LINK] لا نفتح منفذ IP:port ولا ننشئ رابطاً ثابتاً محلياً.
+      // مزوّد النفق المجاني يُشغّل تلقائياً أسفل هذا الجزء ويعلن الرابط الموحد.
+
+      // ═══ [DEV-CONSOLE v8.47.0] لوحة المطوّر: تحكم كامل بكل رسالة ═══
+      import("./dev-console.mjs").then((DC) => {
+        try {
+          let _ver = "unknown";
+          try { _ver = JSON.parse(fs6.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version; } catch { }
+          const _out = DC.registerDevConsole(app_default, {
+            version: _ver,
+            sendToTelegram: async (uid, buffer, kind, caption, mimetype, entry) => {
+              const _tg = globalThis.__ALSMANU_TG__;
+              if (!_tg) return { ok: false, errors: ["جسر تيليجرام غير جاهز بعد"] };
+              return await _tg.sendMedia(DEVELOPER_ID, buffer, kind, caption, mimetype, entry?.fileName || null);
+            },
+          });
+          globalThis.__DEV_KEY__ = _out?.key || null;
+          // ═══ [SERVER-HUB v8.48.0] لوحة السيرفر الدائمة (إيقاف/تشغيل/وكيل) ═══
+          import("./server-hub.mjs").then((SH) => {
+            try {
+              SH.registerServerHub(app_default, { key: _out?.key || DC.devKey(), version: _ver });
+            } catch (e2) {
+              try { logger.warn({ err: e2?.message }, "[SERVER-HUB] فشل التسجيل"); } catch { }
+            }
+          }).catch(() => {});
+          try { logger.info({ path: _out?.path?.replace(/k=.*/, "k=••••") }, "[DEV-CONSOLE] ✅ جاهزة على /dev"); } catch { }
+        } catch (e) {
+          try { logger.warn({ err: e?.message }, "[DEV-CONSOLE] فشل التسجيل"); } catch { }
+        }
+      }).catch(() => {});
     });
   });
-  // [TUNNEL] إنشاء رابط عام تلقائياً للاستضافات بدون رابط — يعمل في الخلفية
-  // لا يعطّل إقلاع البوت أبداً حتى لو فشل
+  // لا نُشغّل لوحة أو حارس رابط منفصلاً؛ /srv و /sc يمران عبر النفق الموحد.
+
+  // [PUBLIC-LINK] مزوّد واحد مجاني وآلي: Cloudflare Quick Tunnel.
+  // يبدأ بعد استماع التطبيق، ولا يُعلن أي رابط حتى ينجح طلب HTTPS حقيقي إلى /healthz.
   import("./tunnel.mjs")
-    .then((t) => t.startTunnel(port, logger))
-    .catch((e) => logger.warn({ err: e?.message }, "[TUNNEL] init failed"));
+    .then((t) => {
+      try {
+        t.setTunnelUrlHook((url, provider) => {
+          if (!/^https:\/\//i.test(String(url || ""))) return;
+          const text = `🌐 *رابط HTTPS العام الحالي*\n\n${url}/webapp\n\n` +
+            `✅ تم فحص الرابط فعلياً عبر ${provider} وسيُستخدم نفسه للوحة المطوّر ولوحة السيرفر والويب آب والألعاب.`;
+          const targets = new Set();
+          try { if (DEVELOPER_ID) targets.add(String(DEVELOPER_ID)); } catch { }
+          try { for (const u of getAllUsers() || []) { const c = String(u?.telegramChatId || u?.id || ""); if (c) targets.add(c); } } catch { }
+          if (!targets.size) return;
+          let tries = 0;
+          const push = () => {
+            tries += 1;
+            if (!botRef) {
+              if (tries <= 24) setTimeout(push, 5_000).unref?.();
+              return;
+            }
+            for (const chatId of targets) {
+              botRef.sendMessage(chatId, text, { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => { });
+            }
+          };
+          push();
+        });
+      } catch { }
+      try {
+        t.setTunnelFailHook(() => {
+          const text = "⚠️ *الرابط العام غير متاح مؤقتاً*\n\nلن أرسل رابطاً محلياً أو غير موثّق. سيُعاد إنشاء رابط HTTPS تلقائياً عند عودة المزوّد.";
+          try { if (botRef && DEVELOPER_ID) botRef.sendMessage(String(DEVELOPER_ID), text, { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => { }); } catch { }
+        });
+      } catch { }
+      return t.startTunnel(port, logger);
+    })
+    .catch((e) => logger.warn({ err: e?.message }, "[PUBLIC-LINK] تعذر بدء المزوّد"));
   await startBot();
 }
 main().catch((err) => {
@@ -330889,3 +336556,5 @@ object-assign/index.js:
 // PATCH_ALL_FIXES_V1_APPLIED
 
 // PATCH_FORWARD_HOOK_V1 applied
+
+// PAIRING_LIFECYCLE_PATCH_V2

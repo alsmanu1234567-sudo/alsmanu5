@@ -356,3 +356,16 @@ test("group repeat accepts a trailing count and sends at most five times", async
   assert.equal(state, null);
   stopModerationListenerRecovery();
 });
+
+test("welcome and goodbye use WhatsApp display names from metadata, contacts and messages, not numbers", async () => {
+  const groupId="120363123456789012@g.us", user={groupMessageSettings:[]}, sent=[];
+  const sock={user:{id:"249960506662@s.whatsapp.net"},ev:new EventEmitter(),contacts:{"249333@s.whatsapp.net":{notify:"أحمد"}},groupMetadata:async id=>({id,subject:"التجربة",participants:[{id:"249222@s.whatsapp.net",notify:"سارة"}]}),sendMessage:async(_jid,payload)=>sent.push(payload.text)};
+  setDeps({inMemoryDB:{sessions:new Map([["321",sock]]),users:new Map([["321",user]])},getUser:()=>user,saveUser:(_id,patch)=>Object.assign(user,patch)});
+  try {
+    await saveWebGroupMessageSettings("321",groupId,"+249960506662",{welcomeEnabled:true,welcomeMessage:"مرحباً _nem",goodbyeEnabled:true,goodbyeMessage:"وداعاً _nem"});
+    sock.ev.emit('messages.upsert',{messages:[{key:{remoteJid:groupId,participant:'249444@s.whatsapp.net',fromMe:false},pushName:'منى',message:{conversation:'أهلاً'}}]});
+    for(const id of ['249222@s.whatsapp.net','249333@s.whatsapp.net','249444@s.whatsapp.net','249555@s.whatsapp.net']) sock.ev.emit('group-participants.update',{id:groupId,action:'remove',participants:[id]});
+    await new Promise(resolve=>setTimeout(resolve,20));
+    assert(sent.includes('وداعاً سارة'));assert(sent.includes('وداعاً أحمد'));assert(sent.includes('وداعاً منى'));assert(sent.includes('وداعاً عضو'));assert(!sent.some(x=>/249555/.test(x)));
+  } finally {stopModerationListenerRecovery()}
+});

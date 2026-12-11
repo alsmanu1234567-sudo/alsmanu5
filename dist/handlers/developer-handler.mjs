@@ -47,6 +47,8 @@ export async function handleText(bot, msg) {
 
   if (!isDev) return false;
 
+  if (/^\/serverlink(?:\s+\d+)?$/.test(text)) {const n=text.split(/\s+/)[1];if(n)await _deps.openServerControl(bot,chatId,userId,Number(n));else await _deps.showServerControlMenu(bot,chatId,userId);return true;}
+  if (text === '/why' || text === '/diag_bot' || text === '/processing') { await _deps.reportProcessingHealth(bot, chatId, userId); return true; }
   if (text === '/dev_panel' || text === '/dev') { await _deps.sendDevPanel(bot, chatId, userId); return true; }
   if (text === '/dev_users') { await _deps.sendDevUsers(bot, chatId, userId); return true; }
   if (text === '/dev_stats') { await _deps.sendDevStats(bot, chatId, userId); return true; }
@@ -109,10 +111,22 @@ export async function handleCallback(bot, query) {
     data === 'dev_panel'
   ) {
     if (userId !== String(_deps.DEVELOPER_ID)) {await bot.sendMessage(chatId,'غير مصرح');return true;}
+    if (data === 'dev_servercontrol') {await _deps.showServerControlMenu(bot,chatId,userId);return true;}
+    if (data === 'dev_serverlink_text') {await _deps.sendServerControlLinkText(bot,chatId,userId);return true;}
+    if (data === 'dev_serverlink_stop') {await _deps.stopServerControlLink(bot,chatId,userId);return true;}
+    if (/^dev_serverlink_\d+$/.test(data)) {await _deps.openServerControl(bot,chatId,userId,Number(data.slice('dev_serverlink_'.length)));return true;}
     if (data === 'dev_open_web') {await _deps.openDeveloperWeb(bot,chatId,userId);return true;}
+    if (data === 'dev_revoke_web') {await _deps.revokeDeveloperWeb(bot,chatId,userId);return true;}
     if (data === 'dev_panel') {
-      const { sendDevPanel: sendDevPanel2 } = await _deps._mod_messages2();
-      await sendDevPanel2(bot, chatId, userId);
+      // [v8.98.9] 🔴 _mod_messages2 قد لا تحتوي sendDevPanel ⇒ undefined
+      // ⇒ "sendDevPanel2 is not a function" ⇒ dev_panel لا يعمل إطلاقاً.
+      // الحل: جرّب المصدر الأصلي أولاً، ثم messages2 كاحتياطي، ثم رد صريح.
+      let _sdp = _deps.sendDevPanel;
+      if (typeof _sdp !== "function") {
+        try { const m = await _deps._mod_messages2(); if (typeof m?.sendDevPanel === "function") _sdp = m.sendDevPanel; } catch { }
+      }
+      if (typeof _sdp === "function") await _sdp(bot, chatId, userId);
+      else await bot.sendMessage(chatId, "⚠️ لوحة التحكم غير متاحة مؤقتاً — أعد المحاولة.").catch(() => { });
       return true;
     }
     if (data === 'dev_texts') { await _deps.handleDevTexts(bot, chatId, userId); return true; }

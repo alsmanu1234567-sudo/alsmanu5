@@ -50,9 +50,155 @@ async function showVerifiedModels(bot, chatId, userId, page, getUser, ai) {
   const label=verified?'النماذج التي ردّت أثناء آخر فحص':'نماذج NVIDIA المعلّمة Free Endpoint — لم تُختبر بعد';
   await bot.sendMessage(chatId, `🧠 ${label}: ${models.length} — صفحة ${page+1}/${pages}\nقد يتغير التوفر والتكلفة. اضغط اكتشاف النماذج لاختبار الاستجابة.`, {reply_markup:{inline_keyboard:rows}});
 }
+// ══ [META-AI] لوحة «ذكاء ميتا» — Native Meta Bot عبر واتساب ══
+function _metaAiSockOf(userId) {
+  // [META-AI-SOCK-FIX v8.21.9] أولاً: دالة الحل من الحزمة الرئيسية؛ لا نعتمد على readyState.
+  try {
+    if (typeof _deps.getSock === "function") {
+      const sock = _deps.getSock(String(userId));
+      if (sock && typeof sock.sendMessage === "function") return sock;
+    }
+  } catch { }
+  try {
+    const sessions = _deps.inMemoryDB?.sessions;
+    const pick = (value) => {
+      const sock = value?.sock || value;
+      return sock && typeof sock.sendMessage === "function" ? sock : null;
+    };
+    const direct = pick(sessions?.get?.(String(userId)));
+    if (direct) return direct;
+    if (sessions && typeof sessions[Symbol.iterator] === "function") {
+      for (const [key, value] of sessions) {
+        if (String(key).startsWith(String(userId) + "_")) {
+          const sock = pick(value);
+          if (sock) return sock;
+        }
+      }
+    }
+  } catch { }
+  return null;
+}
+async function showMetaAiPanel(bot2, chatId, userId) {
+  const { getUser, aiMenuKeyboard } = _deps;
+  const u = getUser(userId) || {};
+  const enabled = u.metaAiEnabled !== false;
+  const sock = _metaAiSockOf(userId);
+  const stats = u.aiStats || {};
+  const lines = [
+    "🤖 *ذكاء ميتا — بلا مفتاح*",
+    "",
+    "البوت يرسل سؤال العميل إلى محادثة *Meta AI* المدمجة في واتساب عبر JID Native حقيقي ينتهي بـ @bot ويعيد ردّها.",
+    "تُستخدم تلقائياً عندما لا يوجد مفتاح NVIDIA، وتعمل في الردود التلقائية وأي قسم يستخدم الذكاء.",
+    "",
+    `الحالة: ${enabled ? "✅ مفعّل" : "⛔ متوقف"}`,
+    `رقم واتساب متصل: ${sock ? "✅" : "❌ (لا يمكن الإرسال الآن)"}`,
+    `ردود ميتا الناجحة: ${stats.metaAi || 0}`,
+    "",
+    "⚠️ لا يوجد تخمين لرقم هاتف ولا HTTP fallback: يجب اكتشاف/تثبيت JID حقيقي ينتهي بـ @bot ووصول bytes/رد فعلي قبل الإعلان عن النجاح.",
+    "إن لم تصل ردود، يبقى المسار Native فقط ويظهر سبب الفشل للتشخيص.",
+  ];
+  // [AI-HEALTH v8.34.0] سبب توقّف الردود ظاهر هنا بلا تخمين
+  try {
+    const h = typeof _deps.aiHealth === "function" ? _deps.aiHealth(userId) : null;
+    if (h) {
+      lines.push("");
+      lines.push("*التشخيص الحالي:*");
+      lines.push(`• ميتا: ${h.meta.cooldownSec ? `⏸️ متوقفة ${h.meta.cooldownSec}ث (${h.meta.fails} إخفاق)` : "✅ جاهزة"} — نجاحات: ${h.meta.ok}`);
+      lines.push("• المسار: Native Meta Bot فقط — لا HTTP fallback.");
+      const a = h.assistant;
+      if (a) {
+        lines.push(`• محادثة المساعد: ${a.confirmed ? `✅ ${a.confirmed}` : a.manual ? `📌 يدوي ${a.manual}` : "❓ لم تُحدَّد بعد (يُقبل @bot المكتشف فقط)"}`);
+        if (Array.isArray(a.candidates) && a.candidates.length && !a.confirmed) lines.push(`• المرشحون: ${a.candidates.slice(0, 4).join(" · ")}`);
+      }
+
+    }
+  } catch { }
+  const rows = [
+    [{ text: enabled ? "⛔ إيقاف ذكاء ميتا" : "✅ تفعيل ذكاء ميتا", callback_data: "ai_metaai_toggle" }],
+    [{ text: "🧪 اختبار الآن", callback_data: "ai_metaai_test" }],
+    // [META-ASSISTANT v8.36.0] إدارة محادثة المساعد نفسها
+    [
+      { text: "🔎 بحث عن محادثة المساعد", callback_data: "ai_metaai_scan" },
+      { text: "✍️ تعيين يدوياً", callback_data: "ai_metaai_setjid" },
+    ],
+    [{ text: "🔙 رجوع", callback_data: "menu_ai" }],
+  ];
+  await bot2.sendMessage(chatId, lines.join("\n"), { parse_mode: "Markdown", reply_markup: { inline_keyboard: rows } });
+}
+
 export async function handleAiCallback2(bot2, chatId, userId, data) {
+  // [AI-CARD-TOGGLE v8.28.0] تشغيل/إيقاف صورة بطاقة ردود الذكاء (كانت تُرسل دائماً)
+  if (data === "ai_card_toggle") {
+    const card = await import("../services/ai-card.mjs");
+    const next = !card.getAiCardConfig().enabled;
+    const config = card.setAiCardEnabled(next);
+    await bot2.sendMessage(chatId, next
+      ? "🎴 ✅ تم تشغيل بطاقة الردود — ستُرسل الصورة مع كل رد للذكاء الاصطناعي."
+      : "🎴 ❌ تم إيقاف بطاقة الردود — سيكون الرد نصاً فقط بلا صورة.",
+      { reply_markup: _deps.aiMenuKeyboard(!!_deps.hasNvidiaKey?.(userId), _deps.getUserSelectedModel?.(userId)) });
+    return true;
+  }
   const { getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard } = _deps;
+  // Native Bot only: a real @bot JID is required before any success is reported.
   const user = getUser(userId);
+  if (data === "ai_metaai") { await showMetaAiPanel(bot2, chatId, userId); return true; }
+  if (data === "ai_metaai_toggle") {
+    const enabled = getUser(userId)?.metaAiEnabled !== false;
+    saveUser(userId, { metaAiEnabled: !enabled });
+    await bot2.sendMessage(chatId, !enabled ? "✅ تم تفعيل ذكاء ميتا." : "⛔ تم إيقاف ذكاء ميتا.");
+    await showMetaAiPanel(bot2, chatId, userId);
+    return true;
+  }
+  if (data === "ai_metaai_scan") {
+    // يمسح المثبَّت ثم يعيد المسبار على المرشحين المكتشفين من أحداث Native فقط
+    try { _deps.assistantReset?.(userId); } catch { }
+    await bot2.sendMessage(chatId, "🔎 أبحث عن محادثة المساعد… (حتى دقيقة)");
+    let res = null;
+    try { res = await _deps.assistantProbe?.(userId); } catch { }
+    if (res?.ok) {
+      await bot2.sendMessage(chatId, `✅ وجدتُها وردّت: \`${res.jid}\``, { parse_mode: "Markdown" });
+    } else if (res?.reason === "no-sock") {
+      await bot2.sendMessage(chatId, "⚠️ لا يوجد رقم واتساب متصل الآن. اربط رقماً ثم أعد المحاولة.");
+    } else {
+      const list = (res?.candidates || []).slice(0, 6);
+      await bot2.sendMessage(chatId, "❌ لم ترد أي محادثة Native @bot مرشحة.\n\n" + (list.length ? `جرّبت: ${list.join(" · ")}\n\n` : "") + "افتح محادثة Meta AI/المساعد في واتساب لتصل أحداث Native، ثم اضغط «✍️ تعيين يدوياً» وأدخل JID ينتهي بـ @bot.", { parse_mode: "Markdown" });
+    }
+    return true;
+  }
+  if (data === "ai_metaai_setjid") {
+    const { setState } = _deps;
+    setState(userId, "awaiting_meta_ai_jid");
+    await bot2.sendMessage(chatId, "✍️ أرسل JID محادثة المساعد كما هو، ويجب أن ينتهي بـ `@bot`. سيتم رفض أي JID غير Native.", { parse_mode: "Markdown" });
+    return true;
+  }
+  if (data === "ai_metaai_test") {
+    const sock = _metaAiSockOf(userId);
+    if (!sock) { await bot2.sendMessage(chatId, "❌ لا يوجد رقم واتساب متصل الآن. اربط رقماً أولاً."); return true; }
+    // [META-ASSISTANT v8.36.0] أولاً نحدّد محادثة المساعد التي تردّ فعلاً (مسبار آمن)
+    let probe = null;
+    try { probe = await _deps.assistantProbe?.(userId); } catch { }
+    if (!probe?.ok) {
+      await bot2.sendMessage(chatId, "❌ لم ترد أي محادثة Native مرشحة.\n\n" + (probe?.candidates?.length ? `جرّبت: ${probe.candidates.slice(0, 4).join(" · ")}\n\n` : "") + "أدخل JID حقيقياً ينتهي بـ @bot بعد ظهوره في أحداث contacts/chats.", { parse_mode: "Markdown" });
+      return true;
+    }
+    await bot2.sendMessage(chatId, `🧪 المحادثة: \`${probe.jid}\` — أرسلنا سؤالاً تجريبياً…`);
+    try {
+      const mod = await import("../services/ai/meta-ai-provider.mjs");
+      const client = mod.createMetaAiClient({ sock, jids: [probe.jid], userId: String(userId), timeoutMs: 15000 });
+      const reply = await client.ask("اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.", { only: probe.jid });
+      if (!reply) {
+        await bot2.sendMessage(chatId, "❌ لم يصل رد فعلي من Native Meta Bot؛ لم يُعلن النجاح ولا يوجد HTTP fallback.");
+        return true;
+      }
+      const u2 = getUser(userId) || {};
+      const s2 = u2.aiStats || {};
+      saveUser(userId, { aiStats: { ...s2, metaAi: (s2.metaAi || 0) + 1, lastAt: Date.now() } });
+      await bot2.sendMessage(chatId, `✅ *ردّ Native Meta Bot* (${probe.jid}):\n` + String(reply).slice(0, 1500), { parse_mode: "Markdown" });
+    } catch (e) {
+      await bot2.sendMessage(chatId, "❌ فشل الاختبار: " + String(e?.message || e).slice(0, 200));
+    }
+    return true;
+  }
   if (data === 'ai_discover_models') {
     const ai = await _ai();
     const key = ai.getNvidiaKey(userId);

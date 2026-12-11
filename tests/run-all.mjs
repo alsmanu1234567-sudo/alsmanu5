@@ -92,6 +92,160 @@ section('1. Static Analysis');
   }
 }
 
+// [WEBAPP-PAGE v8.95.2] سلامة صفحة الويب آب كما يراها المتصفح
+// (يكشف `\n` غير مهرّب داخل قالب الصفحة الذي يُجمّد الواجهة على «جارٍ التحميل»)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Webapp Page JS ... `);
+  const r = spawnSync('node', [join(__dirname, 'static/webapp-page-js.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 5;
+    console.log(`${GREEN}✅ PASS${RESET} (5 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Webapp Page JS', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [WEBAPP-ASSETS v8.95.3] كل <script src> في صفحة الويب آب له ملف ومسار فعلاً
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Webapp Assets ... `);
+  const r = spawnSync('node', [join(__dirname, 'static/webapp-assets.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 4;
+    console.log(`${GREEN}✅ PASS${RESET} (4 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Webapp Assets', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [STATUS-PRIVACY v8.95.4] منطق «من يرى الحالة» — لا جمهور وهمي
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Status Privacy ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/status-privacy.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 15;
+    console.log(`${GREEN}✅ PASS${RESET} (15 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Status Privacy', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [STATUS-CONTACTS v8.95.5] مصدر جهات الاتصال الموحّد + التحقق من النشر
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Status Contacts+Verify ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/status-contacts-verify.mjs')], {
+    cwd: ROOT, timeout: 40_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 15;
+    console.log(`${GREEN}✅ PASS${RESET} (15 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Status Contacts+Verify', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [PHONE-DIGITS v8.95.6] استخراج الرقم من JID (لا صفر ولا رقم جهاز)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Phone Digits ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/phone-digits.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 15;
+    console.log(`${GREEN}✅ PASS${RESET} (15 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Phone Digits', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [v8.97.2] أوامر واتساب: senderIsOwner كان false ثابتاً ⇒ كل الأوامر مرفوضة
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97.3 WA Commands ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/v8972-wa-commands.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 15;
+    console.log(`${GREEN}✅ PASS${RESET} (15 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'v8.97.3 WA Commands', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [v8.97.1] تنزيل واتساب: /vid /song /film — الأسباب الخمسة التي أخفتها اللوحة
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97.1 WA Download ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/v8971-wa-download.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 10;
+    console.log(`${GREEN}✅ PASS${RESET} (10 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'v8.97.1 WA Download', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [v8.97.0] إيقاف الردود · !sp الفوري · دليل الأوامر والنواب · .حزف 100+ · حدّ الأعضاء
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97 Features ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/v897-features.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 56;
+    console.log(`${GREEN}✅ PASS${RESET} (56 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'v8.97 Features', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
+// [MEDIA-TOOLS v8.96.0] مكتبة التنزيل من لوحة المطوّر (yt-dlp + ffmpeg)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Media Tools ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/media-tools.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 41;
+    console.log(`${GREEN}✅ PASS${RESET} (41 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Media Tools', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // ─── 2. Unit Tests — Services ─────────────────────────────────────
 section('2. Unit Tests — Services');
 const servicesDir = join(__dirname, 'unit/services');

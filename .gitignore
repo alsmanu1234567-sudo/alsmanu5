@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 wa-sessions/
 test_out/
 *.log
@@ -6,6 +6,16 @@ config.json
 bot-data/
 .env
 bin/yt-dlp
+
+# [MEDIA-TOOLS v8.96.0] مكتبة التنزيل التي ينزّلها المطوّر من اللوحة.
+# تُحفظ على سيرفره وتُقرأ بعد إعادة التشغيل، لكن لا تُرفع إلى GitHub
+# (ملف تنفيذي ~3MB ومصدره الرسمي متاح دائماً من الزر).
+bin/libraries/
+
+# [MEDIA-TOOLS v8.96.0] 🍪 كوكيز يوتيوب = بيانات تسجيل دخول المستخدم.
+# ⛔ لا تُرفع إلى GitHub إطلاقاً — تُحفظ على سيرفره فقط ويعيد إدخالها عند الحاجة.
+yt-cookies.txt
+yt-cookies.txt.bak
 data/webapp-tokens.json
 .runtime/
 .cache/
@@ -15,3 +25,48 @@ downloads/
 coverage/
 .nyc_output/
 logs/
+
+# Poof API credential (never commit)
+data/poof-api-key.txt
+
+# Private group-member lists and job records
+data/member-manager/
+
+# Repositories downloaded from developer console
+developer-downloads/
+bot-data/
+
+# [RC-PERSIST v8.23.0] مخزن نسخ بالتفاعل (بيانات تشغيل ضخمة)
+bot-data/react-copy/
+
+# [AUDIO-STICKER v8.26.0] أصوات محفوظة للمحادثات
+bot-data/audio-sticker/
+data/dev-key.txt
+data/dev-automation.json
+data/webapp-tokens.json
+
+# Runtime Telegram credential (never commit)
+data/telegram_token.json
+
+# [v8.92.3] ⛔ بيانات حيّة — لا تُتتبَّع في git إطلاقاً.
+# كانت متتبَّعة ⇒ أي تحديث/سحب من المستودع يستعيد نسخة قديمة (أو فارغة)
+# فيمحو قنواتك ومجموعاتك وقواعد تحويلك عند كل إعادة تشغيل.
+data/forward-chats.json
+data/forward-chats.json.bak
+data/forward-rules.json
+data/forward-rules.json.bak
+# [أمر صارم من المالك v8.92.5] رفع توكن تيليجرام مع المشروع بناءً على طلبه
+data/telegram_token.json.bak
+bot-data/telegram_token.json
+
+# [REPLY-MEDIA v8.95.0] 🖼 صور الردود التلقائية + صور القنوات = بيانات المستخدم.
+# كانت غير متجاهلة ⇒ تُرفع مع المستودع، و`git clean`/إعادة السحب تحذفها بعد إعادة التشغيل.
+data/auto-reply-media/
+data/auto-reply-media
+data/channel-images/
+data/channel-images
+
+# [v8.98.1] مجلد العمل المؤقت للوسائط — يُنشأ ويُحذف تلقائياً
+.media-tmp/
+*.bak
+data/webapp-tokens.json.*

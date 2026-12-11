@@ -1,16 +1,16 @@
 import {randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {webappBaseUrl} from '../dist/webapp-auth.mjs';
+import {webappBaseUrl,isSafePublicBase} from '../dist/webapp-auth.mjs';
 import {sendRichXoHtml} from './xo-ultra.mjs';
 const token=()=>randomBytes(32).toString('base64url');
-const games=new Map(), TTL=30*60*1000, MAX=500;
+const games=new Map(), TTL=30*60*1000, MAX=500;let nextPrune=0;
 const wins=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
-function prune(){const now=Date.now();for(const [id,g] of games)if(g.expires<=now)games.delete(id)}
-function get(id){prune();const g=games.get(String(id||''));if(!g)throw Error('انتهت اللعبة أو الرابط غير صالح');return g}
+function prune(force=false){const now=Date.now();if(!force&&now<nextPrune)return;nextPrune=now+30000;for(const [id,g] of games)if(g.expires<=now)games.delete(id)}
+function get(id){prune();const key=String(id||''),g=games.get(key);if(!g||g.expires<=Date.now()){if(g)games.delete(key);throw Error('انتهت اللعبة أو الرابط غير صالح')}return g}
 function publicState(g,seat){const p=g.players.find(p=>p.key===seat);return {status:g.status,board:[...g.board],turn:g.turn,mark:p?.mark||null,count:g.players.length,winner:g.winner||null}}
 function serialize(g,fn){const next=g.lock.then(fn);g.lock=next.catch(()=>{});return next}
 export async function createSharedGame({sock,chatId,baseUrl=webappBaseUrl(),fallback=true,fallbackText=''}){
-  prune();if(!baseUrl||!/^https:\/\//i.test(baseUrl))throw Error('اللعبة تحتاج رابط ويب عام HTTPS يعمل من الهاتف');if(!chatId?.endsWith('@g.us'))throw Error('اللعبة بين شخصين متاحة في المجموعات فقط');if(games.size>=MAX)throw Error('عدد الألعاب كبير، حاول لاحقاً');
+  prune();if(!baseUrl||!isSafePublicBase(baseUrl))throw Error('اللعبة تحتاج رابط HTTPS موثّقاً من المزوّد العام');if(!chatId?.endsWith('@g.us'))throw Error('اللعبة بين شخصين متاحة في المجموعات فقط');if(games.size>=MAX)prune(true);if(games.size>=MAX)throw Error('عدد الألعاب كبير، حاول لاحقاً');
   const id=token(),base=String(baseUrl).replace(/\/+$/,''),g={id,status:'waiting',board:Array(9).fill(null),players:[],turn:'X',winner:null,expires:Date.now()+TTL,lock:Promise.resolve()};games.set(id,g);
   const link=`${base}/xo-shared#${id}`;
   try{

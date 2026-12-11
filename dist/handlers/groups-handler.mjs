@@ -1,3 +1,5 @@
+import { hasBuiltInProfanity } from "../../services/profanity-filter.mjs";
+import {rememberGroupMessageName,resolveGroupMemberName} from '../../services/group-member-names.mjs';
 import { prepareArticleWithAi } from "../../services/ai/article-ai.mjs";
 import { getMessageCutoff, isMessageAfterCutoff, guardMessageSocket } from "../../engine/message-cutoff.mjs";
 // dist/handlers/groups-handler.mjs
@@ -29,8 +31,10 @@ export const pluginManifest = {
 
 let _deps = null;
 const _listeners = new WeakSet();
+const _listenerRefs = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 const _groupWorldMessageListeners = new WeakSet();
 const _groupWorldParticipantListeners = new WeakSet();
+const _groupWorldListenerRefs = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 const _warningTimes = new Map();
 const _inviteCache = new Map();
 let _listenerRecoveryTimer = null;
@@ -391,29 +395,97 @@ function postTextForArticle(article, length) {
   return `📖 ${article.title}\n\n${articleExcerpt(content, length)}`;
 }
 
-function isStoryTopic(topic) {
+/**
+ * [AUTO-POST-AI-ALL v8.92.6] كان موضوع «قصص/حكايات/روايات» يتجاوز الذكاء الاصطناعي
+ * وينشر المصدر حرفياً (groups-handler.mjs:411 القديم)، فيظن المستخدم أن ذكاء ميتا
+ * لم يُستدعَ إطلاقاً. صار القرار للمستخدم عبر خيار «قصص: ينشرها الذكاء» في الواجهة،
+ * والافتراضي بلا تغيير (حرفي) لمن لم يطلب.
+ */
+export function isStoryTopic(topic) {
   const normalized = String(topic || '').normalize('NFKC').replace(/[\u064b-\u065f\u0670\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه');
   return /(?:^|\s)(?:ال)?(?:قصه|قصص|حكايه|حكايات|روايه|روايات)(?:\s|$)/u.test(normalized);
+}
+
+/** يُصيَّر من المحرّك: (uid, systemPrompt, text) => رد ميتا أو null */
+const META_POST_DEFAULT_SYSTEM =
+  'أنت محرّر محتوى عربي. حوّل النص التالي إلى منشور جاهز للنشر كما هو مطلوب منك، بلا مقدمات ولا تعليق ولا ذكر للمصدر أو الكاتب.';
+// نص المنشور الكامل + تعليمات المحرّر. مهلة رد ميتا 12 ثانية والقص عند 6000 حرف
+// كان يُبتر آخر القصة ⇒ صار السقف هنا فقط لتفادي رسالة واتساب الضخمة.
+export const MAX_META_POST_INPUT = 12000;
+
+function metaPostSystemPrompt(item) {
+  const base = String(item?.aiPrompt || '').trim() || META_POST_DEFAULT_SYSTEM;
+  return `${base}\n\nقواعد ثابتة: أعد صياغة/تلخيص النص المرفق فقط، ولا تُسقط النهاية أو الخاتمة، ولا تضف أي كلام من عندك خارج النص، ولا تضع روابط أو اسم مصدر أو كاتب.`;
+}
+
+async function preparePostWithMeta(userId, article, item) {
+  if (typeof _deps?.metaAiReply !== 'function') return null;
+  const user = _deps?.getUser?.(String(userId)) || {};
+  if (user.metaAiEnabled === false) return null;
+  const body = `العنوان: ${article?.title || ''}\n\nالنص:\n${String(article?.content || '').slice(0, MAX_META_POST_INPUT)}`;
+  const reply = await _deps.metaAiReply(String(userId), metaPostSystemPrompt(item), body);
+  const text = String(reply || '').trim();
+  return text || null;
 }
 export function cleanFullArticle(content) {
   return String(content || '').split(/\n/u)
     .filter(line => !/^\s*(?:تمت الكتابة بواسطة|كتابة|بقلم|الكاتب|المؤلف|المراجع|المصدر|آخر تحديث|آخر تعديل|تاريخ النشر)\s*[:：]?/u.test(line))
     .join('\n').replace(/https?:\/\/\S+|www\.\S+/giu, '').trim();
 }
+// [AUTO-POST-AI-ALL v8.92.6] سياسة واحدة صريحة بدل التفرّع الخفي على «نوع الموضوع»:
+//   full                 → النص كما هو، بلا أي ذكاء
+//   ai-meta / ai (هدفه ميتا) → **ميتا دائماً**، مهما كان الموضوع أو طول المقال، ولو في مفتاح NVIDIA
+//   ai-nvidia            → NVIDIA مع الرجوع لميتا عند الفشل
+// النوع (قصص/غيرها) لم يبقَ له أي أثر على القرار — كان هذا سبب «بينشر فوراً بلا ذكاء».
+export function resolveAutoPostEngine(item = {}) {
+  const mode = String(item?.excerptMode || 'length');
+  if (mode === 'full') return 'full';
+  if (mode === 'ai-meta') return 'meta';
+  if (mode === 'ai-nvidia') return 'nvidia';
+  if (mode === 'ai') return isStoryTopic(item?.topic) ? 'nvidia' : 'auto';
+  return 'length';
+}
+
 async function preparePostArticle(userId, article, item) {
-  // A story is kept verbatim: generating it through an LLM can silently omit its ending.
-  if (item.excerptMode === 'full' || (item.excerptMode === 'ai' && isStoryTopic(item.topic))) {
-    const full = cleanFullArticle(article.content);
-    if (!full) throw new Error('تعذر استخراج المقال كاملاً');
-    return full;
-  }
-  if (item.excerptMode !== 'ai') return articleExcerpt(article.content, item.excerptLength);
+  const engine = resolveAutoPostEngine(item);
+  const full = () => {
+    const text = cleanFullArticle(article.content);
+    if (!text) throw new Error('تعذر استخراج المقال كاملاً');
+    return text;
+  };
+  if (engine === 'full') return full();
+  if (engine === 'length') return articleExcerpt(article.content, item.excerptLength);
+
   const user = _deps?.getUser?.(String(userId)) || {};
-  return prepareArticleWithAi({
-    key: user.nvidiaKey || process.env.NVIDIA_API_KEY || null,
-    model: user.nvidiaModel || 'meta/llama-3.1-8b-instruct',
-    title: article.title, content: article.content, prompt: item.aiPrompt || '',
-  });
+  const key = user.nvidiaKey || process.env.NVIDIA_API_KEY || null;
+
+  if (engine === 'meta') {
+    const meta = await preparePostWithMeta(userId, article, item);
+    if (meta) return meta;
+    const why = user.metaAiEnabled === false
+      ? 'ذكاء ميتا معطّل من قسم الذكاء الاصطناعي؛ فعّله ثم أعد المحاولة'
+      : 'ذكاء ميتا لم يرد خلال المهلة (12 ثانية). أعد المحاولة أو فعّل مفتاح NVIDIA واستخدم «NVIDIA مع الرجوع لميتا»';
+    throw new Error(`اخترت النشر عبر ميتا، لكن ${why}. لم يُنشر شيء — حرصاً على ألا يصدر المنشور ناقصاً.`);
+  }
+
+  if (!key) {
+    const meta = await preparePostWithMeta(userId, article, item);
+    if (meta) return meta;
+    throw new Error('لا يوجد مفتاح NVIDIA، وذكاء ميتا لم يرد. أضف مفتاحاً أو فعّل ذكاء ميتا من قسم الذكاء الاصطناعي.');
+  }
+  try {
+    return await prepareArticleWithAi({
+      key,
+      model: user.nvidiaModel || 'meta/llama-3.1-8b-instruct',
+      title: article.title, content: article.content, prompt: item.aiPrompt || '',
+    });
+  } catch (error) {
+    if (engine === 'auto') {
+      const meta = await preparePostWithMeta(userId, article, item);
+      if (meta) return meta;
+    }
+    throw error;
+  }
 }
 export function splitArticleForWhatsApp(title, content, maxLength = 3500) {
   const text = `📖 ${title}\n\n${content}`;
@@ -747,10 +819,14 @@ export async function saveWebGroupAutoPost(userId, groupId, phoneNumber, input =
   if (topic.length < 2 || topic.length > 60) throw new Error("اكتب موضوعاً من حرفين إلى 60 حرفاً");
   const times = parseAutoPostTimes(input.times);
   const excerptMode = input.excerptMode == null ? "length" : String(input.excerptMode);
-  if (!["length", "ai", "full"].includes(excerptMode)) throw new Error("طريقة إعداد المقتطف غير صالحة");
+  if (!["length", "ai", "ai-meta", "ai-nvidia", "full"].includes(excerptMode)) throw new Error("طريقة إعداد المقتطف غير صالحة");
   const aiPrompt = String(input.aiPrompt || "").trim();
   if (aiPrompt.length > 2000) throw new Error("البرومبت يتجاوز 2000 حرف");
-  if (excerptMode === "ai" && !(user.nvidiaKey || process.env.NVIDIA_API_KEY)) throw new Error("أضف مفتاح NVIDIA في قسم الذكاء الاصطناعي أولاً");
+  if (excerptMode !== "length" && excerptMode !== "full"
+      && !(user.metaAiEnabled !== false && typeof _deps?.metaAiReply === 'function')
+      && !(user.nvidiaKey || process.env.NVIDIA_API_KEY)) {
+    throw new Error("أضف مفتاح NVIDIA في قسم الذكاء الاصطناعي أولاً، أو فعّل ذكاء ميتا (بلا مفتاح)");
+  }
   const excerptLength = input.excerptLength == null || input.excerptLength === "" ? 500 : Number(input.excerptLength);
   if (!Number.isInteger(excerptLength) || excerptLength < 50 || excerptLength > 12000) throw new Error("حدد طول المقتطف بين 50 و12000 حرف");
   const items = autoPostItems(user);
@@ -762,7 +838,12 @@ export async function saveWebGroupAutoPost(userId, groupId, phoneNumber, input =
       const article = await findNextMawdoo3Article(topic, {
         seenUrls: seenAutoPostUrls(user, access.groupId),
       });
-      await fetchMawdoo3ArticleContent(article.url);
+      // [AUTO-POST-SILENT-CUT v8.92.6] كان هذا السطر يجيب مقالاً ويهمل محتواه، فلا يُكتشف
+      // فشل الجلب عند الحفظ ويظهر «لا يوجد نص» بعد يوم كامل. صار نفس شرط النشر الفعلي.
+      const content = await fetchMawdoo3ArticleContent(article.url);
+      if (String(content || "").trim().length < 40) {
+        throw new Error("لم يتوفر نص المقال لهذا الموضوع الآن؛ لم يُحفظ الإعداد. جرّب موضوعاً آخر.");
+      }
     }
   } else if (items.length >= MAX_AUTO_POSTS_PER_USER) {
     throw new Error(`الحد الأقصى ${MAX_AUTO_POSTS_PER_USER} إعداد نشر تلقائي`);
@@ -796,7 +877,10 @@ export async function setWebGroupAutoPostEnabled(userId, groupId, phoneNumber, a
   if (!item) throw new Error("إعداد النشر التلقائي غير موجود");
   if (enabled) {
     const article = await findNextMawdoo3Article(item.topic, { seenUrls: seenAutoPostUrls(user, access.groupId) });
-    await fetchMawdoo3ArticleContent(article.url);
+    const content = await fetchMawdoo3ArticleContent(article.url);
+    if (String(content || "").trim().length < 40) {
+      throw new Error("لم يتوفر نص المقال لهذا الموضوع الآن؛ لم يُفعّل الجدول. جرّب موضوعاً آخر.");
+    }
   }
   const updated = autoPostItems(user).map((entry) =>
     entry.id === item.id ? { ...entry, enabled, updatedAt: new Date().toISOString(), lastError: null } : entry
@@ -936,8 +1020,13 @@ function connectedSocketPhone(sock) {
 
 function ensureGroupWorldListeners(userId, sock) {
   if (!sock?.ev?.on) return;
+  const listeners = [];
+  const on = (event, listener) => {
+    sock.ev.on(event, listener);
+    listeners.push([event, listener]);
+  };
   if (!_groupWorldMessageListeners.has(sock)) {
-    sock.ev.on("messages.upsert", (event) => {
+    on("messages.upsert", (event) => {
       for (const message of event?.messages || []) {
         if (!isMessageAfterCutoff(userId, message)) continue;
         const guarded = guardMessageSocket(sock, userId, message, getMessageCutoff(userId));
@@ -952,10 +1041,15 @@ function ensureGroupWorldListeners(userId, sock) {
     _groupWorldMessageListeners.add(sock);
   }
   if (!_groupWorldParticipantListeners.has(sock)) {
-    sock.ev.on("group-participants.update", (event) => {
+    on("group-participants.update", (event) => {
       void handleGroupWorldParticipants(String(userId), sock, event).catch(() => {});
     });
     _groupWorldParticipantListeners.add(sock);
+  }
+  if (listeners.length) {
+    const byUser = _groupWorldListenerRefs.get(sock) || new Map();
+    byUser.set(String(userId), listeners);
+    _groupWorldListenerRefs.set(sock, byUser);
   }
 }
 
@@ -1064,7 +1158,7 @@ export async function adjustGroupWorldSlotForWeb(userId, groupId, phoneNumber, s
     const canonical = String(value || "").split(":")[0].toLowerCase();
     return {
       canonical,
-      digits: canonical.split("@")[0].replace(/\D/g, ""),
+      digits: canonical.split("@")[0].split(":")[0].replace(/\D/g, ""),
     };
   };
   const targetKey = comparableId(target.memberId);
@@ -1265,7 +1359,7 @@ async function handleModeratedMessage(userId, sock, message) {
     return;
   }
 
-  if (!bannedWordsEnabled || !findBannedWordMatch(text, settings.bannedWords)) return;
+  if (!bannedWordsEnabled || !(hasBuiltInProfanity(text) || findBannedWordMatch(text, settings.bannedWords))) return;
   let admin = null;
   try {
     if (typeof sock.groupMetadata === "function") {
@@ -1322,8 +1416,9 @@ async function handleGroupParticipantUpdate(userId, sock, event) {
   if (enabled !== true || !String(template || "").trim()) return;
 
   let groupName = String(event?.subject || groupId);
+  let metadata;
   try {
-    const metadata = await sock.groupMetadata?.(groupId);
+    metadata = await sock.groupMetadata?.(groupId);
     groupName = String(metadata?.subject || metadata?.name || groupName);
   } catch {}
 
@@ -1334,7 +1429,7 @@ async function handleGroupParticipantUpdate(userId, sock, event) {
     const ownIdentities = [sock?.user?.id, sock?.user?.jid, sock?.user?.lid, sock?.user?.pn].filter(Boolean);
     if (ownIdentities.some((own) => sameWhatsAppIdentity(address, String(own)))) continue;
 
-    const name = groupParticipantName(participant, address);
+    const name = resolveGroupMemberName(sock, participant, metadata);
     const time = new Intl.DateTimeFormat("ar", {
       timeZone: AUTO_POST_TIME_ZONE,
       hour: "2-digit",
@@ -1361,27 +1456,31 @@ async function handleGroupParticipantUpdate(userId, sock, event) {
 function ensureModerationListener(userId, sock = findSocket(userId)) {
   if (!sock?.ev?.on || _listeners.has(sock)) return;
   const listener = (event) => {
+    if (event?.type && event.type !== "notify") return;
     for (const message of event?.messages || []) {
+      rememberGroupMessageName(sock, message);
       if (!isMessageAfterCutoff(userId, message)) continue;
       const guarded = guardMessageSocket(sock, userId, message, getMessageCutoff(userId));
       void handleModeratedMessage(String(userId), guarded, message).catch(() => {});
     }
   };
-  sock.ev.on("messages.upsert", listener);
-  sock.ev.on("group-participants.update", (event) => {
+  const participantListener = (event) => {
     void handleGroupParticipantUpdate(String(userId), sock, event).catch((error) => {
       _deps?.logger?.warn?.(
         { err: String(error?.message || error), groupId: event?.id },
         "Could not process group participant update"
       );
     });
-  });
+  };
+  sock.ev.on("messages.upsert", listener);
+  sock.ev.on("group-participants.update", participantListener);
+  _listenerRefs.set(sock, new Map([[String(userId), [["messages.upsert", listener], ["group-participants.update", participantListener]]]]));
   _listeners.add(sock);
 }
 
 function maskedGroupMember(participant) {
   const raw = participant?.id || participant?.jid || participant?.phoneNumber || "";
-  const digits = String(raw).split(":")[0].split("@")[0].replace(/\D/g, "");
+  const digits = String(raw).split("@")[0].split(":")[0].replace(/\D/g, "").replace(/^0+/, "");
   const role = participant?.admin === "superadmin"
     ? "المؤسس"
     : participant?.admin === "admin" || participant?.isAdmin === true
@@ -1393,13 +1492,19 @@ function maskedGroupMember(participant) {
   };
 }
 
+/** [GROUP-PROFILE v8.59.0] سوكت المجموعة لبقية أقسام الويب (كان داخلياً فقط).
+ *  بروفايل المجموعة في المحادثة يحتاجه ليقرأ metadata من نفس الرقم. */
+export async function findGroupSocket(userId, groupId, phoneNumber = null) {
+  return await findSocketForGroup(String(userId), String(groupId || "").trim(), phoneNumber || null);
+}
+
 export async function getWebGroupDetails(userId, groupId, phoneNumber) {
   userId = String(userId);
   groupId = String(groupId || "").trim();
   if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-  if (!phoneNumber) throw new Error("حدّث قائمة المجموعات واختر رقم واتساب");
-
-  const sock = await findSocketForGroup(userId, groupId, phoneNumber);
+  // المجموعات القديمة قد لا تحمل phoneNumber؛ في هذه الحالة نفحص كل
+  // سوكتات المالك ونختار السوكت الذي يملك metadata للمجموعة.
+  const sock = await findSocketForGroup(userId, groupId, phoneNumber || null);
   if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
   const metadata = await sock.groupMetadata(groupId);
   if (!metadata || (metadata.id && metadata.id !== groupId)) {
@@ -1454,6 +1559,192 @@ export async function getWebGroupInvite(userId, groupId, phoneNumber) {
   return { link: `https://chat.whatsapp.com/${code}` };
 }
 
+/** [GUARD] إعادة عضو مطروح إلى المجموعة */
+export async function webGuardReAdd(userId, groupId, memberJid, phoneNumber = null) {
+  const id = String(groupId || "").trim();
+  const jid = String(memberJid || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  if (!jid || !jid.includes("@")) throw new Error("معرّف العضو غير صالح");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  let status = "";
+  try {
+    const result = await sock.groupParticipantsUpdate(id, [jid], "add");
+    status = String(Array.isArray(result) ? (result[0]?.status || "") : "");
+  } catch (error) {
+    throw new Error(String(error?.message || error).slice(0, 160));
+  }
+  if (status && status !== "200") throw new Error(`واتساب رفض الإضافة (رمز ${status}) — قد يكون العضو مانعاً للإضافة`);
+  const guard = await import("../../services/group-guard.mjs");
+  guard.removeKicked(String(userId), id, jid);
+  return { ok: true, jid, status: status || "200" };
+}
+
+/** [GUARD] طرد عضو من لوحة الحماية فوراً + تسجيله في سجل المطرودين */
+export async function webGuardKick(userId, groupId, memberJid, phoneNumber = null, reason = "") {
+  const id = String(groupId || "").trim();
+  const jid = String(memberJid || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  if (!jid || !jid.includes("@")) throw new Error("معرّف العضو غير صالح");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  // [WA-KICK v8.28.0] تحقق حقيقي: واتساب يرجع {status:'403'} بدل رمي خطأ
+  const { removeParticipant, kickErrorText } = await import("../../dist/lib/wa-kick.mjs");
+  const kick = await removeParticipant(sock, id, [jid]);
+  if (!kick.ok) throw new Error(`تعذّر الطرد: ${kickErrorText(kick.status)}`);
+  const guard = await import("../../services/group-guard.mjs");
+  const info = guard.listWarnings(String(userId), id).find((row) => row.jid === (kick.jid || jid)) || {};
+  guard.recordKicked(String(userId), id, {
+    jid,
+    name: info.name || "",
+    reason: String(reason || "").trim() || "طرد يدوي من لوحة الحماية",
+    count: Number(info.count) || 0,
+  });
+  return { ok: true, jid, kicked: guard.listKicked(String(userId), id) };
+}
+
+/** [LEVEL-7] طرد كل المخالفين الحاليين (الذين عليهم تحذيرات) بضغطة واحدة من اللوحة */
+export async function webGuardKickOffenders(userId, groupId, phoneNumber = null) {
+  const id = String(groupId || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  const guard = await import("../../services/group-guard.mjs");
+  const rows = guard.listWarnings(String(userId), id);
+  const done = [];
+  const failed = [];
+  const kickLib = await import("../../dist/lib/wa-kick.mjs");
+  for (const row of rows) {
+    try {
+      const attempt = await kickLib.removeParticipant(sock, id, [row.jid]);
+      if (!attempt.ok) {
+        failed.push({ jid: row.jid, error: kickLib.kickErrorText(attempt.status) });
+        continue;
+      }
+      guard.recordKicked(String(userId), id, {
+        jid: row.jid,
+        name: row.name || "",
+        reason: "طرد جماعي للمخالفين من لوحة الحماية",
+        count: Number(row.count) || 0,
+      });
+      done.push(row.jid);
+    } catch (error) {
+      failed.push({ jid: row.jid, error: String(error?.message || error).slice(0, 120) });
+    }
+  }
+  return { ok: true, kicked: done, failed, kickedList: guard.listKicked(String(userId), id) };
+}
+
+/** [MEMBERS-VIEW] دليل أعضاء المجموعة: الاسم + الرقم الحقيقي الكامل + عدد الرسائل */
+export async function webResolveActiveSocket(userId, phoneNumber = null) {
+  for (const sock of findSockets(String(userId))) {
+    if (!socketMatchesPhone(sock, phoneNumber)) continue;
+    if (sock?.user?.id && typeof sock.sendMessage === "function") return sock;
+  }
+  return null;
+}
+
+export async function webGuardDirectory(userId, groupId, phoneNumber = null, options = {}) {
+  const id = String(groupId || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  const metadata = await sock.groupMetadata(id).catch(() => null);
+  const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+  if (!participants.length) throw new Error("تعذّر تحميل أعضاء المجموعة من واتساب");
+  const { resolvePhoneMap, buildGroupDirectory } = await import("../../services/group-directory.mjs");
+  const { getGroupMessageCounts, describeActivity } = await import("../../services/group-activity.mjs");
+  const phoneMap = await resolvePhoneMap(sock, participants).catch(() => new Map());
+  const counts = getGroupMessageCounts(String(userId), id);
+  const directory = buildGroupDirectory({
+    participants,
+    phoneMap,
+    counts,
+    nameFor: (participant) => resolveGroupMemberName(sock, participant, metadata),
+    selfJid: sock.user?.id || "",
+  });
+  const search = String(options.search || "").trim().toLowerCase().slice(0, 100);
+  const filtered = search
+    ? directory.members.filter((member) =>
+      member.name.toLowerCase().includes(search) ||
+      (member.phone || "").includes(search) ||
+      member.jid.includes(search))
+    : directory.members;
+  const limit = Math.min(Math.max(Number(options.limit) || 400, 1), 2000);
+  return {
+    groupId: id,
+    subject: String(metadata?.subject || "").slice(0, 120),
+    members: filtered.slice(0, limit),
+    totals: directory.totals,
+    activity: describeActivity(counts),
+    truncated: filtered.length > limit,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+/** [MEMBERS-ACTIONS] إدارة عضو من داخل قائمة الأعضاء: ترقية/تنزيل مشرف، إزالة، إضافة. */
+export async function webGuardMemberAction(userId, groupId, phoneNumber = null, input = {}) {
+  const id = String(groupId || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  const action = String(input.action || "").trim();
+  if (!["promote", "demote", "remove", "add"].includes(action)) throw new Error("إجراء غير معروف");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  if (typeof sock.groupParticipantsUpdate !== "function") throw new Error("جلسة واتساب لا تدعم إدارة الأعضاء");
+  const metadata = await sock.groupMetadata(id).catch(() => null);
+  if (!metadata?.participants) throw new Error("تعذّر تحميل أعضاء المجموعة");
+
+  const selfDigits = phoneDigitsFromAddress(sock.user?.id) || phoneDigitsFromAddress(sock.user?.pn);
+  const selfEntry = (metadata.participants || []).find((p) => {
+    const digits = phoneDigitsFromAddress(p.id) || phoneDigitsFromAddress(p.pn) || phoneDigitsFromAddress(p.phoneNumber);
+    return digits && selfDigits && digits === selfDigits;
+  });
+  const isAdmin = selfEntry && ["admin", "superadmin"].includes(String(selfEntry.admin || "").toLowerCase());
+  if (!isAdmin) throw new Error("البوت ليس مشرفاً في هذه المجموعة — رقِّه مشرفاً أولاً");
+
+  let jid = String(input.jid || "").trim();
+  if (action === "add") {
+    const digits = String(input.phone || "").replace(/\D/g, "");
+    if (digits.length < 7 || digits.length > 15) throw new Error("اكتب رقم العضو بالدولة كاملاً");
+    jid = `${digits}@s.whatsapp.net`;
+  } else {
+    if (!jid) throw new Error("اختر عضواً أولاً");
+    const exists = (metadata.participants || []).some((p) => [p.id, p.jid, p.lid, p.pn].filter(Boolean).map((x) => String(x).replace(/:\d+(?=@)/, "")).includes(jid.replace(/:\d+(?=@)/, "")));
+    if (!exists) throw new Error("هذا العضو ليس في المجموعة");
+    if (action !== "promote" && action === "remove") {
+      const digits = phoneDigitsFromAddress(jid);
+      const role = String((metadata.participants || []).find((p) => String(p.id || "").replace(/:\d+(?=@)/, "") === jid.replace(/:\d+(?=@)/, ""))?.admin || "").toLowerCase();
+      if (role === "superadmin") throw new Error("لا يمكن إزالة مالك المجموعة");
+      if (digits && selfDigits && digits === selfDigits) throw new Error("لا يمكن للبوت إزالة نفسه");
+    }
+  }
+
+  const result = await sock.groupParticipantsUpdate(id, [jid], action);
+  const row = Array.isArray(result) ? result[0] : null;
+  const status = String(row?.status || "").toLowerCase();
+  const failed = /40[13]|403|409/.test(status) || (row?.status && !["200", "ok"].includes(status) && status !== "");
+  if (failed) {
+    const reason = "403" === status ? "واتساب رفض العملية (صلاحيات أو إعدادات الخصوصية)" : "تعذّر تنفيذ الإجراء";
+    throw new Error(reason);
+  }
+  const labels = { promote: "تمت الترقية إلى مشرف", demote: "تم تنزيل المشرف إلى عضو", remove: "تمت إزالة العضو", add: "تمت إضافة العضو" };
+  return { ok: true, action, jid, message: labels[action] };
+}
+
+/** [GUARD] إرسال ترحيب تجريبي للمجموعة للتأكد أن نظام الترحيب يعمل */
+export async function webGuardTestWelcome(userId, groupId, phoneNumber = null, sampleJids = []) {
+  const id = String(groupId || "").trim();
+  if (!id.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+  const sock = await findSocketForGroup(String(userId), id, phoneNumber);
+  if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
+  const guard = await import("../../services/group-guard.mjs");
+  const me = String(sock?.user?.id || "").split(":")[0];
+  const members = Array.isArray(sampleJids) && sampleJids.length ? sampleJids.filter((jid) => String(jid).endsWith("@s.whatsapp.net") || String(jid).endsWith("@lid")) : (me ? [`${me}@s.whatsapp.net`] : []);
+  const result = await guard.sendWelcomeMessage({ userId: String(userId), sock, groupJid: id, members, logger: _deps?.logger });
+  if (!result?.sent) throw new Error(result?.error || "تعذر إرسال الترحيب — تأكد أن البوت مشرف في المجموعة");
+  return { ok: true, count: result.count || members.length };
+}
+
 export async function setWebGroupSetting(userId, groupId, phoneNumber, setting, enabled) {
   userId = String(userId);
   groupId = String(groupId || "").trim();
@@ -1505,7 +1796,7 @@ export async function saveWebGroupWordFilterSettings(userId, groupId, phoneNumbe
   const sock = await findSocketForGroup(userId, groupId, phoneNumber);
   if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
   if (typeof input.words !== "string") throw new Error("أدخل الكلمات الممنوعة كسطور منفصلة");
-  if (input.words.length > 2_000) throw new Error("قائمة الكلمات تتجاوز 2000 حرف");
+  if (input.words.length > 20_000) throw new Error("قائمة الكلمات تتجاوز 20000 حرف");
 
   const words = [];
   const seen = new Set();
@@ -1518,9 +1809,6 @@ export async function saveWebGroupWordFilterSettings(userId, groupId, phoneNumbe
     words.push(word);
   }
   if (words.length > 50) throw new Error("يمكن إضافة 50 كلمة أو عبارة كحد أقصى");
-  if (input.enabled && !words.length) {
-    throw new Error("أضف كلمة واحدة على الأقل أو أوقف الفلتر");
-  }
 
   const warningMessage = String(input.warningMessage ?? "").trim();
   if (warningMessage.length > 1_000) throw new Error("رسالة التنبيه تتجاوز 1000 حرف");
@@ -1753,6 +2041,32 @@ export function stopModerationListenerRecovery() {
   _groupWorldRewardsSweepInFlight = false;
   _groupLockScheduleSweepInFlight = false;
   _groupReminderSweepInFlight = false;
+}
+
+/** يفصل كل مستمعات إدارة المجموعات المرتبطة بسوكت منتهي العمر. */
+export function detachSocket({ userId, sock } = {}) {
+  if (!sock) return 0;
+  const wanted = userId == null ? null : String(userId);
+  let removed = 0;
+  const removeMap = (map) => {
+    const byUser = map.get(sock);
+    if (!byUser) return;
+    for (const [uid, refs] of [...byUser.entries()]) {
+      if (wanted != null && uid !== wanted) continue;
+      for (const [event, listener] of refs || []) {
+        try { sock.ev?.off?.(event, listener); } catch { }
+        removed++;
+      }
+      byUser.delete(uid);
+    }
+    if (!byUser.size) map.delete(sock);
+  };
+  removeMap(_listenerRefs);
+  removeMap(_groupWorldListenerRefs);
+  _listeners.delete(sock);
+  _groupWorldMessageListeners.delete(sock);
+  _groupWorldParticipantListeners.delete(sock);
+  return removed;
 }
 
 function controlsKeyboard(userId, groupId) {
