@@ -3,7 +3,7 @@
 // [FIX-PER-USER] كل مستخدم يرى قنواته وقواعده ومجموعاته فقط
 // تحويل الرسائل بين القنوات والمجموعات والأشخاص تلقائياً
 // ═══════════════════════════════════════════════════════════════════
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync, copyFileSync as _copyFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
@@ -42,11 +42,48 @@ export function webToggleGroupPin(uid, groupId) {
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(__dirname, "..", "data");
-const RULES_FILE = join(DATA_DIR, "forward-rules.json");
-const CHATS_FILE = join(DATA_DIR, "forward-chats.json");
 
-if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+// ═══ [v8.98.24] 🔴 القواعد والقنوات كانت تُمحى كل إقلاع ═══
+// السبب الجذري: `data/` **داخل المشروع**، والمُشغّل يمسح المشروع كاملاً
+// قبل كل تشغيل ثم يستخرج نسخة GitHub ⇒ forward-rules.json و
+// forward-chats.json يختفان ⇒ المستخدم يخسر كل قواعده وقنواته.
+//
+// الإصلاح: bot-data/ هو المجلد المربوط خارج المشروع (bol/bot-data عبر
+// symlink ينشئه bootstrap في PERSIST_DIRS) ويُحفظ بين التشغيلات.
+//  ① نقرأ من bot-data أولاً (إن وُجد ملف هناك).
+//  ② إن لم يوجد ووُجد في data/ القديم ⇒ **نرحّله** مرة واحدة إلى bot-data
+//     (بدل إهماله وضياع القواعد).
+//  ③ أي كتابة جديدة تذهب إلى bot-data مباشرة.
+const _projectRoot = join(__dirname, "..");
+const _legacyDataDir = join(_projectRoot, "data");
+const _persistDir = (() => {
+  try {
+    const c = join(_projectRoot, "bot-data");
+    if (existsSync(c)) return c;
+  } catch {}
+  return _legacyDataDir;
+})();
+if (!existsSync(_persistDir)) { try { mkdirSync(_persistDir, { recursive: true }); } catch {} }
+if (!existsSync(_legacyDataDir)) { try { mkdirSync(_legacyDataDir, { recursive: true }); } catch {} }
+
+/** [v8.98.24] يضمن أن الملف في المسار المحفوظ — يهاجر من data/ القديم مرة واحدة. */
+function _ensurePersisted(fileName) {
+  const target = join(_persistDir, fileName);
+  const legacy = join(_legacyDataDir, fileName);
+  if (target === legacy) return target;
+  try {
+    if (!existsSync(target) && existsSync(legacy)) {
+      // copyFileSync ثم نُبقي القديم كنسخة احتياطية (لا نحذف بيانات المستخدم)
+      _copyFileSync(legacy, target);
+      try { process.stderr.write(`[PERSIST] ⬆️ رُحّل ${fileName} من data/ إلى bot-data/\n`); } catch {}
+    }
+  } catch {}
+  return target;
+}
+
+const DATA_DIR = _persistDir;
+const RULES_FILE = _ensurePersisted("forward-rules.json");
+const CHATS_FILE = _ensurePersisted("forward-chats.json");
 
 // تهيئة الكاش فوراً عند تحميل الوحدة
 initRulesCache(RULES_FILE, CHATS_FILE);

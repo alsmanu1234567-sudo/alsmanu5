@@ -325,6 +325,14 @@ export const PERSIST_DIRS = [
   "developer-media",
   "backups",
   "data-backups",
+  // [v8.98.24] 🔴 ملفات كانت تُمحى كل إقلاع (عطل «القنوات والتحويلات تُحذف»):
+  //   forward-rules.json · forward-chats.json · dev-automation.json
+  //   webapp-open.json · profanity/ · wordlists/
+  // الإصلاح الأساسي: الكود يكتب في bot-data مباشرة (forward.mjs · dev-console
+  // · webapp-auth). هذه الإضافة تربط المجلدات المتبقية احتياطاً لأي مسار
+  // قديم يكتب في data/.
+  "profanity",
+  "wordlists",
 ];
 
 export function ensureExternalPersistDirs(baseDir, externalDir = getExternalDepsDir(baseDir)) {

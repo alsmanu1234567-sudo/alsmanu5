@@ -30,7 +30,8 @@ const _botDataDir = (() => {
 })();
 const DATA_DIR = join(__dirname, "..", "data");
 const KEY_FILE = join(_botDataDir, "dev-key.txt");
-const AUTO_FILE = join(DATA_DIR, "dev-automation.json");
+// [v8.98.24] AUTOMATION أيضاً داخل data/ ⇒ يُمحى كل إقلاع. ننقله لـ bot-data.
+const AUTO_FILE = join(_botDataDir, "dev-automation.json");
 
 const store = () => globalThis.__CHATLOG__ || chatLogMod;
 

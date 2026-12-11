@@ -8,7 +8,19 @@ import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = join(__dirname, "..", "data");
+// [v8.98.24] data/ داخل المشروع ⇒ يُمحى كل إقلاع. المسار الدائم هو bot-data.
+// (كان TOKENS_DIR محمياً بـ BOT_EXTERNAL_DEPS_DIR، لكن webapp-open.json كان
+//  لا يزال في data/ فيُمحى ⇒ إعداد «فتح الويب آب بلا توكن» يضيع كل إقلاع.)
+const _persistBase = (() => {
+  try {
+    const ext = String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim();
+    if (ext) return join(ext, "bot-data");
+    const c = join(__dirname, "..", "bot-data");
+    if (existsSync(c)) return c;
+  } catch {}
+  return join(__dirname, "..", "data");
+})();
+const DATA_DIR = _persistBase;
 // [v8.49.1] كانت التوكنات داخل مجلد المستودع ⇒ كل نشر/إعادة تشغيل ينزّل نسخة
 // جديدة من GitHub فيمسحها، فيصير رابط الويب آب القديم «غير مصرح».
 // نُخزّنها الآن في المجلد الخارجي الدائم (bot-data) إن وُجد.
