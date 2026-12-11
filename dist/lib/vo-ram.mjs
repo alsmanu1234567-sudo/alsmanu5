@@ -157,6 +157,50 @@ export function setCopyMedia(jid, id, buffer, meta = {}) {
  * يُرجع البايتات إن كانت موجودة وصالحة.
  * يُرجعسبب الفشل صراحةً ليخبر البوت المستخدم بالحقيقة لا «تعذّر».
  */
+// ═══ [COPY-UNWRAP v8.98.25] 🔴 السبب الجذري لعطل /copy على «عرض مرة واحدة» ═══
+// كان getCopyMedia يقرأ env.message?.imageMessage **بمستوى واحد فقط**.
+// لكن واتساب يُرسل عرض-المرة **مغلّفاً**:
+//   { viewOnceMessageV2: { message: { imageMessage: { mediaKey, url, ... } } } }
+// ⇒ env.message.imageMessage === undefined ⇒ node = null ⇒ الحكم "unsupported"
+// ⇒ المستخدم يرى «نوع الرسالة غير مدعوم» بينما المفاتيح والرابط **موجودان فعلاً**
+//   داخل التغليف. هذا هو سبب «ما فيها مديا/كيو آر إل» الذي يشتكي منه المستخدم.
+const _COPY_WRAPPERS = [
+  "viewOnceMessageV2", "viewOnceMessageV2Extension", "viewOnceMessage",
+  "ephemeralMessage", "documentWithCaptionMessage", "editedMessage",
+  "deviceSentMessage", "ptvMessage", "statusMentionsMessage",
+];
+
+/** [v8.98.25] يفكّ كل الأغلفة ويُعيد المحتوى الداخلي + علم viewOnce. */
+export function unwrapCopyContent(message) {
+  let cur = message;
+  let viewOnce = false;
+  let depth = 0;
+  while (cur && depth < 8) {
+    let stepped = false;
+    for (const w of _COPY_WRAPPERS) {
+      if (cur[w]?.message) {
+        if (w.startsWith("viewOnce")) viewOnce = true;
+        cur = cur[w].message;
+        stepped = true;
+        break;
+      }
+    }
+    if (!stepped) break;
+    depth++;
+  }
+  const content = cur || {};
+  return { content, viewOnce };
+}
+
+/** [v8.98.25] يستخرج عقدة الوسائط من الرسالة بأي تغليف. */
+export function copyMediaNode(message) {
+  const { content, viewOnce } = unwrapCopyContent(message);
+  const node = content.imageMessage || content.videoMessage || content.ptvMessage
+    || content.audioMessage || content.documentMessage || content.stickerMessage
+    || null;
+  return { node, viewOnce, content };
+}
+
 export function getCopyMedia(jid, id) {
   try {
     // ⚠️ لا نستدعي _copyPrune هنا قبل فحص العمر — كانت تُعيد ts إلى «الآن»
@@ -176,11 +220,21 @@ export function getCopyMedia(jid, id) {
     }
     const env = _copyMeta.get(key);
     if (env) {
-      const node = env.message?.imageMessage || env.message?.videoMessage || env.message?.audioMessage
-        || env.message?.documentMessage || env.message?.stickerMessage || null;
-      if (!node) return { ok: false, reason: "unsupported" };
-      if (!node.mediaKey) return { ok: false, reason: "no-media-key" };
-      return { ok: false, reason: "download-failed", envelope: env };
+      // [v8.98.25] فكّ التغليف أولاً — هذا الإصلاح الجذري
+      const { node, viewOnce } = copyMediaNode(env.message);
+      if (!node) {
+        // لا وسائط في الرسالة أصلاً (نص/تفاعل) — هنا فقط يكون unsupported صادقاً
+        return { ok: false, reason: "unsupported", viewOnce };
+      }
+      if (!node.mediaKey) {
+        // الوسائط موجودة لكن المفتاح ناقص — سبب صادق ومختلف تماماً
+        return {
+          ok: false, reason: "no-media-key", viewOnce,
+          hint: node.jpegThumbnail ? "thumbnail-only" : "no-thumbnail",
+          envelope: env,
+        };
+      }
+      return { ok: false, reason: "download-failed", viewOnce, envelope: env };
     }
     return { ok: false, reason: "not-found" };
   } catch { return { ok: false, reason: "error" }; }

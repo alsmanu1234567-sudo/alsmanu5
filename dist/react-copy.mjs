@@ -22,7 +22,7 @@ import {
   _resetStoreCache,
 } from "./lib/react-copy-store.mjs";
 // [NO-DISK v8.41.0] وسائط «نسخ بالتفاعل» و«عرض مرة واحدة» في الرام فقط — لا ملفات
-import { setMedia as ramSetMedia, getMedia as ramGetMedia, setMessage as ramSetMessage, getMessage as ramGetMessage, setCopyEnvelope, setCopyMedia, getCopyMedia, getCopyEnvelope, _reset as resetVoRam } from "./lib/vo-ram.mjs";
+import { setMedia as ramSetMedia, getMedia as ramGetMedia, setMessage as ramSetMessage, getMessage as ramGetMessage, setCopyEnvelope, setCopyMedia, getCopyMedia, getCopyEnvelope, copyMediaNode, _reset as resetVoRam } from "./lib/vo-ram.mjs";
 
 // [MEM v8.26.1] خُفِّض من 300 إلى 120 رسالة/مجموعة: المخزن الدائم على القرص يغطي الباقي
 // (كان الكاش الرمادي يستهلك ذاكرة ملحوظة في المجموعات النشطة على حد 589MB).
@@ -974,6 +974,24 @@ async function _sendAndRemember(sock, destination, payload) {
   return res;
 }
 
+/**
+ * [COPY-THUMB v8.98.25] 🔴 المعاينة هي آخر دليل مرئي متاح.
+ * حين تكون mediaKey/url غائبة (واتساب لم يسلّم المفاتيح لجهاز البوت — يحدث عند
+ * فتح الرسالة من الهاتف أولاً)، تبقى jpegThumbnail داخل العقدة. كود النسخ كان
+ * يتجاهلها تماماً ⇒ «ما فيها مديا» رغم وجود صورة مصغّرة قابلة للإرسال.
+ * الآن: إن فشل كل شيء نُرسل المعاينة مع تنبيه صريح أنها معاينة لا الأصل.
+ */
+function _thumbnailFallbackOf(mediaObj) {
+  try {
+    const t = mediaObj?.jpegThumbnail || mediaObj?.thumbnailDirectPath ? mediaObj?.jpegThumbnail : null;
+    if (!t) return null;
+    const buf = Buffer.isBuffer(t) ? t : (t?.length ? Buffer.from(t) : null);
+    // معاينة واتساب عادة 1-8KB؛ نرفض الصور المشوّهة
+    if (!buf || buf.length < 200) return null;
+    return buf;
+  } catch { return null; }
+}
+
 export async function copyMessageToTarget({ sock, baileys, destination, original, preferViewOnce, logger }) {
   try {
     if (!destination || !original?.message) return { ok: false, reason: "no-message" };
@@ -1027,6 +1045,18 @@ export async function copyMessageToTarget({ sock, baileys, destination, original
       if (!buf) buf = await downloadWithFallbacks(sock, baileys, original, mediaObj);
     }
     if (!buf) {
+      // [COPY-THUMB v8.98.25] المعاينة بديل مرئي أخير — أفضل من رسالة «ما فيها مديا»
+      const thumb = _thumbnailFallbackOf(mediaObj);
+      if (thumb && (kind === "image" || kind === "video")) {
+        try {
+          const note = "🖼️ معاينة فقط — النسخة الأصلية غير متاحة (واتساب لم يُسلّم ملف «عرض مرة واحدة» لجهاز البوت).";
+          await _sendAndRemember(sock, destination, { image: thumb, caption: note });
+          try { logger?.info?.({ kind, bytes: thumb.length }, "[COPY-THUMB] أُرسلت المعاينة بدل الأصل"); } catch { }
+          return { ok: true, kind, usedThumbnail: true, wasViewOnce };
+        } catch (e) {
+          try { logger?.warn?.({ err: String(e?.message || e).slice(0, 120) }, "[COPY-THUMB] تعذّر إرسال المعاينة"); } catch { }
+        }
+      }
       // [COPY-VIEWONCE v8.82.0] نُمرّر سبب قسم النسخ إن كان أدق من "فشل التنزيل"
       let _voWhy = null;
       try {
@@ -1191,6 +1221,29 @@ async function resolveOriginal(userId, sock, targetKey, { logger, quotedHint = n
     }
   }
 
+  // ═══ [COPY-ENVELOPE v8.98.25] 🔴 الثغرة الكبرى: الظرف الكامل كان يُحفظ ولا يُقرأ ═══
+  // index.mjs:297321 يحفظ ظرف كل «عرض مرة» في _copyMeta عبر setCopyEnvelope،
+  // لكن resolveOriginal **لم يستدعِ getCopyEnvelope أبداً** (الاستيراد كان مهملاً).
+  // والاقتباس الذي يصلك عند الردّ غالباً stub بلا mediaKey/url (هذا ما يشتكي منه
+  // المستخدم: «ما فيها مديا»). الظرف في الرام يحمل العقدة الكاملة **بمفاتيحها**،
+  // فاستخراجه هنا يجعل relay يعمل حتى لو فشل التنزيل.
+  for (const candidateJid of jids) {
+    try {
+      const env = getCopyEnvelope(candidateJid, id);
+      if (!env?.message) continue;
+      const { node, viewOnce } = copyMediaNode(env.message);
+      if (!node) continue;
+      const ready = consider(
+        { key: env.key || targetKey, message: env.message, sourceJid: candidateJid },
+        "copy-envelope"
+      );
+      if (ready) {
+        try { logger?.info?.({ jid: candidateJid, id, viewOnce, hasKey: Boolean(node.mediaKey), hasUrl: Boolean(node.url || node.directPath) }, "[COPY-ENVELOPE] ✅ وُجدت العقدة الكاملة في ظرف الرام"); } catch { }
+        return ready;
+      }
+    } catch { }
+  }
+
   const loaders = [
     () => sock?.store?.loadMessage?.(jid, id),
     () => sock?.loadMessage?.(jid, id),
@@ -1337,7 +1390,11 @@ export function attachReactCopy({ userId, sock, logger, baileys }) {
 
       for (const msg of list) {
         const jid = msg?.key?.remoteJid || "";
-        if (!jid.endsWith("@g.us")) continue;
+        // [COPY-PRIVATE v8.98.25] 🔴 كان `continue` على كل ما ليس مجموعة ⇒
+        // الرسائل الخاصة لا تدخل الكاش ولا الرام إطلاقاً ⇒ /copy في الخاص
+        // يردّ «ما وصلتني بيانات هذه الرسالة» دائماً. الآن نشمل الخاص أيضاً
+        // (نستثني فقط الحالات/البثّ التي لا معنى للنسخ فيها).
+        if (!jid || jid === "status@broadcast" || jid.endsWith("@broadcast")) continue;
         const reaction = reactionOf(msg.message);
         if (reaction) {
           if (activeCfg.enabled) await handleReaction({ userId, sock, logger, baileys, cfg: activeCfg, reaction, reactorKey: msg.key });
