@@ -297150,6 +297150,15 @@ function registerMessageHandler(sock, userId) {
         _metaAssistantMod.noteFromChats(userId, payload?.chats || []);
         _metaAssistantMod.noteFromContacts(userId, payload?.contacts || []);
       } catch { }
+      // ═══ [v8.98.23] 📥 التقاط القنوات المشترك فيها من حزمة المزامنة ═══
+      // Baileys 7.2.1 لا توفر «قائمة قنواتي»، لكن كل حزمة history تحمل
+      // chats[] (id + name) وفيها القنوات بصيغة 120363...@newsletter.
+      // نلتقطها هنا ونحفظها في forward-chats.json ⇒ زر «جلب القنوات» يجدها.
+      try {
+        import("./forward.mjs").then((m) => {
+          try { m.ingestHistoryChats(userId, payload?.chats || []); } catch { }
+        }).catch(() => { });
+      } catch { }
     });
     on("messages.upsert", ({ messages } = {}) => {
       try {

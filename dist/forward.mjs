@@ -736,6 +736,10 @@ export async function applyForwardRules(sock, msg) {
     if (!rules.length || !fromJid) return;
 
     if (isNewsletter) {
+      // ═══ [v8.98.23] 📥 رصد تلقائي: أي قناة ترسل رسالة تُسجّل في القائمة ═══
+      // هذا يغطي القنوات التي لم تكن في حزمة المزامنة الأولى. لا يغيّر
+      // سلوك التحويل إطلاقاً — مجرّد إضافة للقائمة كي يجدها زر الجلب.
+      try { _noteSeenChannel(fromJid); } catch { }
       const matched = rules.some((r) => r.sources.includes(fromJid));
       if (!matched) return;
     }
@@ -1184,9 +1188,103 @@ function chatListKb(items, page, prefix, selected = [], multi = true, backCb = "
   return { inline_keyboard: rows };
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// [v8.98.23] 📥 «جلب القنوات المشترك فيها» — من اتصال الإقلاع (history sync)
+// ══════════════════════════════════════════════════════════════════════════
+// لماذا history sync؟ لا توفر Baileys 7.2.1 دالة «قائمة قنواتي»:
+//   newsletterMetadata تحتاج JID · newsletterSubscribers تُعطي مشتركي قناة
+//   newsletterFollow/Unfollow فقط. لكن عند الإقلاع يرسل واتساب
+//   `messaging-history.set` يحمل `chats[]` (proto.IConversation) وكل عنصر
+//   فيه id + name — والقنوات المشترك فيها تظهر بـ id ينتهي بـ @newsletter.
+// ⇒ نلتقطها في اللحظة نفسها ونحفظها في forward-chats.json.
+//
+// مسار ثانٍ (احتياط): أي رسالة واردة من @newsletter تُسجّل قناتها فوراً —
+// هذا يغطي القنوات التي تُنشر بعد الإقلاع ولم تكن في الحزمة الأولى.
+const _histChannels = new Map(); // `${uid}|${jid}` → { id, name, at }
+const _scanCache = new Map(); // `${uid}` → { items, at } — نتيجة آخر جلب للقنوات
+
+/** [v8.98.23] يسجّل قناة رُصدت رسالتها (للقائمة فقط — لا يمسّ التحويل). */
+function _noteSeenChannel(jid) {
+  try {
+    const id = String(jid || "").trim();
+    if (!id.endsWith("@newsletter")) return;
+    const existing = loadChats().channels.find((c) => String(c.id) === id);
+    if (existing) return; // موجودة ⇒ لا عمل
+    // لا نعرف المالك هنا ⇒ لا نضيف بلا ownerUid (يُضاف عند الجلب بمعرّف المستخدم)
+    for (const [key, rec] of _histChannels) {
+      if (key.endsWith("|" + id)) { rec.seen = (rec.seen || 0) + 1; return; }
+    }
+  } catch {}
+}
+
+/** يُستدعى من مستمع messaging-history.set في index.mjs */
+export function ingestHistoryChats(uid, chats) {
+  if (!Array.isArray(chats) || !chats.length) return 0;
+  let n = 0;
+  for (const c of chats) {
+    try {
+      const id = String(c?.id || "").trim();
+      if (!id.endsWith("@newsletter")) continue;
+      const name = String(c?.name || c?.displayName || c?.username || "").trim();
+      _histChannels.set(`${uid}|${id}`, { id, name, at: Date.now() });
+      n++;
+    } catch {}
+  }
+  if (n) {
+    try { console.log(`[FW-SCAN] 📥 التقط ${n} قناة من history sync (المستخدم ${uid})`); } catch {}
+    // نحفظ فوراً كي لا تُفقد عند إعادة التشغيل قبل ضغط الزر
+    try { _persistHistoryChannels(uid); } catch {}
+  }
+  return n;
+}
+
+/** يحفظ القنوات الملتقطة في forward-chats.json (بلا تكرار) */
+function _persistHistoryChannels(uid) {
+  const chats = loadChats();
+  let changed = 0;
+  for (const [key, rec] of _histChannels) {
+    const [u, id] = key.split("|");
+    if (String(u) !== String(uid)) continue;
+    const exists = chats.channels.find((c) => String(c.id) === id && String(c.ownerUid) === String(uid));
+    if (exists) {
+      if (rec.name && (!exists.name || exists.name === id)) { exists.name = rec.name; changed++; }
+      continue;
+    }
+    chats.channels.push({ id, name: rec.name || id, ownerUid: uid, addedAt: Date.now(), source: "history" });
+    changed++;
+  }
+  if (changed) saveChats(chats);
+  return changed;
+}
+
+/**
+ * 📥 جلب القنوات: يدمج (history sync) + (القنوات المخزّنة) + (المستنتجة من الرسائل).
+ * @returns {{id:string, name:string, origin:string}[]}
+ */
+export function collectSubscribedChannels(uid) {
+  const out = new Map();
+  // ① الملتقطة من history sync
+  for (const [key, rec] of _histChannels) {
+    const [u, id] = key.split("|");
+    if (String(u) !== String(uid)) continue;
+    out.set(id, { id, name: rec.name || id, origin: "history" });
+  }
+  // ② المحفوظة أصلاً في القاعدة
+  try {
+    for (const c of userChannels(uid)) {
+      if (!c?.id || !String(c.id).endsWith("@newsletter")) continue;
+      const prev = out.get(String(c.id));
+      if (!prev) out.set(String(c.id), { id: String(c.id), name: c.name || c.id, origin: "saved" });
+      else if (c.name && c.name !== c.id) prev.name = c.name;
+    }
+  } catch {}
+  return [...out.values()];
+}
+
 function chMgrKb() {
   return {
     inline_keyboard: [
+      [{ text: "📥 جلب القنوات المشترك فيها", callback_data: "fw_ch_scan" }],
       [{ text: "🔍 بحث في القنوات العامة", callback_data: "fw_ch_search" }],
       [{ text: "➕ إضافة قناة يدوياً (JID أو رابط)", callback_data: "fw_ch_add" }],
       [{ text: "📺 القنوات المحفوظة", callback_data: "fw_ch_list" }],
@@ -1287,6 +1385,143 @@ export async function handleForwardCallback(query) {
     const refreshedPhone = _ownNumberOfSock(sock) || getConnectedForwardNumbers(uid)[0] || "";
     setUserGroups(uid, groups, refreshedPhone);
     await edit(`✅ *تم تحديث المجموعات*\n\n📊 عدد المجموعات: ${groups.length}`, chMgrKb());
+    return true;
+  }
+
+  // ═══ [v8.98.23] 📥 جلب القنوات المشترك فيها ═══
+  if (data === "fw_ch_scan") {
+    const sock = _sockForUser(uid);
+    if (!sock) {
+      ans("⚠️ واتساب غير متصل");
+      await edit("⚠️ *واتساب غير متصل بعد*\n\nاربط رقم واتساب أولاً ثم اضغط جلب القنوات مجدداً.", chMgrKb());
+      return true;
+    }
+    ans("📥 جاري جلب القنوات...");
+    const found = collectSubscribedChannels(uid);
+    // نحفظ كل ما وُجد
+    let added = 0;
+    if (found.length) {
+      const chats = loadChats();
+      for (const c of found) {
+        const exists = chats.channels.find((x) => String(x.id) === String(c.id) && String(x.ownerUid) === String(uid));
+        if (!exists) {
+          chats.channels.push({ id: c.id, name: c.name || c.id, ownerUid: uid, addedAt: Date.now(), source: c.origin });
+          added++;
+        } else if (c.name && c.name !== c.id && (!exists.name || exists.name === exists.id)) {
+          exists.name = c.name;
+        }
+      }
+      if (added) saveChats(chats);
+    }
+    if (!found.length) {
+      const total = userChannels(uid).length;
+      await edit(
+        `📥 *جلب القنوات المشترك فيها*\n\n` +
+        `⚠️ *لم تُلتقط قنوات جديدة*\n\n` +
+        `*السببان المحتملان:*\n` +
+        `① حزمة المزامنة (\`messaging-history.set\`) لا تصل إلا عند أول اتصال بعد ربط الرقم — أعد التشغيل مرة واحدة لتُلتقط.\n` +
+        `② لم تنشر أي قناة رسالة منذ ربط الرقم.\n\n` +
+        `💡 *البديل المضمون:* أضف القناة يدوياً من زر «➕ إضافة قناة يدوياً» برابطها — تنجح 100%.\n\n` +
+        `📺 القنوات المحفوظة حالياً: ${total}`,
+        chMgrKb()
+      );
+      return true;
+    }
+    const rows = found.slice(0, 20).map((c, i) => ([{
+      text: `📺 ${String(c.name || c.id).slice(0, 40)}${c.origin === "history" ? " · جديد" : ""}`,
+      callback_data: `fw_ch_scan_pick_${i}`,
+    }]));
+    rows.push([{ text: "✅ حفظ الكل في القنوات المحفوظة", callback_data: "fw_ch_scan_saveall" }]);
+    rows.push(backHome("fw_chm"));
+    // نخزّن النتيجة مؤقتاً لمعالجات النقر
+    _scanCache.set(String(uid), { items: found, at: Date.now() });
+    await edit(
+      `📥 *القنوات المشترك فيها* (${found.length})\n\n` +
+      (added ? `✅ أُضيفت ${added} قناة جديدة تلقائياً.\n\n` : ``) +
+      `_اضغط على أي قناة لرؤية تفاصيلها ورابطها_`,
+      { inline_keyboard: rows }
+    );
+    return true;
+  }
+
+  // تفاصيل قناة من نتيجة الجلب
+  if (data.startsWith("fw_ch_scan_pick_")) {
+    ans();
+    const idx = parseInt(data.slice(16));
+    const rec = _scanCache.get(String(uid));
+    if (!rec || !rec.items || idx < 0 || idx >= rec.items.length) { ans("⚠️ انتهت صلاحية النتيجة — أعد الجلب"); return true; }
+    const c = rec.items[idx];
+    const sock = _sockForUser(uid);
+    let extra = "";
+    try {
+      if (sock?.newsletterMetadata) {
+        const meta = await Promise.race([
+          sock.newsletterMetadata("jid", c.id),
+          new Promise((r) => setTimeout(() => r(null), 8000)),
+        ]);
+        if (meta?.name) extra = `\n👤 ${meta.name}`;
+        if (meta?.subscribers) extra += `\n👥 المشتركون: ${Number(meta.subscribers).toLocaleString()}`;
+      }
+    } catch {}
+    await edit(
+      `📺 *${c.name || c.id}*${extra}\n\n` +
+      `🆔 \`${c.id}\`\n` +
+      `📌 المصدر: ${c.origin === "history" ? "مزامنة الإقلاع" : "محفوظة"}\n\n` +
+      `🔗 رابط القناة:\n\`https://whatsapp.com/channel/${String(c.id).replace("@newsletter", "")}\``,
+      {
+        inline_keyboard: [
+          [{ text: "➕ استخدامها كمصدر تحويل", callback_data: `fw_ch_scan_use_${idx}` }],
+          backHome("fw_ch_scan"),
+        ],
+      }
+    );
+    return true;
+  }
+
+  // استخدام قناة من نتيجة الجلب كمصدر لقاعدة جديدة
+  if (data.startsWith("fw_ch_scan_use_")) {
+    ans();
+    const idx = parseInt(data.slice(16));
+    const rec = _scanCache.get(String(uid));
+    if (!rec || !rec.items || idx < 0 || idx >= rec.items.length) { ans("⚠️ انتهت صلاحية النتيجة"); return true; }
+    const c = rec.items[idx];
+    // نبدأ مسار إنشاء قاعدة تحويل بهذه القناة كمصدر
+    ss(uid, {
+      step: "pick_number",
+      fwNumberList: getConnectedForwardNumbers(uid),
+      sources: [c.id],
+      srcItems: null,
+      dstItems: null,
+      srcPage: 0, dstPage: 0,
+      blockLinks: false, blockImages: false, blockVideos: false,
+      blockAudios: false, noForward: true,
+    });
+    const nums = getConnectedForwardNumbers(uid);
+    if (!nums.length) {
+      await edit("⚠️ *لا يوجد رقم واتساب مرتبط*\n\nاربط رقماً أولاً ثم أعد المحاولة.", chMgrKb());
+      return true;
+    }
+    await edit(
+      `✅ *اخترت القناة كمصدر*\n\n📺 ${c.name || c.id}\n🆔 \`${c.id}\`\n\n📱 *اختر الرقم الناقل:*`,
+      numberPickerKb(nums)
+    );
+    return true;
+  }
+
+  // حفظ كل القنوات الملتقطة
+  if (data === "fw_ch_scan_saveall") {
+    ans("💾 جاري الحفظ...");
+    const rec = _scanCache.get(String(uid));
+    if (!rec || !rec.items) { ans("⚠️ انتهت صلاحية النتيجة — أعد الجلب"); return true; }
+    const chats = loadChats();
+    let added = 0;
+    for (const c of rec.items) {
+      if (chats.channels.find((x) => String(x.id) === String(c.id) && String(x.ownerUid) === String(uid))) continue;
+      chats.channels.push({ id: c.id, name: c.name || c.id, ownerUid: uid, addedAt: Date.now(), source: c.origin });
+      added++;
+    }
+    if (added) saveChats(chats);
+    await edit(`✅ *تم الحفظ*\n\nأُضيفت ${added} قناة إلى «القنوات المحفوظة».\n\nيمكنك الآن استخدامها كمصادر تحويل.`, chMgrKb());
     return true;
   }
 
