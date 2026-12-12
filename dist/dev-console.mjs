@@ -557,6 +557,101 @@ export function registerDevConsole(app, deps = {}) {
     return { ok: true, seen: Boolean(entry), inRam, entry: entry ? { id: entry.id, type: entry.type, viewOnce: entry.viewOnce, text: entry.text } : null, report, verdict };
   }));
 
+  // ═══════════════════════════════════════════════════════════════
+  // [FW-TRACE v8.99.5] 🔎 تشخيص شامل لمسار التحويل — «لماذا لم تُحوَّل؟»
+  //
+  // يجيب على السؤال في خطوة واحدة بدل التخمين:
+  //   ① هل القاعدة موجودة ومفعّلة ووجهتها صحيحة؟
+  //   ② هل القناة المصدر مشتركة فعلياً (تصل رسائلها)؟
+  //   ③ هل الرسالة وصلت سجل الرام؟ (استقبال)
+  //   ④ هل مرّت الفلاتر؟ (حذف صور/فيديو · ردّ مقتبس)
+  //   ⑤ هل التحويل حاول الإرسال؟ وما النتيجة؟
+  //   ⑥ هل التنزيل يعمل الآن فعلياً؟ (اختبار حقيقي على أول وسيط)
+  // ═══════════════════════════════════════════════════════════════
+  app.get("/api/dev/forward-trace", wrap(async (req) => {
+    const uid = _pickUid(req.query?.uid);
+    if (!uid) return { ok: false, error: "لا مستخدم نشط" };
+    const out = { ok: true, uid, at: new Date().toISOString() };
+
+    let fw = null;
+    try { fw = await import("./forward.mjs"); } catch (e) { return { ok: false, error: "تعذّر تحميل forward.mjs: " + e.message }; }
+
+    // ① القواعد
+    try {
+      const rules = fw.userRules(uid) || [];
+      out.rules = rules.map((r) => ({
+        id: r.id, name: r.name, enabled: r.enabled !== false,
+        sources: r.sources || [], sourcesCount: (r.sources || []).length,
+        destinations: r.destinations || [r.destination].filter(Boolean),
+        blocks: { images: !!r.blockImages, videos: !!r.blockVideos, audios: !!r.blockAudios, links: !!r.blockLinks },
+        noForward: !!r.noForward,
+        sourceNumber: r.sourceNumber || null,
+        riskFlags: [
+          r.blockImages ? "🔴 «حذف الصور» مفعّل — كل الصور تُسقط" : null,
+          r.blockVideos ? "🔴 «حذف الفيديو» مفعّل — كل الفيديو يُسقط" : null,
+          !(r.sources || []).length ? "🔴 لا مصادر! القاعدة لن تعمل أبداً" : null,
+          !(r.destinations || [r.destination]).filter(Boolean).length ? "🔴 لا وجهات!" : null,
+          r.enabled === false ? "🟡 القاعدة معطّلة" : null,
+        ].filter(Boolean),
+      }));
+      out.rulesCount = rules.length;
+    } catch (e) { out.rulesError = e.message; }
+
+    // ② القنوات المشتركة فعلياً
+    try {
+      const chans = fw.userChannels(uid) || [];
+      out.channels = chans.map((c) => ({ id: c.id, name: c.name }));
+    } catch {}
+
+    // ③ آخر الأحداث — نشاط التحويل
+    try {
+      const st = fw.webForwardStats(uid);
+      out.recentActivity = (st.activity || []).slice(0, 15).map((a) => ({
+        when: new Date(a.at).toISOString(), kind: a.kind,
+        from: a.from || null, to: a.to || null,
+        reason: a.reason || null, note: a.note || null,
+      }));
+      out.totals = st.total || null;
+    } catch (e) { out.activityError = e.message; }
+
+    // ④ تشخيص فشل الوسائط الأخير
+    try { out.mediaDiagnostics = fw.forwardMediaDiagnostics(uid) || []; } catch {}
+
+    // ⑤ آخر رسائل القنوات في السجل — هل وصلت أصلاً؟
+    try {
+      const chats = store().listChats(uid) || [];
+      const nl = chats.filter((c) => String(c.id || c.jid || "").endsWith("@newsletter")).slice(0, 10);
+      out.newsletterChats = nl.map((c) => ({ id: c.id || c.jid, name: c.name, count: c.count || 0, lastAt: c.lastAt || null }));
+      out.newslettersWithMessages = nl.filter((c) => (c.count || 0) > 0).length;
+    } catch (e) { out.chatsError = e.message; }
+
+    // ⑥ اختبار تنزيل حقيقي على أول وسيط في السجل (يثبت أن المسار يعمل الآن)
+    if (String(req.query?.testDownload || "") === "1") {
+      try {
+        const chats = store().listChats(uid) || [];
+        let tested = null;
+        for (const c of chats) {
+          const jid = c.id || c.jid;
+          if (!jid) continue;
+          const msgs = store().listMessages(uid, jid, 40) || [];
+          const media = msgs.find((m) => /image|video|audio|sticker|document|ptv/.test(String(m.type || "")));
+          if (!media) continue;
+          const mid = media.id || media.key?.id;
+          const res = await _mediaBuffer(jid, mid, uid);
+          tested = {
+            jid, messageId: mid, type: media.type,
+            ok: Boolean(res.buffer?.length), bytes: res.buffer?.length || 0,
+            from: res.from || null, error: res.error || null,
+          };
+          break;
+        }
+        out.downloadTest = tested || "لا وسائط في السجل لاختبارها";
+      } catch (e) { out.downloadTest = { error: e.message }; }
+    }
+
+    return out;
+  }));
+
   app.get("/api/dev/auto", wrap(async () => ({ ok: true, rules: _readAuto(), hits: globalThis.__DEV_AUTO_HITS__ || 0 })));
 
   app.post("/api/dev/auto", parseJson, wrap(async (req) => {

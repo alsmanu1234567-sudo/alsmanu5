@@ -277,6 +277,10 @@ export function buildPayload({ kind, text, media, viewOnce }, buf) {
           image: buf,
           caption,
           ...(media?.mimetype ? { mimetype: media.mimetype } : {}),
+          // [v8.99.5] الأبعاد تُمرَّر — كانت تُسقط فتُظهر الرسالة بلا قياس
+          // صحيح في بعض العملاء، وتُفشل تحسين المعاينة في القنوات.
+          ...(Number.isFinite(media?.width) ? { width: media.width } : {}),
+          ...(Number.isFinite(media?.height) ? { height: media.height } : {}),
           ...(_th ? { jpegThumbnail: _th } : {}),
           ...sec,
         },

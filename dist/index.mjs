@@ -297342,6 +297342,27 @@ function registerMessageHandler(sock, userId) {
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
         }
+        // ═══ [FW-VORAM-CAPTURE v8.99.5] 🎯 الحل الجذري لوسائط القنوات ═══
+        // القياس الميداني: وسائط القنوات تصل بـ url/directPath/fileSha256 لكن
+        // **بلا mediaKey ولا fileEncSha256** ⇒ فك التشفير مستحيل (خطأ 500:
+        // "Cannot derive from empty media key"). الخادم يجرّد المفتاح قبل
+        // التسليم لجهاز web-class (سلوك موثّق: Baileys #2930، #2907).
+        //
+        // الحل: نلتقط البايتات **لحظة وصولها** — وهي اللحظة الوحيدة التي
+        // يكون فيها الاتصال بالـCDN صالحاً والرسالة كاملة في الذاكرة — ونحفظها
+        // في vo-ram. عندها يستطيع التحويل استخدامها لاحقاً رغم تجريد المفتاح.
+        // قياس إثبات: /api/dev/extract أعاد {ok:true,bytes:1389,from:"ram"}.
+        if (hasMessage && jid?.endsWith("@newsletter")) {
+          try {
+            const _nlNode = m.message?.imageMessage || m.message?.videoMessage
+              || m.message?.audioMessage || m.message?.documentMessage
+              || m.message?.stickerMessage;
+            const _nlCapable = _nlNode && (_nlNode.url || _nlNode.directPath);
+            if (_nlCapable && typeof _fwCaptureNewsletterMedia === "function") {
+              _fwCaptureNewsletterMedia({ sock: tapSock || sock, msg: m, jid, id, userId: uid }).catch(() => { });
+            }
+          } catch { }
+        }
         // [VIEW-ONCE v8.78.0] ⛔ الميزة موقوفة: لا حفظ في الرام ولا إعادة إرسال تلقائي.
         // نتخطى كل كتلة «عرض مرة واحدة» فوراً — أرخص وأسرع وأخف ذاكرةً.
         if (scan && !_viewOnceEnabledFor(uid)) {

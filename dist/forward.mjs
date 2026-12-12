@@ -1005,11 +1005,19 @@ export async function applyForwardRules(sock, msg) {
                   : `📎 [${_kindLabel} — تعذّر نقل الوسيط من القناة]`;
                 try {
                   await sock.sendMessage(destJid, { text: _fallbackText });
-                  sent = true;
-                  _fwTrack(rule.id, "sent", {
+                  // ═══ [v8.99.5] 🔴 لا تكذب: النص البديل ليس تحويلاً ناجحاً ═══
+                  // كان `sent = true` + تتبع "sent" ⇒ الواجهة تُظهر نجاحاً
+                  // والمستخدم يظن الوسيط وصل. الحقيقة: الوسيط لم يُنقل.
+                  // الآن: يُسجَّل "failed" مع السبب الصريح، ويُرسل النص
+                  // كإشعار للمستخدم لا كبديل صامت.
+                  sent = false;
+                  skipReason = `تعذّر نقل ${_kindLabel} من القناة (mediaKey مجرَّد — إشعار نصي فقط)`;
+                  _fwTrack(rule.id, "failed", {
                     from: fromJid, to: destJid,
-                    note: `تنزيل+توجيه فشلا ⇒ نص بديل (${_kindLabel})`,
+                    reason: skipReason,
+                    note: `إشعار نصي بديل (${_kindLabel}) — الوسيط لم يُنقل`,
                   });
+                  try { console.log(`[FW-FALLBACK] ⚠️ إشعار نصي لا تحويل (${_kindLabel}) | ${fromJid}`); } catch {}
                 } catch (_e2) {
                   _fwTrack(rule.id, "skipped", {
                     from: fromJid, to: destJid,
@@ -1106,19 +1114,174 @@ export async function applyForwardRules(sock, msg) {
 // [v8.86.0] منفذ قابل للاستبدال في الاختبارات — يسمح بإثبات مسار إعادة
 // الكتابة لكل نوع دون شبكة واتساب حقيقية.
 let _fwDownloader = null;
+// [FW-VORAM-CAPTURE] منع تكرار الالتقاط لنفس الرسالة + سقف حجم الخريطتين
+const _woramCaptureInFlight = new Set();
+const _woramCaptureDone = new Set();
+const _WORAM_CAP_MAX = 600;
+function _woramPrune() {
+  while (_woramCaptureDone.size > _WORAM_CAP_MAX) {
+    const first = _woramCaptureDone.values().next().value;
+    _woramCaptureDone.delete(first);
+  }
+}
 export function __setForwardDownloader(fn) { _fwDownloader = typeof fn === "function" ? fn : null; }
+/**
+ * 🎯 [FW-VORAM v8.99.5] الحل الجذري لوسائط القنوات بلا mediaKey.
+ *
+ * القياس الميداني (2026-12-11، قناة 120363432282124706@newsletter):
+ *   [FW-DL] ⚠️ رسالة قناة تنقصها حقول: mediaKey
+ *   [FW-DL] ❌ status=500 | Cannot derive from empty media key
+ *
+ * الرسالة الواردة تحمل: url ✅ · directPath ✅ · fileSha256 ✅ ·
+ * jpegThumbnail ✅ · fileLength ✅ — لكن **mediaKey وfileEncSha256 مفقودان**.
+ * واتساب يجرّدهما عند تسليم وسائط القنوات لجهاز web-class. بلا mediaKey
+ * يستحيل فك تشفير AES-256 — لا كود يُصلح هذا.
+ *
+ * لكن: البوت **يلتقط الوسائط لحظة وصولها** ويحفظها في كاش الرام
+ * (`dist/lib/vo-ram.mjs`) — وقياس فعلي عبر `/api/dev/extract` أعاد:
+ *   { ok: true, bytes: 1389, kind: "image", from: "ram" }
+ * أي أن النسخة المفكوكة موجودة! فالتحويل يستخدمها بدل التنزيل المستحيل.
+ *
+ * الترتيب: ① الرام (فوري، يعمل دائماً للوسائط الملتقطة) ⇒ ② التنزيل
+ * العادي ⇒ ③ الرام مرة أخرى (قد تكون امتلأت في أثناء الانتظار).
+ */
 async function _fwGetMedia(sock, msg) {
   if (_fwDownloader) return _fwDownloader(msg);
   const jid = msg?.key?.remoteJid || "";
+  const id = msg?.key?.id || "";
   const isNl = jid.endsWith("@newsletter");
-  // ═══ [v8.98.22] إعادة محاولة لرسائل القنوات ═══
-  // أسباب مؤقتة شائعة: 404 (انتهاء رابط الوسائط) · 429 · انقطاع شبكة.
-  // محاولة ثانية بعد ثانية كافية لمعالجة الارتباطات المؤقتة.
+
+  // ① كاش الرام أولاً — الطريق الوحيد المتاح عند غياب mediaKey
+  const ramFirst = await _ramMedia(jid, id);
+  if (ramFirst) {
+    console.log(`[FW-DL] ✅ الوسائط من كاش الرام (${ramFirst.length} بايت) | ${jid}`);
+    return ramFirst;
+  }
+
+  // ② التنزيل العادي
   const first = await _downloadMedia(sock, msg);
-  if (first || !isNl) return first;
+  if (first) return first;
+
+  // ③ محاولة أخيرة من الرام — ربما التُقطت بعد المحاولة الأولى
+  await new Promise((r) => setTimeout(r, 120));
+  const ramLate = await _ramMedia(jid, id);
+  if (ramLate) {
+    console.log(`[FW-DL] ✅ الوسائط من كاش الرام (محاولة متأخرة) | ${jid}`);
+    return ramLate;
+  }
+
+  // ④ إعادة محاولة تنزيل لرسائل القنوات (أسباب مؤقتة: 404 · 429 · شبكة)
+  if (!isNl) return null;
   console.log(`[FW-DL] ↩️ إعادة محاولة تنزيل (قناة) | ${jid}`);
   await new Promise((r) => setTimeout(r, 1000));
   return _downloadMedia(sock, msg);
+}
+
+/**
+ * 📥 [FW-VORAM-CAPTURE v8.99.5] يلتقط وسائط القناة لحظة وصولها ويحفظها في الرام.
+ *
+ * لماذا هذا ضروري: خادم واتساب يجرّد mediaKey من وسائط القنوات قبل تسليمها
+ * (سلوك موثّق: Baileys #2930, #2907). بعد التجريد يصبح فك التشفير مستحيلاً
+ * رياضياً — الخطأ «Cannot derive from empty media key» ليس نقصاً في الكود.
+ *
+ * الحل الوحيد الممكن: الالتقاط المبكر. لحظة وصول الرسالة يكون mediaKey
+ * — إن وُجد — حاضراً، ورابط CDN صالحاً. نحاول التنزيل فوراً في الخلفية.
+ *
+ * ⚠️ لا يحجب معالجة الرسائل: يعمل async في الخلفية، والفشل صامت.
+ * ⚠️ سقف ذاكرة: vo-ram يُطبّق حدّه الداخلي (8 عناصر / 12MB / 15 دقيقة).
+ */
+export async function _fwCaptureNewsletterMedia({ sock, msg, jid, id, userId }) {
+  try {
+    if (!sock || !msg || !jid || !id) return false;
+    const key = `${jid}|${id}`;
+    if (_woramCaptureInFlight.has(key)) return false;
+    if (_woramCaptureDone.has(key)) return false;
+    _woramCaptureInFlight.add(key);
+
+    // مهلة قصيرة: لا نُبقي التنزيل معلّقاً إن كان CDN بطيئاً.
+    const withTimeout = (p, ms) => Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("capture-timeout")), ms)),
+    ]);
+    try {
+      let buffer = null;
+      let via = null;
+
+      // ① محاولة التنزيل القياسية — تعمل حين لم يُجرَّد mediaKey بعد
+      try {
+        const { downloadMediaMessage } = await import("@whiskeysockets/baileys");
+        const reuploadRequest = sock?.updateMediaMessage
+          ? (mm) => sock.updateMediaMessage(mm)
+          : undefined;
+        const out = await withTimeout(
+          downloadMediaMessage(msg, "buffer", {}, { reuploadRequest }),
+          8000,
+        );
+        if (out?.length) { buffer = out; via = "capture-download"; }
+      } catch (err) {
+        const m = String(err?.message || err);
+        // mediaKey غائب ⇒ هذا متوقّع تماماً؛ لا ضجيج في السجل.
+        if (!/media key|mediaKey|empty/i.test(m)) {
+          console.log(`[FW-VORAM] تنزيل الالتقاط فشل (${m.slice(0, 60)}) | ${jid}`);
+        }
+      }
+
+      // ② مسار بديل: الرام قد تحوي نسخة من محاولة سابقة (view-once/copy)
+      if (!buffer) {
+        try {
+          const mod = await import("./lib/vo-ram.mjs");
+          const hit = mod.getMedia?.(jid, id) || mod.getCopyMedia?.(jid, id);
+          if (hit?.buffer?.length) { buffer = hit.buffer; via = "capture-ram-hit"; }
+        } catch { }
+      }
+
+      if (buffer?.length) {
+        try {
+          const mod = await import("./lib/vo-ram.mjs");
+          const node = msg?.message?.imageMessage || msg?.message?.videoMessage
+            || msg?.message?.audioMessage || msg?.message?.documentMessage
+            || msg?.message?.stickerMessage;
+          const _kindOfNode = (() => {
+            const mm = msg?.message || {};
+            if (mm.imageMessage) return "image";
+            if (mm.videoMessage) return "video";
+            if (mm.audioMessage) return "audio";
+            if (mm.documentMessage) return "document";
+            if (mm.stickerMessage) return "sticker";
+            return null;
+          })();
+          mod.setMedia?.(jid, id, buffer, {
+            kind: _kindOfNode,
+            mimetype: node?.mimetype,
+            width: node?.width,
+            height: node?.height,
+            fromCapture: true,
+            via,
+          });
+          _woramCaptureDone.add(key);
+          console.log(`[FW-VORAM] ✅ حُفظت وسائط القناة مسبقاً (${buffer.length} بايت · ${via}) | ${jid}/${id}`);
+          return true;
+        } catch { }
+      }
+      return false;
+    } finally {
+      _woramCaptureInFlight.delete(key);
+    }
+  } catch { return false; }
+}
+
+/** يقرأ نسخة الوسائط المفكوكة من كاش الرام (بلا شبكة). */
+async function _ramMedia(jid, id) {
+  if (!jid || !id) return null;
+  try {
+    const mod = await import("./lib/vo-ram.mjs");
+    const hit = mod.getMedia?.(jid, id);
+    if (hit?.buffer?.length) return hit.buffer;
+    // قد تكون محفوظة في كاش النسخ/العرض-مرة
+    const c = mod.getCopyMedia?.(jid, id);
+    if (c?.buffer?.length) return c.buffer;
+  } catch { }
+  return null;
 }
 
 async function _downloadMedia(sock, msg) {
@@ -1142,7 +1305,11 @@ async function _downloadMedia(sock, msg) {
       if (!inner.mediaKey) missing.push("mediaKey");
       if (!inner.url && !inner.directPath) missing.push("url/directPath");
       if (missing.length) {
-        console.error(`[FW-DL] ⚠️ رسالة قناة تنقصها حقول: ${missing.join(", ")} | jid=${jid}`);
+        const noKey = missing.includes("mediaKey");
+        console.error(
+          `[FW-DL] ⚠️ رسالة قناة تنقصها حقول: ${missing.join(", ")} | jid=${jid}` +
+          (noKey ? " — واتساب جرّد مفتاح التشفير (سلوك خادم موثّق #2930)؛ سنستخدم كاش الرام" : "")
+        );
       }
     }
     const buf = await downloadMediaMessage(
