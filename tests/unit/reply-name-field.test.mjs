@@ -1,0 +1,10 @@
+import { validateWebReply } from "../../dist/auto-reply-web.mjs";
+let p=0,f=0; const t=(n,fn)=>{try{fn();console.log("  ✅",n);p++}catch(e){console.log("  ❌",n,"—",e.message);f++}};
+const A=(c,m)=>{if(!c)throw new Error(m||"assert")};
+t("① الحقل name يُحفظ",()=>{const r=validateWebReply("u1",{name:"ترحيب",trigger:"اهلا",replyContent:"أهلاً"});A(r.name==="ترحيب","name="+r.name)});
+t("② name اختياري (رد قديم)",()=>{const r=validateWebReply("u1",{trigger:"اهلا",replyContent:"أهلاً"});A(r.name==="")});
+t("③ اسم >60 يُرفض بوضوح",()=>{let threw=false;try{validateWebReply("u1",{name:"ا".repeat(80),trigger:"x",replyContent:"y"})}catch(e){threw=/طويل/.test(e.message)}A(threw,"لم يرفض")});
+t("④ name يُنظّف من الأسطر",()=>{const r=validateWebReply("u1",{name:"سطر\nثاني",trigger:"x",replyContent:"y"});A(!r.name.includes("\n"))});
+t("⑤ اسم بـ60 حرفاً مقبول",()=>{const r=validateWebReply("u1",{name:"ا".repeat(60),trigger:"x",replyContent:"y"});A(r.name.length===60)});
+t("⑥ name موجود مع سائر الحقول",()=>{const r=validateWebReply("u1",{name:"عرض",trigger:"عرض",triggerType:"exact",replyType:"text",replyContent:"خصم",scope:"both",target:"all"});A(r.name==="عرض"&&r.trigger==="عرض"&&r.replyContent==="خصم")});
+console.log(`\n${f===0?"✅":"❌"} ${p} ناجح · ${f} فاشل`);process.exit(f?1:0);

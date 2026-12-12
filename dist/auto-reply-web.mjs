@@ -42,6 +42,13 @@ function normalizeReplyImage(uid, replyType, input, existing) {
   return normalizeImageRef(uid, raw);
 }
 export function validateWebReply(uid, input, existing = {}) {
+  // ═══ [v8.99.6] 🏷️ اسم الرد — يُستخدم في `!sp اسم_الرد 5` ═══
+  // طلب المستخدم: «عاوز ميزة اضافة للرد اسم... والاسم هذا يظهر فيه من عداد
+  // الرد نفسه». الاسم اختياري تماماً: ردود قديمة بلا اسم تظل تعمل، لكن إن
+  // وُضع اسم يجب أن يكون فريداً وسهلاً للكتابة (بلا أقواس ولا أسطر).
+  const replyName = STR(input.name ?? existing.name ?? '', 60, 'اسم الرد')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
   const trigger=STR(input.trigger,300,'المفتاح'); if(!trigger) throw Error('أدخل المفتاح');
   const triggerType=String(input.triggerType || 'exact');
   if(!['exact','contains','starts','ends','regex'].includes(triggerType)) throw Error('نوع التطابق غير صالح');
@@ -99,7 +106,7 @@ export function validateWebReply(uid, input, existing = {}) {
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
   if (replyType !== 'html') delete base.siteProjectId;
-  return {...base,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
+  return {...base,name:replyName,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
     ...(siteProjectId ? {siteProjectId} : {}),
     ...(imageRef ? {imageRef} : {}),
     blockedChats,

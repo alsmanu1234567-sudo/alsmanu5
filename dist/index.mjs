@@ -297948,15 +297948,50 @@ function registerMessageHandler(sock, userId) {
           // [REPLY-QUOTE v8.28.0] اقتباس رسالة العضو في الرد التلقائي النصي/الصوري
           const _q = { quoted: msg };
           let _sentReply = null;
+          // ═══ [REPLY-RETRY v8.99.6] 🔁 إعادة محاولة سريعة عند فشل الإرسال ═══
+          // طلب المستخدم الحرفي: «إذا فشل واخد بسرعة يعيده».
+          // السلوك السابق: فشل واحد ⇒ يُسجَّل الخطأ ويُنسى الرد تماماً. المستخدم
+          // يرى رسالة بلا رد ولا يعرف السبب. الأعطال المؤقتة الشائعة على واتساب:
+          // rate-overlimit (429) · انقطاع شبكة لحظي · TLS reset · timeout.
+          //
+          // الآن: 3 محاولات بمهل قصيرة متزايدة (300ms · 900ms) — أقل من ثانية
+          // ونصف إجمالاً. لا نُبطئ الردود الناجحة إطلاقاً: المحاولة الأولى هي
+          // نفسها بلا أي تأخير مسبق. نُعيد فقط عند فشل حقيقي.
+          // الأخطاء الدائمة (403 رقم محجور · 401 جلسة منتهية · 400 حمولة خاطئة)
+          // لا تُعاد — إعادة المحاولة عليها تستهلك الحد وتُبطئ الطابور بلا فائدة.
+          const _isRetriableSendErr = (e) => {
+            const _m = String(e?.message || e || "");
+            const _c = Number(e?.output?.statusCode || e?.statusCode || 0);
+            if (_c === 401 || _c === 403 || _c === 400) return false;
+            if (/forbidden|not-authorized|bad-request|invalid/i.test(_m)) return false;
+            return true; // 429 · 5xx · شبكة · timeout ⇒ نستحق محاولة أخرى
+          };
+          const _sendWithRetry = async (buildPayload) => {
+            let _lastErr = null;
+            for (let _attempt = 0; _attempt < 3; _attempt++) {
+              try {
+                return await sock.sendMessage(jid, buildPayload(), _q);
+              } catch (e) {
+                _lastErr = e;
+                if (_attempt === 2 || !_isRetriableSendErr(e)) break;
+                const _wait = _attempt === 0 ? 300 : 900;
+                try { logger.warn({ attempt: _attempt + 1, waitMs: _wait, err: String(e?.message || e).slice(0, 120) }, "[REPLY-RETRY] إعادة محاولة إرسال الرد"); } catch {}
+                await new Promise((r) => setTimeout(r, _wait));
+              }
+            }
+            throw _lastErr;
+          };
           if (_replyImage?.buffer?.length) {
-            _sentReply = await sock.sendMessage(jid, { image: _replyImage.buffer, caption: responseText, mimetype: _replyImage.mimetype }, _q);
+            _sentReply = await _sendWithRetry(() => ({ image: _replyImage.buffer, caption: responseText, mimetype: _replyImage.mimetype }));
           } else {
-            _sentReply = await sock.sendMessage(jid, { text: responseText }, _q);
+            _sentReply = await _sendWithRetry(() => ({ text: responseText }));
           }
           // [REPLY-ADV v8.33.0] حذف الرد بعد المدة التي حدّدها المستخدم
           if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);
         } catch (err) {
-          logger.error({ err }, "Error sending WhatsApp reply");
+          // بعد استنفاد المحاولات الثلاث: نُسجّل السبب النهائي بوضوح ليظهر في
+          // سجل الإنتاج — لا صمت. (كان السابق يُسجّل مرة واحدة بلا سياق المحاولات)
+          try { logger.error({ err, jid, replyName: reply.name || reply.trigger, attempts: 3 }, "Error sending WhatsApp reply — استُنفدت المحاولات"); } catch { logger.error({ err }, "Error sending WhatsApp reply"); }
         }
         break;
       }
@@ -299805,9 +299840,77 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         }
         // PATCH_MYMSGS_APPLIED_v2
         // ─── سبام/فلود ────────────────────────────────────────
+        // ═══ [v8.99.6] !sp اسم_الرد [العدد] ═══
+        // طلب المستخدم: «اذا حطيت اسم رد وبعدها العدد يقوم البوت يبعت الرد
+        // بالعدد اللي حددته بسرعة». الترتيب الجديد: اسم الرد أولاً ثم العدد.
+        // التوافق الخلفي محفوظ: !sp 5 نص  (العدد أولاً) ما زال يعمل.
         if (myS.spamEnabled && trimmed.startsWith((myS.spamCmd || "!sp") + " ")) {
           const spRest = trimmed.slice((myS.spamCmd || "!sp").length).trim();
-          const spParts = spRest.split(" ");
+          const spParts = spRest.split(/\s+/u);
+          // ── [SP-NAMED v8.99.6] محاولة مطابقة اسم رد قبل تفسير العدد ──
+          {
+            const _myReplies = getUserReplies(userId);
+            const _norm = (t) => String(t || "").trim().toLowerCase();
+            const _whole = _norm(spRest);
+            let _hit = _myReplies.find((r) => _norm(r.name) && _norm(r.name) === _whole) || null;
+            let _count = 1;
+            if (!_hit && spParts.length > 1) {
+              // جرّب «الاسم الكامل ثم العدد آخراً»
+              const _last = spParts[spParts.length - 1];
+              if (/^\d+$/.test(_last)) {
+                const _nameOnly = _norm(spParts.slice(0, -1).join(" "));
+                const _c = Math.max(1, Math.min(parseInt(_last, 10) || 1, 100));
+                const _found = _myReplies.find((r) => _norm(r.name) && _norm(r.name) === _nameOnly);
+                if (_found) { _hit = _found; _count = _c; }
+              }
+              // أو «الاسم متعدد الكلمات بلا عدد» ⇒ مرة واحدة
+              if (!_hit) {
+                const _found2 = _myReplies.find((r) => _norm(r.name) && _norm(r.name) === _norm(spParts.join(" ")));
+                if (_found2) { _hit = _found2; _count = 1; }
+              }
+            }
+            if (_hit) {
+              // استخرج نص الرد من الحمولة (نفس المنطق المستخدم في الإرسال التلقائي)
+              let _body = "";
+              try {
+                const _rc = String(_hit.replyContent ?? "");
+                if (_hit.replyType && _hit.replyType !== "text") {
+                  try {
+                    const _j = JSON.parse(_rc);
+                    _body = String(_j?.text || _j?.caption || _j?.body || _j?.entries?.map?.((e) => e?.label || e?.value || "").filter(Boolean).join("\n") || "");
+                  } catch { _body = _rc; }
+                } else {
+                  _body = _rc;
+                }
+              } catch { _body = ""; }
+              if (!String(_body).trim()) _body = String(_hit.trigger || "");
+              if (!String(_body).trim()) {
+                try { await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F الرد «${_hit.name}» فارغ — لا نص فيه.` }); } catch {}
+              } else {
+                const _t0 = Date.now();
+                const _CONC = 25;
+                let _sent = 0, _failed = 0;
+                for (let _b = 0; _b < _count; _b += _CONC) {
+                  const _size = Math.min(_CONC, _count - _b);
+                  await Promise.all(Array.from({ length: _size }, () =>
+                    activeSock.sendMessage(jid, { text: _body })
+                      .then(() => { _sent++; })
+                      .catch(() => { _failed++; })
+                  ));
+                }
+                const _ms = Date.now() - _t0;
+                logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms }, "[SP-NAMED] burst finished");
+                try {
+                  await activeSock.sendMessage(jid, {
+                    text: `\u2705 «${_hit.name}» \u00D7 ${_count} \u2014 \u0623\u064F\u0631\u0633\u0644 ${_sent} \u062e\u0644\u0627\u0644 ${(_ms / 1000).toFixed(2)} \u062b` +
+                      (_failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${_failed}` : "")
+                  });
+                } catch {}
+              }
+              return; // [DISPATCH-FIX]
+            }
+          }
+          // ── المسار القديم: العدد أولاً ثم النص ──
           // [SP-FAST v8.97.0] الحالة السابقة: حد 50 و280ms بين الرسائل ⇒ 100 رسالة
           // تحتاج 28 ثانية. الآن: حد 100 وإرسال متوازٍ على دفعات (لا انتظار بين
           // الرسائل) ⇒ 100 رسالة في أقل من 3 ثوان فعلياً.

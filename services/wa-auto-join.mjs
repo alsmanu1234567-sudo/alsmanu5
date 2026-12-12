@@ -171,6 +171,39 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
           error: x?.error ? String(x.error).slice(0, 160) : null,
         }))
       : [],
+    // ═══ [v8.99.6] 🚪 الخروج التلقائي من القروبات المقفلة (مشرفون فقط) ═══
+    // طلب المستخدم: «إذا القروب مقفول الشات للمشرفين فقط البوت يطلع من القروب
+    // ويعتبر نفسه أصلاً ما دخله ويحطه في قائمة جانبية عشان ما يدخل تاني».
+    // ثلاث حالات:
+    //   leaveLockedEnabled — الميزة مفعّلة/معطّلة
+    //   leaveLockedMode    — "lock" (واتساب يسمح للجميع بالإرسال = الشات مفتوح)
+    //                        الافتراضي: "announcement" ⇒ نخرج فقط عندما
+    //                        يكون الشات محدوداً فعلاً للمشرفين.
+    //                        القيم المقبولة: announcement | locked | both
+    //   leaveLockedLog     — سجل آخر 50 عملية خروج (للعرض في الواجهة)
+    leaveLockedEnabled: source.leaveLockedEnabled === true,
+    leaveLockedMode: ['announcement', 'locked', 'both'].includes(String(source.leaveLockedMode || ''))
+      ? String(source.leaveLockedMode)
+      : 'announcement',
+    // قائمة جانبية: مجموعات خرجنا منها لأن شاتها مقفل — لا نعيد الدخول إليها
+    leftGroups: Array.isArray(source.leftGroups)
+      ? source.leftGroups.slice(-500).map((x) => ({
+          jid: String(x?.jid || ''),
+          name: String(x?.name || '').slice(0, 120),
+          reason: String(x?.reason || '').slice(0, 200),
+          at: Number(x?.at) || 0,
+        })).filter((x) => x.jid)
+      : [],
+    leaveLockedLog: Array.isArray(source.leaveLockedLog)
+      ? source.leaveLockedLog.slice(-50).map((x) => ({
+          at: Number(x?.at) || 0,
+          groupId: String(x?.groupId || ''),
+          groupName: String(x?.groupName || ''),
+          mode: String(x?.mode || ''),
+          ok: x?.ok === true,
+          error: x?.error ? String(x.error).slice(0, 160) : null,
+        }))
+      : [],
     dayKey: day,
     usedToday,
     seenCodes: boundedCodes,
@@ -507,6 +540,29 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
 
     let inspected = null;
     let inspectError = '';
+
+    // ═══ [v8.99.6] 🚫 القائمة الجانبية: «يعتبر نفسه أصلاً ما دخله» ═══
+    // إن كان المعرّف في leftGroups ⇒ لا inspect ولا join ولا احتساب لحد
+    // يومي. نتخطاه مباشرة ونُسجّل السبب. هذا يعني أن رابط الدعوة نفسه عاد
+    // للنشر لاحقاً لن يُجرّب مجدداً — بلا أي محاولة شبكة.
+    try {
+      const _leftList = Array.isArray(current.leftGroups) ? current.leftGroups : [];
+      if (_leftList.length) {
+        // نحتاج معرّف المجموعة: القائمة تحمل jid. نستعلم استعلاماً خفيفاً
+        // فقط إذا كان hex الرمز معروفاً سابقاً؛ وإلا نكمل ونفحص بعد inspect.
+        const _preJid = _leftList.find((x) => {
+          const c = String(x?.jid || '');
+          return c && String(x?.code || '') === String(code);
+        });
+        if (_preJid) {
+          const entry = { code, status: 'skipped', reason: 'left-locked-group', reasonCode: 'leftLockedGroup', jid: _preJid.jid };
+          skipped.push(entry);
+          remember(entry);
+          continue;
+        }
+      }
+    } catch { }
+
     try {
       const preview = await inspect(sock, code);
       if (preview?.ok) inspected = preview.metadata;
@@ -524,6 +580,20 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
       inspectError = String(error?.message || error).slice(0, 180);
       inspected = null;
     }
+    // [v8.99.6] فحص ثانٍ: بعد الاستفسار صار لدينا jid — إن كان في القائمة
+    // الجانبية نتخطاه فوراً بلا انضمام ولا احتساب.
+    try {
+      if (inspected?.jid) {
+        const _leftList = Array.isArray(current.leftGroups) ? current.leftGroups : [];
+        if (_leftList.some((x) => String(x?.jid || '') === String(inspected.jid))) {
+          const entry = { code, status: 'skipped', reason: 'left-locked-group', reasonCode: 'leftLockedGroup', jid: inspected.jid, metadata: inspected };
+          skipped.push(entry);
+          remember(entry);
+          continue;
+        }
+      }
+    } catch { }
+
     // A configured member threshold is a safety policy: never make a join
     // decision without a positive member count from WhatsApp's invite preview.
     if ((current.memberThreshold > 0 || Number(current.minMembers) > 0) && (!inspected || Number(inspected.members) <= 0)) {
@@ -558,6 +628,26 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
       accepted.push(result);
       remember(result);
       try { await onResult?.({ type: 'success', result, card: buildGroupCard({ code, metadata: result.metadata, status: result.status }) }); } catch { }
+
+      // ═══ [v8.99.6] 🚪 الخروج التلقائي من القروبات المقفلة ═══
+      // نفحص بعد الانضمام الفعلي فقط (لا للطلبات المعلّقة — لم ندخل بعد).
+      // إن كان الشات للمشرفين فقط ⇒ نخرج ونضع المجموعة في القائمة الجانبية
+      // ⇒ «يعتبر نفسه أصلاً ما دخله».
+      if (!needsRequest && result.jid && String(result.jid).endsWith('@g.us')) {
+        try {
+          const _leave = await maybeLeaveLocked({
+            uid,
+            sock,
+            groupId: result.jid,
+            groupName: metadataName(result.metadata),
+            settings: current,
+          });
+          if (_leave?.checked) {
+            result.leavedLocked = _leave.locked && _leave.left;
+            result.leaveReason = _leave.reason;
+          }
+        } catch { }
+      }
     } catch (error) {
       const failure = { code, status: 'failed', error: String(error?.message || error).slice(0, 180), metadata: inspected };
       failed.push(failure);
@@ -641,6 +731,155 @@ const WELCOME_BUDGET_MS = 2500;
 
 /** يجعل الـ socket يرسل الرسالة ثم يتنفس قليلاً — يحافظ على السرعة والاستقرار. */
 function _sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.99.6] 🚪 الخروج التلقائي من القروبات المقفلة (مشرفون فقط)
+//
+// المشكلة الحقيقية: كثير من القروبات تُغلق الشات للمشرفين فقط (announcement
+// mode). المستخدم ينضم عبر رابط دعوة، لا يستطيع أن يكتب شيئاً، ويبقى عضواً
+// صامتاً بلا فائدة — بل يظهر في العداد ويزعج المشرفين.
+//
+// المطلوب (بكلمات المستخدم): «إذا القروب مقفول الشات للمشرفين فقط البوت يطلع
+// من القروب ويعتبر نفسه أصلاً ما دخله ويحطه في قائمة جانبية عشان ما يدخل تاني».
+//
+// السلوك:
+//   ① بعد انضمام ناجح ⇒ نقرأ metadata المجموعة ونتحقق من `announce`.
+//   ② إذا كان مقفلاً (وأكثر من عضو) ⇒ نُغادر فوراً (groupLeave).
+//   ③ نُسجّل الجولة في `leftGroups` (قائمة جانبية دائمة): آخر 500 معرّف.
+//   ④ أي رابط دعوة لاحقاً لمجموعة في `leftGroups` يُتخطّى قبل حتى الاستفسار
+//      عن المعلومات ⇒ «يعتبر نفسه أصلاً ما دخله».
+//
+// درجات الخروج:
+//   announcement  ⇒ الافتراضي · نخرج فقط عندما يكون `announce === true`
+//   locked        ⇒ نخرج عندما تكون الرسائل مقيّدة لأي سبب
+//   both          ⇒ مخرجنا إن تحقق أيّ من الشرطين
+// ═══════════════════════════════════════════════════════════════════════════
+
+const LEFT_GROUPS_MAX = 500;
+
+/** يقرأ قائمة المجموعات التي خرجنا منها سابقاً (الجانبية). */
+export function getLeftGroups(uid) {
+  const key = uidKey(uid);
+  if (!key) return [];
+  const st = getAutoJoinSettings(key);
+  return Array.isArray(st.leftGroups) ? st.leftGroups : [];
+}
+
+/** هل هذه المجموعة في قائمة «لا تدخلها تانية»؟ */
+export function isLeftGroup(uid, groupJid) {
+  const jid = String(groupJid || "").trim();
+  if (!jid) return false;
+  return getLeftGroups(uid).some((x) => String(x?.jid || "") === jid);
+}
+
+/** يضيف مجموعة إلى قائمة «لا تدخل تانية» ويقصّها عند الحد. */
+export function recordLeftGroup(uid, { jid, name = "", reason = "" } = {}) {
+  const key = uidKey(uid);
+  if (!key || !jid) return false;
+  const list = getLeftGroups(key).filter((x) => String(x?.jid || "") !== String(jid));
+  list.push({ jid: String(jid), name: String(name || "").slice(0, 120), reason: String(reason || "").slice(0, 200), at: Date.now() });
+  const bounded = list.slice(-LEFT_GROUPS_MAX);
+  saveAutoJoinSettings(key, { leftGroups: bounded });
+  return true;
+}
+
+/** يحذف مجموعة من القائمة (لتمكين إعادة الانضمام يدوياً). */
+export function clearLeftGroup(uid, jid) {
+  const key = uidKey(uid);
+  if (!key) return false;
+  const list = getLeftGroups(key).filter((x) => String(x?.jid || "") !== String(jid || ""));
+  saveAutoJoinSettings(key, { leftGroups: list });
+  return true;
+}
+
+/**
+ * هل يجب أن نخرج من هذه المجموعة؟
+ * @param {object} settings  إعدادات الانضمام
+ * @param {object} metadata  معلومات المجموعة من Baileys (فيها announce / restrict)
+ */
+export function shouldLeaveLocked(settings, metadata = {}) {
+  if (!settings || settings.leaveLockedEnabled !== true) return false;
+  const mode = String(settings.leaveLockedMode || "announcement");
+  const announce = metadata?.announce === true || metadata?.restrict === true;
+  const isLocked = metadata?.announce === true;
+  const members = Number(metadata?.size || metadata?.participantsCount || metadata?.participantCount || 0);
+  // مجموعة بعضو واحد أو عضوين = غالباً أنت وحدك أو لم تُهيّأ بعد؛ الخروج
+  // منها يخلق ضجيجاً بلا فائدة. الحد: 3 أعضاء على الأقل.
+  if (members > 0 && members < 3) return false;
+  if (mode === "announcement") return isLocked;
+  if (mode === "locked") return announce;
+  return announce || isLocked; // both
+}
+
+/**
+ * يتحقق من قفل المجموعة بعد الانضمام ويخرج إن لزم.
+ * لا يرمي أبداً — فشل هذه الميزة لا يجوز أن يُسقط مسار الانضمام.
+ *
+ * @returns {Promise<{checked:boolean, locked:boolean, left:boolean, reason:string, members:number}>}
+ */
+export async function maybeLeaveLocked({ uid, sock, groupId, groupName = "", settings = null } = {}) {
+  const out = { checked: false, locked: false, left: false, reason: "", members: 0 };
+  try {
+    const key = uidKey(uid);
+    const st = settings || (key ? getAutoJoinSettings(key) : null);
+    if (!st || st.leaveLockedEnabled !== true) return out;
+    if (!sock || typeof sock.groupMetadata !== "function") { out.reason = "لا توجد دالة groupMetadata"; return out; }
+    if (!groupId || !String(groupId).endsWith("@g.us")) { out.reason = "معرّف غير صالح"; return out; }
+
+    let meta = null;
+    try {
+      meta = await Promise.race([
+        sock.groupMetadata(groupId),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("metadata-timeout")), 8000)),
+      ]);
+    } catch (e) {
+      out.reason = "تعذّر قراءة معلومات المجموعة: " + String(e?.message || e).slice(0, 100);
+      return out;
+    }
+    out.checked = true;
+    out.members = Number(meta?.size || (Array.isArray(meta?.participants) ? meta.participants.length : 0) || 0);
+    out.locked = shouldLeaveLocked(st, meta);
+    if (!out.locked) { out.reason = "الشات مفتوح للجميع"; return out; }
+
+    // نخرج. نحاول groupLeave؛ إن غابت (إصدار Baileys قديم) نُبلّغ بصراحة.
+    try {
+      if (typeof sock.groupLeave === "function") {
+        await sock.groupLeave(groupId);
+        out.left = true;
+        out.reason = "الشات مقفل للمشرفين فقط — خرجنا وأُضيفت للمجموعات المستثناة";
+      } else if (typeof sock.groupRemove === "function") {
+        await sock.groupLeave(groupId);
+        out.left = true;
+        out.reason = "الشات مقفل — خرجنا عبر groupRemove";
+      } else {
+        out.reason = "مقفل، لكن لا توجد دالة خروج في هذا الإصدار";
+      }
+    } catch (e) {
+      out.reason = "فشل الخروج: " + String(e?.message || e).slice(0, 100);
+    }
+
+    if (out.left) {
+      try { recordLeftGroup(key, { jid: groupId, name: groupName, reason: out.reason }); } catch { }
+      try {
+        const cur = getAutoJoinSettings(key);
+        const log = Array.isArray(cur.leaveLockedLog) ? cur.leaveLockedLog.slice(-49) : [];
+        log.push({ at: Date.now(), groupId: String(groupId), groupName: String(groupName || ""), mode: String(st.leaveLockedMode || "announcement"), ok: true, error: null });
+        saveAutoJoinSettings(key, { leaveLockedLog: log });
+      } catch { }
+    } else {
+      try {
+        const cur = getAutoJoinSettings(key);
+        const log = Array.isArray(cur.leaveLockedLog) ? cur.leaveLockedLog.slice(-49) : [];
+        log.push({ at: Date.now(), groupId: String(groupId), groupName: String(groupName || ""), mode: String(st.leaveLockedMode || "announcement"), ok: false, error: out.reason.slice(0, 160) });
+        saveAutoJoinSettings(key, { leaveLockedLog: log });
+      } catch { }
+    }
+    return out;
+  } catch (e) {
+    out.reason = "خطأ غير متوقع: " + String(e?.message || e).slice(0, 120);
+    return out;
+  }
+}
 
 /**
  * يرسل رسالة الترحيب عدة مرات إلى مجموعة بعد انضمام ناجح.

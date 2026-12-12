@@ -85,8 +85,17 @@ export async function handleText({ uid, sock, text, source = "whatsapp" } = {}) 
       try {
         const _cfg = engine.getAutoJoinSettings(key);
         if (_cfg.welcomeEnabled && _cfg.welcomeText) {
-          const _gid = card?.jid || card?.metadata?.jid || null;
-          const _gname = card?.metadata?.subject || card?.metadata?.name || card?.groupName || "";
+          // ═══ [v8.99.6] 🔴 إصلاح جذري: مصدر معرّف المجموعة ═══
+          // buildGroupCard يُعيد { group: { jid, name, ... }, ... } — **لا**
+          // metadata. الكود كان يقرأ card.metadata.jid ⇒ undefined دائماً ⇒
+          // الرسالة `skip gid=null`. هذا هو سبب «الترحيب ما شغال» بالضبط.
+          // السجل الحي أثبته: [AUTOJOIN-WELCOME] skip gid=null status=undefined
+          // الآن نقرأ من card.group أولاً ثم بقية المصادر كاحتياط.
+          const _grp = card?.group || {};
+          const _gid = _grp.jid || _grp.id || card?.jid || card?.metadata?.jid
+            || card?.metadata?.id || null;
+          const _gname = _grp.name || _grp.subject || card?.metadata?.subject
+            || card?.metadata?.name || card?.groupName || "";
           if (_gid && String(_gid).endsWith("@g.us") && card?.status !== "pending") {
             const _w = await engine.maybeSendWelcome({ uid: key, sock, groupId: _gid, groupName: _gname });
             process.stderr.write("[AUTOJOIN-WELCOME] " + _gid + " sent=" + (_w?.sent || 0) + " failed=" + (_w?.failed || 0) + " skip=" + (_w?.skipped ? (_w.reason || "yes") : "no") + "\n");
