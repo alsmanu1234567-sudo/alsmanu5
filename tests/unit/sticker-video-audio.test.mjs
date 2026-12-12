@@ -35,14 +35,30 @@ test("محوّل الفيديو يخرج webp متحرك + صوت من نفس ا
   assert.ok(out.audioBuffer?.length, "يجب أن يحمل صوت الفيديو");
   assert.equal(out.hasAudio, true);
   assert.ok(out.sourceSeconds > 8);
-  // أول نداء هو قراءة المدة، والثاني هو التحويل (يخرج الصورة والصوت معاً)
-  const convertCalls = calls.filter((args) => args.includes("libwebp"));
-  assert.equal(convertCalls.length, 1, "أمر ffmpeg واحد يخرج الصورة والصوت معاً");
-  const args = convertCalls[0].join(" ");
-  assert.match(args, /libwebp/);
-  assert.match(args, /libopus/);
-  assert.match(args, /-t 7/);
-  assert.match(args, /-vn .*-ac 1/);
+  // [STICKER v8.77.0] تغيّر التصميم عمداً: الصورة والصوت في **أمرين منفصلين**.
+  //
+  // السبب الجذري: أمر واحد يجمع -c:v libwebp و -c:a libopus يفشل كلّياً على أي
+  // فيديو **بلا مسار صوت** (وهو شائع جداً في مقاطع واتساب) بخطأ ffmpeg:
+  //   "Output file does not contain any stream"
+  // ⇒ كان الملصق يفشل على فيديوهات صامتة تماماً. الفصل يجعل الفيديو ينجح دائماً
+  // والصوت اختيارياً (فشله لا يُسقط الملصق).
+  //
+  // الاختبار القديم كان يشترط أمراً واحداً ⇒ فشل رغم صحة السلوك. نتحقق الآن من:
+  //   ① أمر فيديو libwebp بلا صوت (-an) ومدة مضبوطة
+  //   ② أمر صوت libopus منفصل، أحادي القناة (-ac 1)
+  const videoCalls = calls.filter((args) => args.includes("libwebp"));
+  assert.equal(videoCalls.length, 1, "أمر فيديو واحد (libwebp)");
+  const vArgs = videoCalls[0].join(" ");
+  assert.match(vArgs, /libwebp/);
+  assert.match(vArgs, /-t 7/);
+  assert.match(vArgs, /-an/, "أمر الفيديو يجب أن يستبعد الصوت (-an)");
+
+  const audioCalls = calls.filter((args) => args.includes("libopus"));
+  assert.equal(audioCalls.length, 1, "أمر صوت واحد منفصل (libopus)");
+  const aArgs = audioCalls[0].join(" ");
+  assert.match(aArgs, /-vn/, "أمر الصوت يجب أن يستبعد الفيديو (-vn)");
+  assert.match(aArgs, /-ac 1/, "الصوت أحادي القناة");
+  assert.ok(!videoCalls[0].includes("libopus"), "libopus لا تُخلط مع libwebp في أمر واحد");
 });
 
 test("convertVideoToStickerWithAudio يحترم مدة الفيديو الأقصر من المطلوب", async () => {

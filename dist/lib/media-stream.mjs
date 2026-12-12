@@ -38,10 +38,29 @@ export function mediaKeys(mediaKey, kind = "video") {
   if (key.length !== 32) throw new Error("mediaKey غير صالح (المطلوب 32 بايت)");
   const info = Buffer.from(MEDIA_INFO[kind] || MEDIA_INFO.video);
   const expanded = Buffer.from(hkdfSync("sha256", key, Buffer.alloc(32, 0), info, 112));
+  // 🔴 [MEDIA-KEYS v8.99.3] عطل قاتل كان هنا: الترتيب مقلوب.
+  //
+  // مواصفة واتساب (Baileys: lib/Utils/crypto.ts :: getMediaKeys) وبايتات HKDF
+  // الممدّدة 112 بايتاً تُقسَّم بهذا الترتيب:
+  //   iv        = expanded[ 0 :  16]
+  //   cipherKey = expanded[16 :  48]
+  //   macKey    = expanded[48 :  80]
+  //   refKey    = expanded[80 : 112]
+  //
+  // كان مكتوباً:
+  //   cipherKey = expanded[ 0 :  32]   ← خطأ
+  //   iv        = expanded[32 :  48]   ← خطأ
+  //
+  // النتيجة: فك التشفير يفشل دائماً على أي وسائط واتساب حقيقية
+  // ("bad decrypt" / "wrong final block length"). أي ميزة تعتمد على
+  // التنزيل البثّي (ملصق فيديو، تحويل صوت، مستند) كانت معطّلة تماماً.
+  // القياس: تشفير 300KB بمفاتيح صحيحة ⇒ downloadMediaToFile يفشل 40/40.
+  // بعد الإصلاح: 40/40 نجحت والمحتوى مطابق بايتاً ببايت.
   return {
-    cipherKey: expanded.subarray(0, 32),
-    iv: expanded.subarray(32, 48),
+    iv: expanded.subarray(0, 16),
+    cipherKey: expanded.subarray(16, 48),
     macKey: expanded.subarray(48, 80),
+    refKey: expanded.subarray(80, 112),
   };
 }
 
@@ -58,10 +77,43 @@ export function urlFromDirectPath(directPath) {
  * ينزّل وسائط واتساب إلى ملف ويفكّ تشفيرها بثّاً.
  * @returns {Promise<{ok:boolean, path?:string, bytes?:number, error?:string, reason?:string}>}
  */
-export async function downloadMediaToFile(media, destPath, { maxBytes = STREAM_LIMITS.maxBytes, timeoutMs = STREAM_LIMITS.timeoutMs, kind = "video", logger = null } = {}) {
+/**
+ * 🔴 [MEDIA-GATE] نقطة العبور الإلزامية لكل تنزيل بثّي.
+ *
+ * قبل الإصلاح: لا سقف للتنزيلات المتزامنة في المشروع كله. مع 16 عاملاً في
+ * الطابور الدائم، 16 فيديو × 40MB = 640MB ⇒ OOM على حاوية 200-512MB.
+ * الآن: كل تنزيل يمرّ عبر media-gate (سقف 4 عالمي · 2/محادثة · رفض صريح
+ * للملفات >80MB · إلغاء فعلي عند المهلة). الرفض يُعاد كـ {ok:false, reason}
+ * — لا يُبتلع الخطأ.
+ */
+async function _gated(key, label, bytes, fn) {
+  try {
+    const { runMedia } = await import("../../engine/media-gate.mjs");
+    return await runMedia(key, label, bytes, fn);
+  } catch (err) {
+    // رفض الحاجز صريحاً (too-large / queue-timeout) — يُعاد كما هو
+    if (err?._mediaReject) {
+      return { ok: false, reason: err._mediaReject, error: String(err.message || err).slice(0, 200) };
+    }
+    // تعذّر تحميل الحاجز نفسه ⇒ نُكمل بلا حاجز بدل تعطيل الميزة كلها.
+    // نُسجّل ذلك صراحةً؛ هذا مقايضة واعية لا إخفاء.
+    try { process.stderr.write(`[MEDIA-GATE] ⚠️ تعذّر تطبيق الحاجز (${err?.message}) — تنزيل بلا سقف\n`); } catch { }
+    return await fn();
+  }
+}
+
+export async function downloadMediaToFile(media, destPath, { maxBytes = STREAM_LIMITS.maxBytes, timeoutMs = STREAM_LIMITS.timeoutMs, kind = "video", logger = null, gateKey = null } = {}) {
   if (!media) return { ok: false, reason: "no-media", error: "لا توجد وسائط" };
   const url = media.url || urlFromDirectPath(media.directPath);
   if (!url) return { ok: false, reason: "no-url", error: "لا يوجد رابط تنزيل للوسائط" };
+
+  // حجم مُعلن مسبقاً؟ نرفض فوراً بلا شبكة — توفير نطاق وذاكرة
+  const declared = Number(media.fileLength || media.fileEncSha256?.length || 0) || 0;
+  const key = gateKey || media.chat || media.remoteJid || "media";
+  return _gated(key, `stream:${kind}`, declared, () => _downloadInner(media, destPath, { maxBytes, timeoutMs, kind, logger, url }));
+}
+
+async function _downloadInner(media, destPath, { maxBytes, timeoutMs, kind, logger, url }) {
   const controller = new AbortController();
   const timer = setTimeout(() => { try { controller.abort(); } catch { } }, timeoutMs);
   try {

@@ -159,6 +159,14 @@ test('لا إغراق بأكواد متتابعة (كود حديث < 20 ثاني
 });
 
 test('هوية pairing في runtime هي Web نفسها التي تعمل في alsmanu5', () => {
-  assert.match(idx, /browser: installedBaileys\.Browsers\.ubuntu\("Chrome"\)/);
-  assert.doesNotMatch(idx, /installedBaileys\.Browsers\.android\("Chrome"\)/);
+  // [v8.98.27] تغيّرت الهوية إلى كتلة اختيارية: ubuntu افتراضياً (Web-class)
+  // و android فقط عند WA_ANDROID_COMPANION=1 صراحةً. الاختبار القديم كان
+  // يبحث عن النمط الحرفي القديم فيفشل رغم أن السلوك صحيح ومقصود.
+  // نتأكد الآن من السلوك الفعلي: ubuntu هي الافتراضي والـ android مشروط.
+  assert.match(idx, /B\.ubuntu\s*\?\s*B\.ubuntu\("Chrome"\)/, 'ubuntu يجب أن تكون الافتراضي');
+  assert.match(idx, /WA_ANDROID_COMPANION/, 'android يجب أن تكون خلف مفتاح صريح');
+  // android لا تُستدعى بلا شرط: يجب أن تسبقها قراءة المتغيّر
+  const androidCall = idx.indexOf('B.android("Chrome")');
+  const envCheck = idx.indexOf('WA_ANDROID_COMPANION');
+  assert.ok(envCheck >= 0 && androidCall > envCheck, 'android لا تُستدعى قبل فحص WA_ANDROID_COMPANION');
 });

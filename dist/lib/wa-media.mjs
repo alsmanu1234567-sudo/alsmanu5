@@ -87,13 +87,36 @@ function buildUrl(media) {
  * ينزّل وسائط واتساب ويفكّ تشفيرها — بلا Baileys.
  * @returns {Promise<{buffer: Buffer, bytes: number, encBytes: number, type: string}>}
  */
-export async function downloadAndDecryptMedia(media, { type, timeoutMs = 60000, logger } = {}) {
+/**
+ * 🔴 [MEDIA-GATE] تقييد التزامن — هذه الدالة تُنزّل Buffer كاملاً في الذاكرة،
+ * فهي الأخطر عند التزامن. تمرّ عبر نفس الحاجز (سقف 4 عالمي · 2/محادثة).
+ * الرفض (too-large / queue-timeout) يُرمى كخطأ صريح مع العلامة `_mediaReject`.
+ */
+export async function downloadAndDecryptMedia(media, { type, timeoutMs = 60000, logger, gateKey = null } = {}) {
   if (!media) throw new Error("لا كائن وسائط");
   const mediaKey = asMediaKey(media.mediaKey);
   if (!mediaKey) throw new Error("لا يوجد mediaKey في الرسالة (وسائط غير مكتملة)");
   const url = buildUrl(media);
   if (!url) throw new Error("لا يوجد url/directPath");
 
+  const declared = Number(media.fileLength || 0) || 0;
+  const key = gateKey || media.chat || media.remoteJid || "wa-media";
+  try {
+    const { runMedia } = await import("../../engine/media-gate.mjs");
+    return await runMedia(key, `buffer:${type || "image"}`, declared,
+      () => _downloadAndDecryptInner(media, mediaKey, url, { type, timeoutMs, logger }));
+  } catch (err) {
+    if (err?._mediaReject) throw err;   // رفض صريح — يمرّ كما هو
+    if (err && /gate|media-gate/.test(String(err?.message))) {
+      // تعذّر تحميل الحاجز ⇒ نُكمل بلا حاجز ونُسجّل
+      try { process.stderr.write(`[MEDIA-GATE] ⚠️ wa-media بلا حاجز: ${err.message}\n`); } catch { }
+      return _downloadAndDecryptInner(media, mediaKey, url, { type, timeoutMs, logger });
+    }
+    throw err;   // خطأ التنزيل نفسه — لا يُبتلع
+  }
+}
+
+async function _downloadAndDecryptInner(media, mediaKey, url, { type, timeoutMs, logger }) {
   const res = await fetch(url, {
     headers: {
       Origin: "https://web.whatsapp.com",
