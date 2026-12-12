@@ -204,8 +204,30 @@ export class PersistentQueue {
 
   // ═══ الترتيب: كل محادثة سلسلة واحدة ═══════════════════════════
 
+  /**
+   * إدراج مرتّب: أولوية أعلى أولاً، ثم FIFO.
+   *
+   * 🔴 [HA-ORDER v8.99.1] عطل حقيقي اكتشفه اختبار 500 قروب + 100 خاص:
+   * كانت الأولويات تتجاوز FIFO **داخل المحادثة نفسها**. رسالة صورة (أولوية
+   * MEDIA=20) تصل قبل نص (NOTIFY=40) في نفس القروب ⇒ الصورة تُؤجَّل بعد النص
+   * ⇒ انحراف ترتيب واحد لكل محادثة (600 انحراف في 600 محادثة).
+   * هذا يكسر أوامر تعتمد على التسلسل (مثل: صورة ثم أمر يعدّلها).
+   *
+   * الإصلاح: **حدود المحادثة مقدّسة**. إن كانت للمحادثة مهمة معلّقة، تُدرج
+   * الجديدة **بعد آخر مهمة لنفس المحادثة**، بغضّ النظر عن الأولوية.
+   * الأولوية تعمل فقط **بين** المحادثات — وهو المطلوب تماماً.
+   */
   _insert(item) {
-    // إدراج مرتّب: أولوية أعلى أولاً، ثم FIFO
+    // ① هل لهذه المحادثة مهمة معلّقة؟ ⇒ ترتيب صارم بعدها
+    let lastSameChat = -1;
+    for (let i = this._heap.length - 1; i >= 0; i--) {
+      if (this._heap[i].jid === item.jid) { lastSameChat = i; break; }
+    }
+    if (lastSameChat >= 0) {
+      this._heap.splice(lastSameChat + 1, 0, item);
+      return;
+    }
+    // ② محادثة جديدة: إدراج حسب الأولوية (FIFO ضمن نفس الأولوية)
     let lo = 0, hi = this._heap.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
@@ -277,7 +299,10 @@ export class PersistentQueue {
         this._busyChats.set(item.jid, true);
         this._running++;
         try {
-          await this._runOne(item);
+          // 🔒 المحادثة محتجزة من أول محاولة حتى آخرها (نجاح أو DLQ).
+          // هذا ما يمنع انحراف الترتيب: لا يمكن لرسالة لاحقة في نفس
+          // المحادثة أن تُعالج بينما سابقتها تنتظر إعادة محاولة.
+          await this._runTask(item);
         } finally {
           this._running--;
           this._busyChats.delete(item.jid);
@@ -291,9 +316,59 @@ export class PersistentQueue {
     if (!this._stopped && this._heap.length > 0) this._maybeScale();
   }
 
-  async _runOne(item) {
-    const waitMs = Date.now() - item.enqueuedAt;
-    this.stats.totalWaitMs += waitMs;
+  /**
+   * ينفّذ مهمة واحدة بكل محاولاتها — حلقة كاملة هنا، بلا إدراج في الطابور.
+   *
+   * 🔴 [HA-FREEZE v8.99.4] تاريخ العطل: كانت إعادة المحاولة تُدرج المهمة في
+   * _heap وتبقى محادثتها في _busyChats. النتيجة: _takeNext يتخطاها للأبد
+   * (لأن محادثتها "مشغولة") فيخرج العامل، ثم لا يبقى من يستيقظ ⇒ **تجمّد تام**.
+   * القياس الفعلي: 1651/3000 رسالة ثم صفر تقدّم، 80 محادثة محتجزة، running=0.
+   * قبلها: 3 تنفيذات مزدوجة + 86 انحراف ترتيب بسبب تحرير المحادثة مبكراً.
+   *
+   * التصميم الحالي: العامل ينام ويُعيد المحاولة **في مكانه** — لا حاجة
+   * لإيقاظ من الخارج، ولا يُدرج شيء في الطابور، ولا يُحرَّر القفل مبكراً.
+   */
+  async _runTask(item) {
+    for (;;) {
+      const ok = await this._attemptOnce(item);
+      if (ok) { this.stats.completed++; await this._unspool(item); return; }
+
+      // فشل — نحسم: إعادة أم DLQ؟
+      item.attempts++;
+      const canRetry = item.attempts < LIMITS.maxAttempts;
+
+      if (canRetry) {
+        let allow = true;
+        try {
+          if (this.onBeforeRetry) allow = Boolean(await this.onBeforeRetry(item, item._lastError, item.attempts));
+        } catch { allow = true; }
+        if (allow && !this._stopped) {
+          this.stats.retried++;
+          const delay = LIMITS.retryBaseMs * Math.pow(2, item.attempts - 1);
+          this.stats.totalBackoffMs += delay;
+          await new Promise((r) => {
+            const t = setTimeout(r, delay);
+            if (typeof t.unref === "function") t.unref();
+          });
+          continue;   // 🔁 نفس العامل، نفس المحادثة المحتجزة
+        }
+      }
+
+      // استُنفدت المحاولات أو رفض الخطّاف ⇒ DLQ صريح
+      this.stats.deadLettered++;
+      await this._deadLetter(item, item._lastError);
+      await this._unspool(item);
+      return;
+    }
+  }
+
+  /**
+   * محاولة واحدة. تُعيد true عند النجاح، false عند الفشل (مُصنَّفاً في stats).
+   * تفرض المهلة عبر AbortController وتُلغي المهمة فعلياً.
+   */
+  async _attemptOnce(item) {
+    this.stats.totalWaitMs += Date.now() - (item._lastRunAt || item.enqueuedAt);
+    item._lastRunAt = Date.now();
     const t0 = Date.now();
 
     const controller = new AbortController();
@@ -320,50 +395,23 @@ export class PersistentQueue {
         Promise.resolve().then(() => this.handler(item, controller.signal)),
         timeoutPromise,
       ]);
-      this.stats.completed++;
       this.stats.totalRunMs += Date.now() - t0;
-      await this._unspool(item);
+      return true;
     } catch (err) {
+      item._lastError = err;
       if (err?._queueTimeout || timedOut) {
         this.stats.timedOut++;
-        this.stats.lastErrorAt = Date.now();
         this.stats.lastErrorMsg = `timeout: ${item.jid}`;
-        // لا نعتبرها مكتملة — نعيدها إن بقيت محاولات (مع احترام الترتيب)
-        await this._retryOrDead(item, err);
       } else {
         this.stats.failed++;
-        this.stats.lastErrorAt = Date.now();
         this.stats.lastErrorMsg = String(err?.message || err).slice(0, 200);
-        await this._retryOrDead(item, err);
       }
+      this.stats.lastErrorAt = Date.now();
+      return false;
     } finally {
       if (timer) clearTimeout(timer);
       this._inFlight.delete(controller);
     }
-  }
-
-  async _retryOrDead(item, err) {
-    item.attempts++;
-    const canRetry = item.attempts < LIMITS.maxAttempts;
-    if (canRetry) {
-      // خطّاف خارجي (مثلاً: هل هذا النوع يستحق إعادة المحاولة؟)
-      let allow = true;
-      try { if (this.onBeforeRetry) allow = Boolean(await this.onBeforeRetry(item, err, item.attempts)); }
-      catch { allow = true; }
-      if (allow) {
-        this.stats.retried++;
-        const delay = LIMITS.retryBaseMs * Math.pow(2, item.attempts - 1);
-        const t = setTimeout(() => {
-          this._insert(item);
-          this._tick();
-        }, delay);
-        if (typeof t.unref === "function") t.unref();
-        return;
-      }
-    }
-    this.stats.deadLettered++;
-    await this._deadLetter(item, err);
-    await this._unspool(item);
   }
 
   // ═══ التخزين الدائم ════════════════════════════════════════════

@@ -33,6 +33,7 @@ import { Queue } from "./queue.mjs";
 // الآن: spool على القرص + عمال ديناميكيون 3→16 + ترتيب لكل محادثة +
 // backpressure بدل الإسقاط + DLQ صريح + استعادة بعد إعادة التشغيل.
 import { PersistentQueue, PRIORITY as Q_PRIORITY } from "./persistent-queue.mjs";
+import * as _mediaGateMod from "./media-gate.mjs";
 
 // ── Lanes ────────────────────────────────────────────────────────
 const LANE_COMMAND    = new Queue({ maxConcurrent: 3, maxRetries: 0, timeout: 60_000 });
@@ -264,6 +265,17 @@ function _haRegister(socketId, ctx) {
 }
 
 /** إحصاءات النظام الجديد (تُدمج في getPipelineStats). */
+/** [HA-MEDIA] إحصاءات حاجز الوسائط (يُدمج في getPipelineStats). */
+export function getMediaGateMetrics() {
+  try { return _mediaGateMod.getMediaGate().getMetrics(); } catch { return null; }
+}
+
+/** [HA-MEDIA] يُشغّل تنزيلاً تحت الحاجز — تُستخدم من معالجات الوسائط. */
+export function runMediaTask(jid, label, bytes, fn, opts) {
+  try { return _mediaGateMod.runMedia(jid, label, bytes, fn, opts); }
+  catch (err) { return Promise.reject(err); }
+}
+
 export function getHaQueueMetrics() {
   if (!_haQueue) return null;
   try { return _haQueue.getMetrics(); } catch { return null; }
@@ -698,6 +710,7 @@ async function _processMsg(sock, userId, msg, applyForward, mainHandler, signal 
 export function getPipelineStats() {
   return {
     ha: getHaQueueMetrics(),
+    media: getMediaGateMetrics(),
     ..._stats,
     handlerErrors: _handlerErrors,
     watchdogRecoveries: _wdRecoveries,
