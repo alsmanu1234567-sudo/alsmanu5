@@ -14,7 +14,10 @@ test("① حلقة الإرسال تمر على كل الوجهات", () => {
 
 test("② لا يبقى شرط وجهة واحدة", () => {
   const at = src.indexOf("for (const destJid of _dests)");
-  const block = src.slice(at, at + 6000);
+  // نافذة حتى نهاية دالة applyForwardRules (كانت 6000 حرفاً، وتوسّعت
+  // بتعليقات تشخيص v8.99.4 فأزاحت الإرسال خارج النافذة — لا عطل وظيفي).
+  const end = src.indexOf("// [v8.86.0] منفذ قابل للاستبدال", at);
+  const block = src.slice(at, end > at ? end : at + 12000);
   assert.ok(block.includes("sock.sendMessage(destJid"), "الإرسال لكل وجهة");
   assert.doesNotMatch(src.slice(at - 500, at), /if \(!rule\.destination\) continue/, "الحقل القديم وحده لا يوقف");
 });

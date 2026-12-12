@@ -38,6 +38,9 @@ let _hitCount       = 0;
 let _lastReloadTime = null;
 let _reloadCount    = 0;
 let _initTime       = null;
+// [CACHE-REINIT v8.99.5] مقابض المراقبة — لازمة لإيقافها عند إعادة التهيئة
+let _poll           = null;
+const _watchers     = new Map();
 
 // ── قراءة آمنة ───────────────────────────────────────────────────
 
@@ -91,13 +94,34 @@ export function getCacheStats() {
 /**
  * تهيئة الكاش ومراقبة الملفات.
  * يجب استدعاؤه مرة واحدة عند بدء التشغيل.
+ *
+ * 🔴 [CACHE-REINIT v8.99.5] عطل حقيقي: كانت `if (_initialized) return;`
+ * تُعيد بلا شرط، فإذا تغيّر مسار الملف (مجلد بيانات مختلف — يحدث في
+ * الاختبارات المعزولة، وفي الإنتاج لو انتقل `bol/` أو تغيّر
+ * BOT_EXTERNAL_DEPS_DIR بين تشغيلتين) يبقى الكاش يقرأ **الملف القديم**
+ * للأبد ⇒ القواعد الجديدة لا تُرى ⇒ التحويل يتوقف بلا أي خطأ.
+ *
+ * القياس: اختبار يُنشئ قاعدة في مجلد جديد ⇒ `userRules` تراها (1) لكن
+ * `applyForwardRules` لا تراها إطلاقاً (0) لأن الكاش معلّق على مجلد سابق.
+ *
+ * الإصلاح: إعادة التهيئة عند تغيّر مسار الملف فقط (لا كل استدعاء).
  */
 export function initRulesCache(rulesFile, chatsFile) {
-  if (_initialized) return;
+  const samePaths = _initialized && _rulesFile === rulesFile && _chatsFile === chatsFile;
+  if (samePaths) return;
+  const reinit = _initialized;
   _initialized = true;
-  _initTime    = Date.now();
+  if (!reinit) _initTime = Date.now();
   _rulesFile   = rulesFile;
   _chatsFile   = chatsFile;
+  // إيقاف المراقبات القديمة قبل إعادة الربط — يمنع مستمعين مكررين
+  if (reinit) {
+    // إيقاف المراقبات القديمة — يمنع مستمعين مكررين (لا تكرار تسجيل)
+    for (const w of _watchers.values()) { try { w.close?.(); } catch { } }
+    _watchers.clear();
+    try { clearInterval(_poll); } catch { }
+    _poll = null;
+  }
 
   // قراءة أولية
   _readRules();
@@ -114,8 +138,8 @@ export function initRulesCache(rulesFile, chatsFile) {
   });
 
   // Polling fallback — حماية ضد أحداث watch الفائتة
-  const poll = setInterval(() => { _readRules(); _readChats(); }, POLL_INTERVAL);
-  if (poll.unref) poll.unref(); // لا يمنع إيقاف العملية
+  _poll = setInterval(() => { _readRules(); _readChats(); }, POLL_INTERVAL);
+  if (_poll.unref) _poll.unref(); // لا يمنع إيقاف العملية
 }
 
 // ── مراقبة الملف ─────────────────────────────────────────────────
@@ -142,10 +166,13 @@ function _attachWatcher(filePath, cb) {
         // عند rename قد يختفي الملف ثم يعود — أعد ربط المراقبة بعد debounce
         if (event === "rename") {
           try { w.close(); } catch {}
+          _watchers.delete(filePath);
           setTimeout(() => _watchFile(filePath, cb), 1_000);
         }
       }
     });
+    // [CACHE-REINIT v8.99.5] نحتفظ بالمقبض لإيقافه عند تغيّر مجلد البيانات
+    _watchers.set(filePath, w);
   } catch {
     // فشل المراقبة — نعتمد على polling
   }

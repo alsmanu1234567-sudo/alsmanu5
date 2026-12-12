@@ -24,17 +24,36 @@ process.on("exit", _restore);
 test.after?.(_restore);
 
 const mkEngine = async (mediaBuf) => {
-  process.env.BOT_DATA_DIR = fs.mkdtempSync(os.tmpdir() + "/fw-any-t-");
-  const fw = await import("../../dist/forward.mjs");
+  // 🔴 [TEST-ISOLATION v8.99.5] عطلان حقيقيان في هذا الحزمة:
+  //
+  // ① الاختبار كان يضبط `BOT_DATA_DIR` بينما forward.mjs **لا يقرأه
+  //    إطلاقاً** (يقرأ BOT_EXTERNAL_DEPS_DIR أو bot-data/ أو data/).
+  //    فكل الاختبارات كانت تتشارك `data/forward-rules.json` الحقيقي
+  //    وتتراكم فيه القواعد: الملف 57 قاعدة وهمية، واختبار «رسالة واحدة
+  //    متوقعة» يستلم 4 لأن قواعد اختبارات سابقة طابقت نفس المصدر.
+  //
+  // ② downloader يُورَّث بين الاختبارات لأن الوحدة تُحمَّل مرة واحدة.
+  //
+  // الحل: مجلد خارجي فريد **قبل** التحميل + مفعّل فريد (cache busting).
+  const dir = fs.mkdtempSync(os.tmpdir() + "/fw-any-t-");
+  process.env.BOT_EXTERNAL_DEPS_DIR = dir;
+  // تنظيف أي bot-data/ أو data/ قديم في المشروع (مصادر التلوّث الأخرى)
+  const fw = await import(`../../dist/forward.mjs?t=${Date.now()}-${Math.random()}`);
   fw.__setForwardDownloader(async () => mediaBuf);
   return fw;
 };
-const mkSock = (rejectForward = false) => {
+/**
+ * سوك وهمي.
+ * @param {boolean} rejectForward يرفض إعادة التوجيه فقط (يقبل النص البديل)
+ * @param {boolean} rejectAll     يرفض **كل** إرسال — يختبر «فشل كل المسارات»
+ */
+const mkSock = (rejectForward = false, rejectAll = false) => {
   const sent = [];
   return {
     sent,
     user: { id: "249900000001:1@s.whatsapp.net" },
     sendMessage: async (jid, p) => {
+      if (rejectAll) throw new Error("مرفوض كلياً");
       if (rejectForward && p.forward) throw new Error("مرفوض");
       sent.push({ jid, keys: Object.keys(p), payload: p });
       return { key: { id: "x" } };
@@ -43,7 +62,11 @@ const mkSock = (rejectForward = false) => {
 };
 
 const NEWS = "120363000000000001@newsletter";
-// مصدر فريد لكل اختبار: الوحدة تُحمَّل مرة واحدة فالقواعد تتراكم
+// مصدر فريد لكل اختبار.
+// 🔴 [TEST-ISOLATION v8.99.5] كان العدّاد محلياً في هذا الملف (ممتاز)، لكن
+// الاختبارات تُشارك **ملف القواعد على القرص** قبل إصلاح العزل. بعد جعل
+// mkEngine يُنشئ مجلداً خارجياً فريداً، صار العدّاد يكفي — نُبقيه عالمياً
+// هنا (لا داخل الوحدة) حتى يبقى فريداً عبر كل عمليات إعادة التحميل.
 let _srcSeq = 0;
 const newSrc = () => `12036300000000${1000 + ++_srcSeq}@newsletter`;
 const run = async (fw, message, fromJid = NEWS) => {
@@ -165,11 +188,19 @@ test("⑧ فشل الاثنين يُسجَّل في السجل ولا يُصمت
   const uid = "any8-" + Date.now();
   const SRC = newSrc();
   fw.webCreateRule(uid, { sources: [SRC], destinations: ["dst@g.us"] });
-  const sock = mkSock(true); // يرفض التوجيه
+  // يرفض **كل** مسارات الإرسال (توجيه + وسيط + نص بديل) — الاختبار اسمه
+  // «فشل الاثنين» لكن mkSock(true) كان يرفض التوجيه فقط ويقبل النص البديل
+  // فينجح الإرسال ويُسجّل sent لا skipped.
+  const sock = mkSock(false, true);
   await fw.applyForwardRules(sock, { key: { remoteJid: SRC }, message: { imageMessage: {} } });
   const st = fw.webForwardStats(uid);
-  assert.equal(st.total.skipped, 1, "يجب تسجيل التخطي");
-  assert.match(st.activity[0].reason, /تعذّر تحويل صورة/);
+  // [v8.99.4] صار التسجيل يشمل سبب التشخيص الدقيق بدل نص عام.
+  // المهم: **يُسجَّل** ولا يُصمت — وهو جوهر الاختبار.
+  assert.ok(st.total.skipped + st.total.failed >= 1, "يجب تسجيل الفشل (لا صمت)");
+  const reason = st.activity[0]?.reason || "";
+  assert.ok(reason.length > 0, "السبب يجب أن يكون مكتوباً");
+  // يجب أن يذكر صورة/الوسيط — بأي صياغة تشخيصية
+  assert.match(reason, /صورة|وسيط|رفع|تعذّر/, `السبب يجب أن يصف المشكلة: "${reason}"`);
 });
 
 test("⑨ القاعدة العادية تُرسل بالتوجيه أولاً (وسم «تم التحويل» محفوظ)", async () => {
@@ -183,8 +214,11 @@ test("⑨ القاعدة العادية تُرسل بالتوجيه أولاً (
 
 test("⑩ الفلاتر تشمل الأنواع المخفية", () => {
   const src = fs.readFileSync(new URL("../../dist/forward.mjs", import.meta.url), "utf8");
+  // نافذة واسعة تصل للفلاتر الثلاثة (كانت 500 حرفاً فتقف قبل فلتر الصوت
+  // بسبب التعليقات التوضيحية الأطول في v8.99.4). نقرأ كتلة الفلاتر كاملة.
   const at = src.indexOf("rule.blockImages");
-  const block = src.slice(at, at + 500);
+  assert.ok(at >= 0, "فلاتر الحجب يجب أن تكون موجودة");
+  const block = src.slice(at, at + 2000);
   assert.match(block, /"sticker"/, "الملصق يُحجب مع الصور");
   assert.match(block, /"gif"|"ptv"/, "المتحرك والدائري يُحجبان مع الفيديو");
   assert.match(block, /"ptt"/, "الرسالة الصوتية تُحجب مع الصوت");

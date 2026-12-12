@@ -7,26 +7,37 @@ import { readFileSync } from "node:fs";
 const fw = readFileSync(new URL("../../dist/forward.mjs", import.meta.url), "utf8");
 const web = readFileSync(new URL("../../dist/webapp.mjs", import.meta.url), "utf8");
 
+/**
+ * 🔴 [TEST-ROBUST v8.99.5] الاختبارات كانت تقطع نوافذ بأطوال ثابتة
+ * (2200 · 4200 · 1500 حرفاً). أي إضافة تعليق أو كود تُزيح الدالة خارج
+ * النافذة فيفشل الاختبار رغم صحة الكود — تعارض مع التطوير لا عطل فعلي.
+ * الحل: حدّد نهاية الدالة ببداية الدالة التالية (حد دلالي لا رقمي).
+ */
+function fnBlock(source, name, nextName) {
+  const at = source.indexOf(name);
+  if (at < 0) return "";
+  const end = nextName ? source.indexOf(nextName, at + name.length) : -1;
+  return source.slice(at, end > at ? end : source.length);
+}
+const ADD_CHANNEL = fnBlock(fw, "export async function webAddChannel", "export async function refreshUserChannelMetadata");
+
 test("① إضافة قناة تقبل رابطاً لا معرّفاً فقط", () => {
-  const at = fw.indexOf("export async function webAddChannel");
-  const block = fw.slice(at, at + 2200);
+  const block = ADD_CHANNEL;
   assert.match(block, /ch\?\.input \|\| ch\?\.id/, "يجب قبول input (رابط)");
   assert.match(block, /webPreviewChannel\(uid, input\)/, "يحلّ الرابط بنفسه");
   assert.match(block, /endsWith\("@newsletter"\)/, "يتحقق أنها قناة فعلاً");
 });
 
 test("② الإضافة تشترك فعلياً حتى تصل الرسائل", () => {
-  const at = fw.indexOf("export async function webAddChannel");
-  const block = fw.slice(at, at + 4200);
+  const block = ADD_CHANNEL;
   assert.match(block, /subscribeNewsletterUpdates/);
   assert.match(block, /subscribed/);
 });
 
 test("③ لا تكرار: قناة محفوظة تُرجع already بلا خطأ", () => {
-  const at = fw.indexOf("export async function webAddChannel");
-  const block = fw.slice(at, at + 1500);
+  const block = ADD_CHANNEL;
   assert.match(block, /already/);
-  assert.doesNotMatch(block.slice(0, 1500), /throw new Error\("القناة موجودة"\)/, "لا يُفشل الإضافة");
+  assert.doesNotMatch(block, /throw new Error\("القناة موجودة"\)/, "لا يُفشل الإضافة");
 });
 
 test("④ عدة مصادر + عدة أهداف مدعومة (مصفوفة)", () => {

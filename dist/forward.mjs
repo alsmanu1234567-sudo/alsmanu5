@@ -734,6 +734,38 @@ function extractMsgText(msg) {
  */
 const _fwStats = new Map(); // ruleId -> { sent, skipped, failed, lastAt, lastError }
 const _FW_STATS_MAX = 500;
+/** [FW-DIAG v8.99.4] آخر سبب فشل وسائط لكل (قاعدة|نوع) — للواجهة والتشخيص. */
+const _dlDiag = new Map();
+export function forwardMediaDiagnostics(uid) {
+  uid = String(uid);
+  const ids = new Set(userRules(uid).map((r) => r.id));
+  const out = [];
+  for (const [key, v] of _dlDiag) {
+    const [ruleId] = key.split("|");
+    if (!ids.has(ruleId)) continue;
+    out.push({ ruleId, kind: key.split("|")[1], ...v });
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, 20);
+}
+
+/** [FW-DIAG v8.99.4] إعادة محاولة خلفية للوسائط القابلة للإصلاح (بلا حجب الرسائل). */
+function _scheduleMediaRetry({ sock, destJid, msg, ruleId, kind, attempt }) {
+  const MAX = 3;
+  if (attempt >= MAX) return;
+  const delay = 2000 * Math.pow(2, attempt);   // 2s · 4s · 8s
+  const t = setTimeout(async () => {
+    try {
+      await sock.sendMessage(destJid, { forward: msg });
+      _fwTrack(ruleId, "sent", { to: destJid, note: `إعادة محاولة ناجحة (${attempt + 1}/${MAX})` });
+      try { console.log(`[FW-RETRY] ✅ ${kind} نجح بعد ${attempt + 1} محاولة`); } catch {}
+    } catch (e) {
+      _fwTrack(ruleId, "failed", { to: destJid, reason: `إعادة محاولة ${attempt + 1} فشلت` });
+      _scheduleMediaRetry({ sock, destJid, msg, ruleId, kind, attempt: attempt + 1 });
+    }
+  }, delay);
+  if (typeof t.unref === "function") t.unref();
+}
+
 const _fwActivity = [];     // آخر 60 حدثاً { at, ruleId, jid, ok, reason }
 const _FW_ACTIVITY_MAX = 60;
 
@@ -814,16 +846,50 @@ export async function applyForwardRules(sock, msg) {
           continue;
         }
 
-        // [FIX-REPLY-FILTER] تجاهل ردود صاحب القناة على تعليقات المستخدمين
+        // ═══════════════════════════════════════════════════════════════
+        // 🔴 [FW-REPLY-FILTER v8.99.4] عطل قاتل: كل وسائط القنوات كانت تُسقط
+        //
+        // الكود السابق كان يفترض: «رسالة قناة تحمل contextInfo.stanzaId = ردّ
+        // على تعليق ⇒ تجاهلها». **هذا افتراض خاطئ**:
+        //
+        //   • واتساب يضع `contextInfo` في **كل** رسالة وسائط من القنوات
+        //     (لبيانات المصدر والتوقيع وforwardingScore) — لا في الردود فقط.
+        //   • النص العادي لا يحمله — لهذا كان **النص يمر والصور/الفيديو تُسقط**.
+        //
+        // القياس الفعلي (قناة → مجموعة):
+        //   نص عادي            ⇒ ✅ يُحوَّل
+        //   صورة + contextInfo  ⇒ 🔴 يُسقَط بصمت (لا شيء يصل)
+        //   فيديو + contextInfo ⇒ 🔴 يُسقَط بصمت (لا شيء يصل)
+        //   صورة بلا contextInfo⇒ ✅ يُحوَّل
+        //
+        // التمييز الصحيح:
+        //   • ردّ حقيقي     = contextInfo.quotedMessage موجود (فيه محتوى مقتبس)
+        //   • بيانات مصدر   = contextInfo بلا quotedMessage ⇒ **ليست ردّاً**
+        // ═══════════════════════════════════════════════════════════════
         if (isNewsletter) {
-          const _replyCtxId =
-            m.extendedTextMessage?.contextInfo?.stanzaId ||
-            m.ephemeralMessage?.message?.extendedTextMessage?.contextInfo?.stanzaId ||
-            m.imageMessage?.contextInfo?.stanzaId ||
-            m.videoMessage?.contextInfo?.stanzaId;
-          if (_replyCtxId) {
-            console.log(`[FW-TRACE] تخطي رد من صاحب القناة (رسالة مقتبسة): ${fromJid}`);
+          const _ctxOf = (node) => node?.contextInfo || null;
+          const _ctx =
+            _ctxOf(m.extendedTextMessage) ||
+            _ctxOf(m.imageMessage) ||
+            _ctxOf(m.videoMessage) ||
+            _ctxOf(m.ptvMessage) ||
+            _ctxOf(m.audioMessage) ||
+            _ctxOf(m.documentMessage) ||
+            _ctxOf(m.stickerMessage) ||
+            _ctxOf(m.ephemeralMessage?.message?.extendedTextMessage) ||
+            _ctxOf(m.ephemeralMessage?.message?.imageMessage) ||
+            _ctxOf(m.ephemeralMessage?.message?.videoMessage) ||
+            null;
+          // ردّ حقيقي فقط: لا بد من محتوى مقتبس فعلي
+          const _isRealReply = Boolean(_ctx && (_ctx.quotedMessage || _ctx.quotedMessageTimestamp));
+          if (_isRealReply) {
+            console.log(`[FW-TRACE] تخطي ردّ حقيقي من صاحب القناة: ${fromJid}`);
+            _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "ردّ على تعليق (مقتبس)" });
             continue;
+          }
+          // contextInfo بلا quotedMessage = بيانات مصدر ⇒ نُكمل التحويل عادةً
+          if (_ctx) {
+            console.log(`[FW-TRACE] contextInfo بلا اقتباس (بيانات مصدر) — نُكمل | ${fromJid}`);
           }
         }
 
@@ -980,20 +1046,35 @@ export async function applyForwardRules(sock, msg) {
           } else {
             skipReason = `فشل إرسال ${describeKind(_cls.kind)}: ${sendErr?.message || String(sendErr)}`;
           }
-          // ═══ [v8.98.22] 🎯 الملاذ الأخير: نص بديل ═══
-          // بدل إسقاط الرسالة كلياً حين تفشل الوسائط، نُرسل التعليق
-          // وإشارة للنوع — الرسالة «تصل» ولو بلا وسيطها.
+          // ═══ [v8.99.4] 🎯 الملاذ الأخير: نص بديل — **بصدق** ═══
+          // كان الكود يُرسل «📎 تعذّر إرفاق الوسيط» ثم يسجّل `sent` (نجاح!)
+          // ⇒ المستخدم يرى نصاً بديلاً ويعتقد أن التحويل يعمل، والسبب الحقيقي
+          // مخفي تماماً. هذا خرق مباشر لقاعدة «لا تدّعِ النجاح».
+          //
+          // الآن: (①) نُشخّص السبب بدقة، (②) نُرسل نصاً بديلاً **يذكر السبب
+          // والإرشاد**، (③) نسجّل `failed` لا `sent`، (④) نستمر في المحاولة
+          // تلقائياً في الخلفية إن كان السبب قابلاً للإصلاح.
           if (!sent) {
+            const _media = _cls.media || {};
+            const _diag = diagnoseMediaFailure(sendErr, _cls.kind, _media);
             const _lbl = describeKind(_cls.kind);
+            _dlDiag.set(`${rule.id}|${_cls.kind}`, { ..._diag, at: Date.now(), jid: fromJid });
+            try {
+              console.log(`[FW-DIAG] 🔎 ${_lbl}: ${_diag.code} — ${_diag.ar}`);
+            } catch {}
             const _fb = _cls.text
-              ? `📎 [${_lbl} — تعذّر إرفاق الوسيط]\n\n${_cls.text}`
-              : `📎 [${_lbl} — تعذّر إرفاق الوسيط من القناة]`;
+              ? `⚠️ [${_lbl} لم يُحوَّل]\n${_diag.ar}\n\n${_cls.text}`
+              : `⚠️ [${_lbl} لم يُحوَّل]\n${_diag.ar}\n\n💡 ${_diag.hint}`;
             try {
               await sock.sendMessage(destJid, { text: _fb });
-              sent = true;
-              skipReason = null;
-              try { console.log(`[FW-FALLBACK] ✅ نص بديل أُرسل (${_lbl})`); } catch {}
-            } catch { /* يبقى skipReason */ }
+              // ⚠️ النص البديل = **فشل تحويل**، لا نجاح. نسجّله كذلك بصدق.
+              skipReason = `${_diag.ar} (أُرسل نص بديل)`;
+              try { console.log(`[FW-FALLBACK] ⚠️ نص بديل (${_lbl}) — السبب: ${_diag.code}`); } catch {}
+            } catch { /* يبقى skipReason من الأعلى */ }
+            // إعادة محاولة في الخلفية للوسائط القابلة للإصلاح (5xx/429/404)
+            if (_diag.likelyFixable) {
+              _scheduleMediaRetry({ sock, destJid, msg, ruleId: rule.id, kind: _cls.kind, attempt: 0 });
+            }
           }
         }
 
@@ -1092,6 +1173,116 @@ async function _downloadMedia(sock, msg) {
     console.error(`[FW-DL] ❌ فشل تنزيل | jid=${jid} | نوع=${isNewsletter ? "قناة" : "عادي"} | status=${status || "?"} | ${errMsg}`);
     return null;
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// [FW-DIAG v8.99.4] 🔴 لماذا يفشل الفيديو ولا تفشل الصورة؟
+//
+// الصورة الصغيرة تُرسل بـ`forward` مباشر من القناة — واتساب يقبلها.
+// الفيديو (خصوصاً > 16MB) **يُجبر** على رفع جديد (upload) إلى سيرفرات
+// واتساب. الرفع يفشل لأسباب قابلة للتشخيص — لكن الكود كان يبتلع السبب
+// ويعرض «نص بديل» ويسجّل `sent` (نجاح كاذب!). المستخدم يرى
+// «📎 فيديو — تعذّر إرفاق الوسيط» بلا أي تفسير ولا يعرف ماذا يفعل.
+//
+// هذه الدالة تُصنّف سبب الفشل بدقة وتُعيد إرشاداً عملياً.
+// ═══════════════════════════════════════════════════════════════════
+
+/** حدود رفع واتساب الفعلية (2026) */
+export const WA_UPLOAD_LIMITS = {
+  videoBytes: 64 * 1024 * 1024,   // 64MB — بعدها واتساب يرفض الرفع
+  imageBytes: 16 * 1024 * 1024,
+  audioBytes: 16 * 1024 * 1024,
+  documentBytes: 100 * 1024 * 1024,
+};
+
+/**
+ * يُشخّص سبب فشل إرسال وسيط ويُعيد { code, ar, hint, likelyFixable }.
+ * @param {Error} err خطأ الإرسال
+ * @param {string} kind نوع الرسالة (video/image/audio/document)
+ * @param {object} media كائن الوسيط الأصلي (فيه fileLength/mimetype)
+ */
+export function diagnoseMediaFailure(err, kind, media = {}) {
+  const msg = String(err?.message || err || "");
+  const status = err?.output?.statusCode ?? err?.status ?? null;
+  const bytes = Number(media?.fileLength || 0) || 0;
+  const mime = String(media?.mimetype || "");
+  const MB = (n) => (n / 1048576).toFixed(1);
+
+  // ① الحجم — أشهر سبب
+  const cap = kind === "video" ? WA_UPLOAD_LIMITS.videoBytes
+    : kind === "image" ? WA_UPLOAD_LIMITS.imageBytes
+    : kind === "document" ? WA_UPLOAD_LIMITS.documentBytes
+    : WA_UPLOAD_LIMITS.audioBytes;
+  if (bytes > cap) {
+    return {
+      code: "too-large", likelyFixable: false,
+      ar: `${describeKind(kind)} حجمه ${MB(bytes)}MB يتجاوز حد واتساب (${MB(cap)}MB)`,
+      hint: `لا يمكن تحويل ${describeKind(kind)} بهذا الحجم — واتساب نفسه يرفضه. الحل: استخدم وسيطاً أصغر أو حوّله يدوياً.`,
+    };
+  }
+
+  // ② خطأ في الشبكة/الرفع
+  if (status === 413 || /too large|entity too large|payload/i.test(msg)) {
+    return {
+      code: "upload-413", likelyFixable: false,
+      ar: `واتساب رفض الرفع (413 — الحجم أكبر من المسموح)${bytes ? ` · ${MB(bytes)}MB` : ""}`,
+      hint: "الملف أكبر من حد الرفع. لا حل من البوت — واتساب يرفضه.",
+    };
+  }
+  if (status === 403 || /forbidden|not authorized|forbidden/i.test(msg)) {
+    return {
+      code: "forbidden-403", likelyFixable: true,
+      ar: "واتساب رفض العملية (403) — الرقم قد لا يملك صلاحية الرفع",
+      hint: "جرّب: (①) أعد ربط الرقم، (②) تأكد أن الحساب غير مقيّد، (③) جرّب فيديو أصغر.",
+    };
+  }
+  if (status === 429 || /rate|too many/i.test(msg)) {
+    return {
+      code: "rate-429", likelyFixable: true,
+      ar: "واتساب يخنق الطلبات (429) — محاولات رفع كثيرة متتابعة",
+      hint: "انتظر دقائق ثم أعد المحاولة. البوت سيعيد تلقائياً.",
+    };
+  }
+  if (status >= 500 || /upload failed|internal server|service unavailable|503|502/i.test(msg)) {
+    return {
+      code: "upload-5xx", likelyFixable: true,
+      ar: `فشل رفع الوسيط إلى سيرفرات واتساب (${status || "5xx"})`,
+      hint: "غالباً مؤقت. البوت يعيد المحاولة تلقائياً. إن تكرر: تحقق من الاتصال وسجّل الرقم مجدداً.",
+    };
+  }
+
+  // ③ mimetype
+  if (/mimetype|media type|unsupported/i.test(msg)) {
+    return {
+      code: "mimetype", likelyFixable: false,
+      ar: `نوع الملف غير مدعوم (${mime || "غير معروف"})`,
+      hint: "حوّل الفيديو إلى MP4 (H.264) أو الصورة إلى JPG ثم أعد الإرسال.",
+    };
+  }
+
+  // ④ انتهت صلاحية رابط الوسيط (شائع جداً في القنوات)
+  if (/media.*expired|not found|404|no.*url|empty media key/i.test(msg)) {
+    return {
+      code: "expired", likelyFixable: true,
+      ar: "انتهت صلاحية رابط الوسيط أو المفتاح مفقود",
+      hint: "رابط وسائط القنوات ينتهي بسرعة. البوت يعيد التنزيل تلقائياً الآن — إن تكرر فالرسالة قديمة.",
+    };
+  }
+
+  // ⑤ مكتبة معالجة غائبة
+  if (/No image processing library|sharp|jimp/i.test(msg)) {
+    return {
+      code: "no-image-lib", likelyFixable: false,
+      ar: "مكتبة معالجة الصور غير متاحة",
+      hint: "أعد تثبيت التبعيات (النظام يُصلحها تلقائياً عند الإقلاع).",
+    };
+  }
+
+  return {
+    code: "unknown", likelyFixable: true,
+    ar: msg.slice(0, 160) || "سبب غير معروف",
+    hint: "أعد المحاولة. إن تكرر أرسل هذه الرسالة للمطوّر.",
+  };
 }
 
 // ─── تسجيل قناة من رسالة واتساب واردة ───────────────────────────
