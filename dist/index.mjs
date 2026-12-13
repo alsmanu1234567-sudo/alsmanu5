@@ -306576,19 +306576,41 @@ function createDevDiagService() {
 
         try {
           if (variant === "template") {
-            const content = { templateMessage: { hydratedFourRowTemplate: {
-              hydratedContentText: "🧩 أزرار أفقية — اختبار",
-              hydratedFooterText: "templateMessage",
+            // [BTN-PROBE v8.99.23] 🔑 ثلاثة فروق عن محاولتي الفاشلة — من
+            // كود zq_baileys_helper (helpers/buttons.js:1004-1023):
+            //  ① fourRowTemplate **و** hydratedTemplate **معاً** (لا واحدة)
+            //  ② عقدة biz عارية attrs:{} — لا interactive/native_flow داخلها
+            //  ③ messageId + timestamp صريحان من generateMessageIDV2
+            const hyd = {
+              hydratedContentText: "🧩 أزرار أفقية — محاولة 3",
+              hydratedFooterText: "fourRow+hydrated",
               hydratedButtons: [
-                { index: 0, quickReplyButton: { displayText: "نعم", id: "yes" } },
-                { index: 1, quickReplyButton: { displayText: "لا", id: "no" } },
+                { index: 1, quickReplyButton: { displayText: "نعم", id: "yes" } },
+                { index: 2, quickReplyButton: { displayText: "لا", id: "no" } },
               ],
               templateId: "PROBE_" + Date.now().toString(36),
-              maskLinkedDevices: false,
-            } } };
-            const gen = generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
+            };
+            const content = {
+              templateMessage: {
+                fourRowTemplate: hyd,
+                hydratedTemplate: hyd,
+              },
+            };
+            const userJid = sock.user?.id;
+            const gen = generateWAMessageFromContent(jid, content, {
+              logger: sock.logger,
+              userJid,
+              messageId: lib.generateMessageIDV2 ? lib.generateMessageIDV2(userJid) : undefined,
+              timestamp: new Date(),
+            });
             sentId = gen.key.id;
-            await sock.relayMessage(jid, gen.message, { messageId: sentId });
+            await sock.relayMessage(jid, gen.message, {
+              messageId: sentId,
+              additionalNodes: [
+                { tag: "biz", attrs: {} },
+                { tag: "bot", attrs: { biz_bot: "1" } },
+              ],
+            });
           } else if (variant === "interactive" || variant === "native") {
             // الأزرار الحديثة — الشكل الذي نعرف أنه يعمل، للمقارنة
             const I = proto.Message.InteractiveMessage;
