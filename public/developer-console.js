@@ -2,7 +2,7 @@
  'use strict';let token=location.hash.slice(1);history.replaceState(null,'',location.pathname);let overview=null,page='home',repo='',path='',branch='',file=null;const view=document.getElementById('view'),title=document.getElementById('title');const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const el=id=>document.getElementById(id);const v=id=>el(id)?.value||'';
  const api=async(path,body)=>{const r=await fetch('/api/developer/'+path,{method:body?'POST':'GET',headers:{'x-developer-token':token,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});const data=await r.json();if(!r.ok)throw Error(data.error||'فشل الطلب');return data};
  async function action(button,fn){if(button)button.disabled=true;try{await fn()}catch(e){alert(e.message)}finally{if(button)button.disabled=false}}
- function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين',medialib:'مكتبة التنزيل',vault:'خزنة الجلسات'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();if(p==='medialib')return medialib();if(p==='vault')return vault();shell()}
+ function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',cleanup:'🧹 التنظيف',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين',medialib:'مكتبة التنزيل',vault:'خزنة الجلسات'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='cleanup')return cleanup();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();if(p==='medialib')return medialib();if(p==='vault')return vault();shell()}
  function home(){const st=overview.stats||{},w=st.workers||{};view.innerHTML=`<div class="hero"><h2>أهلاً بك في مركز القيادة ✦</h2><p>إدارة منفصلة للمطوّر فقط. افتح GitHub، راجع الملفات، اسأل مساعد الكود أو شغّل أمرك في الشِل.</p></div><div class="grid"><div class="card"><div class="label">المستخدمون</div><div class="metric">${esc(st.users)}</div><div class="note">إجمالي الحسابات</div></div><div class="card"><div class="label">Workers النشطة</div><div class="metric">${esc(w.running??'—')}</div><div class="note">من نظام البوت</div></div><div class="card"><div class="label">ذاكرة العملية</div><div class="metric">${esc(st.memoryMB)} <small>MB</small></div></div><div class="card"><div class="label">GitHub</div><div class="metric">${overview.githubConfigured?'متصل':'غير مضبوط'}</div><div class="note">التوكن لا يُعرض في المتصفح</div></div></div><div class="card"><h3>✦ نموذج مساعد الكود</h3><div class="note">يستخدم النموذج الحالي من قسم الذكاء: ${esc(overview.model)}. المساعد يقترح ولا يحفظ أي ملف تلقائياً.</div></div>`}
  async function users(){view.innerHTML=`<section class="card"><h2>♙ المستخدمون</h2><div class="note">البحث بالاسم أو المعرّف. يمكنك تعديل النقاط والفئة أو الحظر؛ لا تُعرض مفاتيح أو بيانات جلسات.</div><div class="row"><input class="grow" id="user-search" placeholder="ابحث عن مستخدم"><button class="primary" id="user-find">بحث</button></div><div id="user-list" class="list"></div></section>`;async function load(){const items=await api('users?q='+encodeURIComponent(v('user-search'))),box=el('user-list');box.replaceChildren();for(const u of items){const d=document.createElement('details');d.className='card';const summary=document.createElement('summary');summary.textContent=`${u.name||u.username||'مستخدم'} · ${u.id} · ${u.points} نقطة`;d.append(summary);const info=document.createElement('p');info.className='note';info.textContent=`الفئة: ${u.tier} · الأرقام: ${u.numbers} · ${u.banned?'محظور':'نشط'}`;d.append(info);const amount=document.createElement('input');amount.type='number';amount.placeholder='النقاط: قيمة موجبة للإضافة أو سالبة للخصم';d.append(amount);const row=document.createElement('div');row.className='row';const points=document.createElement('button');points.className='secondary';points.textContent='تعديل النقاط';points.onclick=()=>action(points,async()=>{if(!confirm('تعديل نقاط هذا المستخدم؟'))return;await api('users',{id:u.id,action:'points',amount:Number(amount.value)});await load()});const tier=document.createElement('select');for(const name of ['free','pro','promax','khariq','khariqpro','mizaj']){const opt=document.createElement('option');opt.value=name;opt.textContent=name;opt.selected=name===u.tier;tier.append(opt)}tier.style.width='auto';const tierBtn=document.createElement('button');tierBtn.className='secondary';tierBtn.textContent='تغيير الفئة';tierBtn.onclick=()=>action(tierBtn,async()=>{if(!confirm('تغيير فئة المستخدم؟'))return;await api('users',{id:u.id,action:'tier',tier:tier.value});await load()});const ban=document.createElement('button');ban.className='secondary';ban.textContent=u.banned?'إلغاء الحظر':'حظر';ban.onclick=()=>action(ban,async()=>{if(!confirm('تغيير حالة حظر المستخدم؟'))return;await api('users',{id:u.id,action:'ban',banned:!u.banned});await load()});row.append(points,tier,tierBtn,ban);d.append(row);box.append(d)}if(!items.length)box.textContent='لا توجد نتائج.'}el('user-find').onclick=e=>action(e.currentTarget,load);await load()}
  async function system(){view.innerHTML='<section class="card">جارٍ تحميل حالة النظام…</section>';try{const workers=await api('workers');if(page!=='system')return;view.innerHTML=`<section class="card"><h2>◉ النظام والعمال</h2><div class="note">حالة الاتصال كما يسجّلها البوت. إعادة الاتصال طلب وليست ضماناً لنجاحها.</div><div class="row"><button class="secondary" id="maintenance-on">تفعيل الصيانة</button><button class="secondary" id="maintenance-off">إيقاف الصيانة</button><button class="secondary" id="workers-refresh">تحديث</button></div><div id="worker-list" class="list"></div></section>`;for(const w of workers){const item=document.createElement('div');item.className='card';const label=document.createElement('div');label.textContent=`${w.userId} · ${w.status} · واتساب ${w.whatsappConnected?'متصل':'غير متصل'}`;item.append(label);const errors=document.createElement('div');errors.className='note';errors.textContent=(w.errors||[]).join(' | ');item.append(errors);const b=document.createElement('button');b.className='secondary';b.textContent='طلب إعادة الاتصال';b.onclick=()=>action(b,async()=>{if(!confirm('طلب إعادة الاتصال؟'))return;const result=await api('workers/restart',{id:w.userId});alert(result.message)});item.append(b);el('worker-list').append(item)}el('maintenance-on').onclick=e=>action(e.currentTarget,async()=>{if(confirm('تفعيل الصيانة؟')){await api('maintenance',{enabled:true});alert('تم تفعيل الصيانة في الذاكرة')}});el('maintenance-off').onclick=e=>action(e.currentTarget,async()=>{await api('maintenance',{enabled:false});alert('تم إيقاف الصيانة')});el('workers-refresh').onclick=()=>system()}catch(e){view.innerHTML=`<div class="card">${esc(e.message)}</div>`}}
@@ -369,6 +369,73 @@ async function vault(){
  });
  await load();
 }
+// ═══ [v8.99.8] 🧹 مركز التنظيف — يعرض الحجم القابل للتحرير ويحذف بضغطة ═══
+// لماذا وُجد: على الإنتاج تراكمت 1.56GB في نسخ احتياطية ووسائط مطوّر.
+// الحذف سابقاً كان يتطلب الشِل أو التنقل بين مئات الملفات. الآن: لقطة واحدة،
+// اختيار الأهداف، وكتابة «حذف» للتأكيد — مع حماية: لا يمسّ الجلسات ولا
+// قواعد التحويل ولا الأرقام، ويُبقي أحدث نسخة احتياطية دائماً.
+function cleanup(){
+  clearTimeout(diagTimer);
+  const fmt=b=>{const n=Number(b)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'};
+  view.innerHTML=`<section class="card"><h2>🧹 مركز التنظيف</h2>
+   <p class="note">هذه الملفات تتراكم بلا فائدة وتمتلئ القرص والذاكرة. حدّد ما تريد حذفه ثم اكتب <b>حذف</b> للتأكيد. الأحدث من كل نوع يُبقى دائماً.</p>
+   <div class="warn" style="margin:10px 0">🔒 لا يمسّ هذا القسم: الجلسات (wa-sessions) · قواعد التحويل (forward-rules.json) · الأرقام (numbers.json) · مفتاح المطوّر (dev-key.txt).</div>
+   <div class="row"><button class="primary" id="cl-refresh">↻ تحديث المقاييس</button><button class="secondary" id="cl-all">تحديد الكل</button></div>
+   <div id="cl-total" class="note" style="margin-top:12px">جارٍ القياس…</div>
+  </section>
+  <section class="card" id="cl-targets-card" style="display:none"><h3>الأهداف المتاحة</h3><div id="cl-targets" class="list"></div></section>
+  <section class="card" id="cl-confirm-card" style="display:none"><h3>تأكيد الحذف</h3>
+   <p class="note">اكتب كلمة <b>حذف</b> بالضبط في المربع ثم اضغط الزر الأحمر. لا يمكن التراجع.</p>
+   <input id="cl-confirm" placeholder="اكتب: حذف">
+   <div class="row" style="margin-top:10px"><button class="secondary" id="cl-exec">🗑 نفّذ الحذف</button></div>
+   <pre class="result hide" id="cl-result"></pre>
+  </section>`;
+
+  let data=null; const selected=new Set();
+
+  const render=()=>{
+    if(!data)return;
+    el('cl-total').innerHTML=`<b>الإجمالي الحالي:</b> ${fmt(data.totalBytes)} · ${data.totalFiles} ملف — <b style="color:#a6ffde">قابل للتحرير: ${fmt(data.freeableBytes)} (${data.freeableFiles} ملف)</b>`;
+    const box=el('cl-targets'); box.replaceChildren();
+    for(const t of data.targets){
+      const row=document.createElement('div'); row.className='card'; row.style.padding='13px'; row.style.cursor='pointer';
+      row.style.border=selected.has(t.id)?'1px solid #a6ffde':'1px solid #ffffff0b';
+      const head=document.createElement('div');
+      head.innerHTML=`<b>${t.icon} ${esc(t.label)}</b> <span class="note"> — ${fmt(t.bytes)} · ${t.files} ملف</span><br><span class="note">${esc(t.note||'')}</span>`;
+      row.append(head);
+      if(t.freeableBytes>0){const b=document.createElement('div');b.className='note';b.style.color='#a6ffde';b.style.marginTop='6px';b.textContent=`⬇ قابل للتحرير: ${fmt(t.freeableBytes)} (${t.freeableFiles} ملف)${t.keepLatest?` · يُبقى الأحدث (${t.keepLatest})`:''}`;row.append(b)}
+      else{const b=document.createElement('div');b.className='note';b.style.marginTop='6px';b.textContent='✅ لا شيء قابل للحذف هنا';row.append(b)}
+      row.onclick=()=>{if(selected.has(t.id))selected.delete(t.id);else if(t.freeableBytes>0)selected.add(t.id);render()};
+      box.prepend(row);
+    }
+    el('cl-targets-card').style.display='block';
+    el('cl-confirm-card').style.display=selected.size?'block':'none';
+  };
+
+  const load=async()=>{el('cl-total').textContent='جارٍ القياس…';data=await api('cleanup/overview');selected.clear();render()};
+
+  el('cl-refresh').onclick=e=>action(e.currentTarget,load);
+  el('cl-all').onclick=e=>action(e.currentTarget,async()=>{for(const t of data?.targets||[])if(t.freeableBytes>0)selected.add(t.id);render()});
+  el('cl-exec').onclick=e=>action(e.currentTarget,async()=>{
+    const confirmation=String(el('cl-confirm').value||'').trim();
+    if(confirmation!=='حذف'){alert('اكتب كلمة «حذف» بالضبط');return}
+    if(!selected.size){alert('حدّد هدفاً واحداً على الأقل');return}
+    if(!confirm(`حذف ${selected.size} نوع من الملفات نهائياً؟\n\nلا يمكن التراجع.`))return;
+    const out=el('cl-result'); out.classList.remove('hide'); out.textContent='جارٍ الحذف…';
+    try{
+      const r=await api('cleanup/purge',{ids:[...selected],confirmation});
+      const lines=[`✅ حُذف ${r.freedFiles} ملف — حُرِّر ${fmt(r.freedBytes)}`];
+      for(const x of r.results||[])lines.push(`  ${x.label}: ${x.removed} محذوف${x.failed?` · ${x.failed} فشل`:''}`);
+      if(r.results?.some(x=>x.errors?.length))lines.push('','ملاحظات:',...r.results.flatMap(x=>x.errors||[]).slice(0,10));
+      out.textContent=lines.join('\n');
+      el('cl-confirm').value='';
+      await load();
+    }catch(err){out.textContent='❌ '+err.message}
+  });
+
+  action(null,load);
+}
+
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.page));if(!token){view.innerHTML='<div class="card">افتح رابطاً جديداً من قسم المطور في البوت.</div>';return}api('overview').then(data=>{overview=data;show('home')}).catch(err=>{view.innerHTML=`<div class="card">${esc(err.message)}</div>`});
 
  // ═══ [SETTINGS-BACKUP] صفحة نسخ إعدادات المستخدمين (بدون بيانات شخصية) ═══

@@ -7,6 +7,8 @@ import {askCodeAI} from '../services/developer/code-ai.mjs';
 import {webappBaseUrl} from './webapp-auth.mjs';
 // [MEDIA-TOOLS v8.96.0] مكتبة التنزيل: تنزيل/فحص yt-dlp + ffmpeg من اللوحة مع لوق حي
 import * as mediaTools from '../services/developer/media-tools.mjs';
+// [v8.99.8] 🧹 مركز التنظيف — مقاييس وحذف آمن للملفات القابلة للحذف
+import * as cleanup from '../services/developer/cleanup.mjs';
 // [v8.97.8] 📦 خزنة الجلسات: نسخ كامل + استرداد آمن (تحقق قبل/بعد الكتابة،
 // لا حذف قبل النجاح، وبيانات المستخدم في مسار منفصل تماماً).
 import {createSessionRoutes} from './developer-session-routes.mjs';
@@ -125,6 +127,13 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
    try{res.end()}catch{}
   });
   app.get('/api/developer/media-lib/diagnostics',auth,guarded(async()=>mediaTools.diagnostics()));
+  // ═══ [v8.99.8] 🧹 مركز التنظيف ═══
+  // القياس: 1.56GB ملفات قابلة للحذف على الإنتاج (نسخ احتياطية + وسائط مطوّر).
+  // الآن: لقطة الأحجام ثم حذف آمن بضغطة — بلا شِل ولا تنقّل مجلداً مجلداً.
+  app.get('/api/developer/cleanup/overview',auth,guarded(async()=>cleanup.overview()));
+  app.post('/api/developer/cleanup/purge',auth,guarded(async req=>cleanup.purge({ids:req.body?.ids,confirmation:req.body?.confirmation})));
+  app.get('/api/developer/cleanup/targets',auth,guarded(async()=>cleanup.targetIds()));
+
   app.get('/api/developer/server-files',auth,guarded(async req=>serverFiles.list(req.query?.path||undefined)));
   app.get('/api/developer/server-file',auth,guarded(async req=>serverFiles.read(req.query?.path)));
   app.post('/api/developer/server-file/save',auth,guarded(async req=>serverFiles.save(req.body?.path,req.body?.content,req.body?.hash)));
