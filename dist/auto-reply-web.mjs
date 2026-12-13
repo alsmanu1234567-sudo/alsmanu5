@@ -1,4 +1,8 @@
 import {validateCarousel} from '../services/auto-reply-carousel.mjs';
+import {richTypeBuilder} from '../services/reply-rich-types.mjs';
+import {richType2Builder} from '../services/reply-rich-types2.mjs';
+import {richType3Builder} from '../services/reply-rich-types3.mjs';
+import {validatePollResult} from '../services/reply-poll-result.mjs';
 import {typingSettings,validateTypingSettings} from '../services/reply-typing.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -7,7 +11,23 @@ import { validateInteractiveConfig } from '../services/auto-reply-interactive.mj
 import { normalizeImageRef } from '../services/reply-media.mjs';
 import { listTemplates, applyTemplate as applyReplyTemplate } from '../services/reply-templates.mjs';
 
-const TYPES = new Set(['text','ai','reaction','rotating','morphing','xo','xo_ultra','xo_multi','ludo','button_quick','button_list','button_url','carousel','image','video','audio','document','sticker','code','html']);
+// [v8.99.17] ⚠️ السطر السابق كان 20 نوعاً فقط ⇒ أي نوع جديد يُرفض بـ
+// «نوع الرد غير مدعوم» (line 56) قبل أن يصل لأي منطق آخر. أُضيفت الخمسة عشر
+// الجديدة هنا — وهي **قائمة بيضاء أمنية**: نوع غير مذكور هنا لا يُحفظ أبداً.
+const TYPES = new Set([
+  // ── الأنواع الأصلية (20) ──
+  'text','ai','reaction','rotating','morphing','xo','xo_ultra','xo_multi','ludo',
+  'button_quick','button_list','button_url','carousel','image','video','audio',
+  'document','sticker','code','html',
+  // ── v8.99.13: الدفعة الأولى ──
+  'poll','contact','location','event','product',
+  // ── v8.99.14: الدفعة الثانية ──
+  'album','group_invite','ptv','share_phone','request_phone',
+  // ── v8.99.15: الدفعة الثالثة ──
+  'gif','voice_note','view_once','audio_once','video_msg',
+  // ── v8.99.16 ──
+  'poll_result',
+]);
 const MEDIA = new Set(['image','video','audio','document','sticker']);
 const STR = (v,max,name) => { const s=String(v ?? '').trim(); if(s.length>max) throw Error(`${name} طويل جداً`); return s; };
 const integer = (v,name) => { const n=Number(v || 0); if(!Number.isInteger(n)||n<0||n>100000) throw Error(`${name} غير صالح`);return n; };
@@ -75,6 +95,22 @@ export function validateWebReply(uid, input, existing = {}) {
     else { if(!replyContent.trim()) throw Error('الصق كود HTML أو اربط مشروع موقع'); if(replyContent.length>200000) throw Error('كود HTML أكبر من 200 كيلوبايت'); }
   }
   if(MEDIA.has(replyType) && !(existing.replyType===replyType && existing.replyContent===replyContent)) localMedia(uid,replyContent);
+  // [v8.99.17] حماية أمنية للأنواع الجديدة التي تحمل مسارات محلية:
+  // كل ref يبدأ بـ local: يجب أن يكون داخل مجلد المستخدم — وإلا يمكن
+  // لحساب قراءة ملفات حساب آخر عبر إرسال الرد. نفس فحص MEDIA أعلاه.
+  if (['gif','voice_note','view_once','audio_once','video_msg','ptv','product'].includes(replyType)) {
+    let cfgLocal = null;
+    try { cfgLocal = JSON.parse(replyContent || '{}'); } catch { cfgLocal = null; }
+    const ref = cfgLocal?.ref || cfgLocal?.imageRef || cfgLocal?.imageLocal || '';
+    if (typeof ref === 'string' && ref.startsWith('local:')) localMedia(uid, ref);
+  }
+  if (replyType === 'album') {
+    let cfgAlbum = null;
+    try { cfgAlbum = JSON.parse(replyContent || '{}'); } catch { cfgAlbum = null; }
+    for (const item of (cfgAlbum?.items || [])) {
+      if (typeof item?.ref === 'string' && item.ref.startsWith('local:')) localMedia(uid, item.ref);
+    }
+  }
   if(['text','reaction','morphing'].includes(replyType) && !replyContent) throw Error('أدخل محتوى الرد');
   if(replyType==='rotating') {
     rotatingMessages=(Array.isArray(input.rotatingMessages)?input.rotatingMessages:String(input.rotatingMessages||'').split('\n')).map(x=>STR(x,4000,'النص المتناوب')).filter(Boolean);
@@ -86,6 +122,33 @@ export function validateWebReply(uid, input, existing = {}) {
   }
   if(replyType.startsWith('button_')) validateInteractiveConfig(replyType,replyContent);
   if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent); }
+  // ═══ [v8.99.17] التحقق من الأنواع الخمسة عشر الجديدة عند الحفظ ═══
+  // السبب: كان كل نوع جديد يُرفض بـ 400 «نوع الرد غير مدعوم» لأن TYPES لم
+  // تُحدَّث. الآن تُقبل، لكن يجب التحقق من محتواها قبل تخزينها — وإلا فشل
+  // الإرسال لاحقاً وقت التشغيل بدل وقت الحفظ (تجربة أسوأ بكثير).
+  // المبدأ: نُعيد استخدام نفس دوال validate التي يستخدمها المحرّك ⇒ مصدر
+  // حقيقة واحد، لا نسخة ثانية قد تنحرف.
+  {
+    const richBuilders = [
+      richTypeBuilder(replyType),        // poll · contact · location · event · product
+      richTypeBuilder ? richType2Builder(replyType) : null, // album · group_invite · ptv · share_phone · request_phone
+      richType3Builder(replyType),       // gif · voice_note · view_once · audio_once · video_msg
+    ].filter(Boolean);
+    if (richBuilders.length) {
+      let cfg = {};
+      try {
+        richBuilders[0].validate(replyContent);
+      } catch (e) {
+        throw Error(e?.message || 'بيانات الرد غير صالحة');
+      }
+      // تطبيع JSON — نُخزّن نصاً مُعاد توليده لا النص الخام
+      try { cfg = JSON.parse(replyContent || '{}'); } catch { cfg = {}; }
+      replyContent = JSON.stringify(cfg);
+    }
+    if (replyType === 'poll_result') {
+      try { validatePollResult(replyContent); } catch (e) { throw Error(e?.message || 'بيانات نتيجة التصويت غير صالحة'); }
+    }
+  }
   // ═══ [v8.98.9] 🚫 استثناء مجموعات/أشخاص من الرد ═══
   // الميزة كانت موجودة في المحرّك (services/auto-reply-routing.isBlockedConversation)
   // وفي تيليجرام، لكنها **غائبة تماماً من الويب آب** ⇒ «ضغطت استثناء فلم تجيء القائمة».
