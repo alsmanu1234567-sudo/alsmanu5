@@ -11,7 +11,7 @@
  * [MULTI-STEP] كل زر يقدر يفتح خطوة تالية داخل نفس الرد (قوائم متداخلة بلا حدود عملية).
  */
 import { quickReply, listButton, urlButton, copyButton, callButton, sendInteractive } from './interactive.js';
-import { messageParamsFromContent } from './button-layout.mjs';
+import { wantsTemplateLayout, buildTemplateMessage } from './button-template.mjs';
 
 export const ENTRY_TYPES = ['quick', 'url', 'copy', 'call'];
 const MAX_ENTRIES = 10;
@@ -163,8 +163,8 @@ export function makeInteractiveMessage(rule, { stepKey = null, footer = '' } = {
     text: block.text, buttons,
     footer: String(footer || defaultFooter).slice(0, 60),
     ...(imageRef ? { imageRef } : {}),
-    // [BUTTON-LAYOUT v8.99.18] 🎛️ شكل الأزرار — يُقرأ من replyContent
-    messageParams: messageParamsFromContent(rule.replyContent),
+    // [BUTTON-TEMPLATE v8.99.19] 🧩 هل يطلب الشكل الأفقي القديم؟
+    useTemplate: wantsTemplateLayout(rule.replyContent),
   };
 }
 
@@ -224,4 +224,74 @@ export function formatInteractiveFallback(rule, { stepKey = null } = {}) {
   if (!block) return config.text;
   const lines = block.entries.map((entry) => `${entry.label}: ${entry.type === 'quick' ? entry.value : entry.value}`);
   return block.text + '\n\n' + lines.join('\n');
+}
+
+// ═══ [BUTTON-TEMPLATE v8.99.19] 🧩 إرسال بأزرار صغيرة أفقية ═══
+// templateMessage لا يعرفه generateWAMessageContent ⇒ نبني الكائن وندفعه
+// بـ relayMessage داخل نفس الغلاف الذي أثبته الكاروسيل (v8.99.12):
+//   viewOnceMessage → viewOnceMessageV2 → مباشرة
+// مع عقد biz + bot التي يطلبها واتساب لرسائل الأزرار.
+// البنية نفسها تحقّقنا منها بـ protobuf الحقيقي: encode→decode يحفظ
+// hydratedContentText/hydratedTitleText/hydratedFooterText/hydratedButtons.
+function _tplBizNode(flowName = 'quick_reply') {
+  const name = ['quick_reply', 'cta_url', 'cta_copy', 'cta_call', 'single_select'].includes(flowName)
+    ? flowName : 'quick_reply';
+  return {
+    tag: 'biz',
+    attrs: { actual_actors: '2', host_storage: '2', privacy_mode_ts: String(Math.floor(Date.now() / 1000)) },
+    content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name } }] }],
+  };
+}
+function _tplNodes(jid, flowName) {
+  const nodes = [_tplBizNode(flowName)];
+  if (!String(jid).endsWith('@g.us')) nodes.unshift({ tag: 'bot', attrs: { biz_bot: '1' } });
+  return nodes;
+}
+function _tplWrap(strategy, templateMessage) {
+  if (strategy === 'direct') return { templateMessage };
+  return {
+    [strategy]: {
+      message: {
+        messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+        templateMessage,
+      },
+    },
+  };
+}
+
+/**
+ * يرسل ردّ الأزرار بالشكل الأفقي القديم (حتى 3 أزرار صغيرة في صف).
+ * يجرّب ثلاثة أغلفة ثم يرمي ليستخدم المستدعي البديل النصي.
+ */
+export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null } = {}) {
+  if (typeof sock?.relayMessage !== 'function') throw new Error('الجلسة لا تدعم الأزرار الأفقية');
+  const cfg = JSON.parse(rule.replyContent || '{}');
+  const built = buildTemplateMessage({
+    text: cfg.text,
+    title: String(cfg.footer || '').slice(0, 60),
+    footer: '',
+    buttons: cfg.entries || [],
+  });
+  const templateMessage = built.templateMessage;
+  const firstFlow = (cfg.entries || []).some((e) => String(e?.type || '').toLowerCase() === 'url') ? 'cta_url' : 'quick_reply';
+
+  const lib = baileys || await import('@whiskeysockets/baileys');
+  const { generateWAMessageFromContent } = lib;
+  if (typeof generateWAMessageFromContent !== 'function') throw new Error('مكتبة واتساب لا تدعم الأزرار الأفقية');
+
+  const errors = [];
+  for (const strategy of ['viewOnceMessage', 'viewOnceMessageV2', 'direct']) {
+    try {
+      const generated = generateWAMessageFromContent(chatId, _tplWrap(strategy, templateMessage), { userJid: sock.user?.id });
+      if (!generated?.key?.id || !generated?.message) throw new Error('تعذر بناء رسالة الأزرار');
+      await sock.relayMessage(chatId, generated.message, {
+        messageId: generated.key.id,
+        additionalNodes: _tplNodes(chatId, firstFlow),
+      });
+      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length };
+    } catch (error) {
+      errors.push(`${strategy}: ${String(error?.message || error).slice(0, 140)}`);
+    }
+  }
+  throw new Error('فشل إرسال الأزرار الأفقية — ' + errors.join(' | '));
 }

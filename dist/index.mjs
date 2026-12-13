@@ -23,7 +23,8 @@ import {deleteSentMessages} from '../services/fast-message-delete.mjs';
 import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isMessageProcessingPaused,getProcessingDiagnostics,clearMessageCutoff} from '../engine/message-cutoff.mjs';
 import {evaluateIncoming} from '../services/messages-settings.mjs';
 import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
-import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
+import { sendInteractiveAutoReply, sendTemplateAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
+import { wantsTemplateLayout } from '../services/button-template.mjs';
 import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger, isBlockedConversation } from '../services/auto-reply-routing.mjs';
@@ -298027,6 +298028,20 @@ function registerMessageHandler(sock, userId) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
           if (_btnRef) { try { _btnImage = (await _readReplyImage(userId, _btnRef))?.buffer || null; } catch (e) { logger.warn({ e }, 'Interactive reply image skipped'); } }
+          // ═══ [BUTTON-TEMPLATE v8.99.19] 🧩 أزرار صغيرة أفقية (حتى 3) ═══
+          // ما حُذف: bottom_sheet.in_thread_buttons_limit كان يوهم بضبط
+          // شكل الأزرار الحديثة — يخص single_select فقط والأزرار عمودية.
+          // الشكل الأفقي الحقيقي = templateMessage.hydratedFourRowTemplate
+          // (بنية تحقّقنا منها بـ protobuf: encode→decode يحفظ كل الحقول).
+          if (wantsTemplateLayout(reply.replyContent)) {
+            try {
+              await sendTemplateAutoReply(sock, jid, reply);
+            } catch (err) {
+              logger.error({ err }, 'Template buttons failed');
+              try { await sock.sendMessage(jid, { text: formatInteractiveFallback(reply) }); } catch {}
+            }
+            break;
+          }
           try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
           catch (err) { logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
           break;
