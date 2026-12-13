@@ -194,8 +194,9 @@ export async function sendInteractive(sock, chatId, options = {}) {
           buttonParamsJson: button.buttonParamsJson,
         })
       ),
-      // [BUTTON-LAYOUT v8.99.18] 🎛️ كان "{}" ثابتاً ⇒ شكل واتساب الافتراضي
-      // فقط (زرّان صغيران). الآن يُبنى من options.messageParams.
+      // [BUTTON-LAYOUT v8.99.20] 🎛️ أُعيد بعد حذفه خطأً في v8.99.19.
+      // يضبط في أي ورقة سفلية تظهر خيارات single_select — تحكم حقيقي
+      // ومثبت: في_الورقة/compact/split/stacked/sheet.
       messageParamsJson: options.messageParams || "{}",
       messageVersion: 1,
     }),

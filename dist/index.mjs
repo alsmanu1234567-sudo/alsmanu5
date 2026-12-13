@@ -298033,14 +298033,19 @@ function registerMessageHandler(sock, userId) {
           // شكل الأزرار الحديثة — يخص single_select فقط والأزرار عمودية.
           // الشكل الأفقي الحقيقي = templateMessage.hydratedFourRowTemplate
           // (بنية تحقّقنا منها بـ protobuf: encode→decode يحفظ كل الحقول).
+          // [BUTTON-TEMPLATE v8.99.20] 🔴 لا نثق في relayMessage وحدها —
+          // sendTemplateAutoReply تنتظر إقرار الخادم وترمي إن لم يصل.
+          // السلسلة: أفقي ← حديث ← نصي. المستخدم **لن يبقى بلا رد**.
           if (wantsTemplateLayout(reply.replyContent)) {
+            let _tplOk = false;
             try {
               await sendTemplateAutoReply(sock, jid, reply);
+              _tplOk = true;
             } catch (err) {
-              logger.error({ err }, 'Template buttons failed');
-              try { await sock.sendMessage(jid, { text: formatInteractiveFallback(reply) }); } catch {}
+              logger.warn({ err }, 'Template buttons failed — falling back to modern buttons');
             }
-            break;
+            if (_tplOk) break;
+            // ← يسقط إلى الأزرار الحديثة أدناه (لا break هنا)
           }
           try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
           catch (err) { logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }

@@ -551,12 +551,18 @@
     // [POLL-RESULT] إضافة/حذف خيار
     // [BUTTON-LAYOUT v8.99.18] 🎛️ تمييز الشكل المختار + تحديث المعاينة
     document.addEventListener('change',(ev)=>{
-      if(ev.target.name==='arBtnStyle'){
+      if(['arBtnStyle','arBtnKind'].includes(ev.target.name)){
         document.querySelectorAll('.bl-opt').forEach(el=>el.classList.toggle('bl-on',el.getAttribute('data-bl')===ev.target.value));
-        // إعادة رسم النموذج لأن التحذير يظهر/يختفي حسب النوع
-        try{openEditor(editing||{replyType:$('arType')?.value||'text',replyContent:$('arContent')?.value||''})}catch{}
+        // إعادة رسم النموذج: التخطيط يظهر/يختفي حسب النوع
+        if(ev.target.name==='arBtnKind'){
+          const cur={...editing,replyType:$('arType')?.value||'text'};
+          let c={};try{c=JSON.parse($('arContent')?.value||'{}')}catch{}
+          cur.replyContent=JSON.stringify({...c,...(ev.target.value==='template'?{buttonStyle:'template'}:{buttonStyle:undefined})});
+          try{openEditor(cur)}catch{}
+        }
         try{refreshPreview()}catch{}
       }
+      if(ev.target.id==='arBtnDividers'){try{refreshPreview()}catch{}}
     });
     click('arAddPrOpt',()=>{
       const box=$('arPrOpts'); if(!box)return;
@@ -1034,23 +1040,32 @@
     if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
     if(type==='rotating')return area('arRotating','الرسائل المتناوبة',(r.rotatingMessages||[]).join('\n'),'رسالة واحدة في كل سطر، وتُرسل بالتتابع.');
     if(type==='morphing')return area('arContent','النص الأولي',r.replyContent||'')+area('arMorph','التعديلات',(r.morphEdits||[]).map(x=>`${x.delaySeconds}|${x.text}`).join('\n'),'كل سطر: الثواني|النص الجديد');
-    // ═══ [BUTTON-TEMPLATE v8.99.19] 🎛️ شكل الأزرار — صادق هذه المرة ═══
-    // ⛔ ما حُذف: bottom_sheet.in_thread_buttons_limit في v8.99.18 كان
-    //    يوهم بضبط «شكل» الأزرار الحديثة. الحقيقة: هذا الحقل يخص زر
-    //    single_select في الورقة السفلية فقط، وأزرار nativeFlowMessage
-    //    تُعرض عمودية دائماً — لا يمكن جعلها أفقية.
-    // ✅ البديل الحقيقي: رسالة قالب قديمة (templateMessage.hydratedFourRowTemplate)
-    //    تُعرض بأزرار صغيرة أفقية جنب بعض (حتى 3) — وهذا ما أثبتناه
-    //    باختبار protobuf حقيقي (encode→decode يحفظ كل الحقول).
+    // ═══ [BUTTON-LAYOUT v8.99.20] 🎛️ نوع الرسالة + ورقة الخيارات ═══
+    // أُعيد bottom_sheet بعد حذفه خطأً في v8.99.19. له فائدتان حقيقيتان:
+    //   ① يتحكم في ورقة single_select السفلية
+    //   ② يجعل الأزرار تظهر **عمودية كاملة** بدل صغيرة مضغوطة على بعض
+    //      الأجهزة — تحكم محسوس في المظهر.
+    // والأزرار الأفقية الحقيقية خيار منفصل تماماً (قالب قديم).
     function buttonLayoutField(cfg){
       const isTpl = cfg.buttonStyle === 'template';
+      const style = isTpl ? 'modern' : (cfg.buttonStyle || 'auto');
+      const layoutOpts = [
+        ['auto','🎲 افتراضي','بلا تدخّل — كما يقرّره واتساب'],
+        ['compact','⬇️ كاملة العرض','أزرار كبيرة واضحة'],
+        ['split','⚌ مضغوطة','أزرار صغيرة (حتى 10 في صف)'],
+        ['sheet','⬒ في ورقة سفلية','بلا أزرار في الفقاعة'],
+      ];
       return `<div class="ar-field"><span>🧩 نوع رسالة الأزرار</span>`+
         `<div class="bl-grid">`+
-        `<label class="bl-opt${!isTpl?' bl-on':''}" data-bl="modern"><input type="radio" name="arBtnStyle" value="modern" ${!isTpl?'checked':''}><b>⬇️ أزرار حديثة</b><small>عمودية كاملة العرض · حتى 10 · يدعم القوائم والخطوات</small></label>`+
-        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnStyle" value="template" ${isTpl?'checked':''}><b>⚌ أزرار صغيرة أفقية</b><small>جنب بعض في صف واحد · حتى 3 · شكل واتساب القديم</small></label>`+
+        `<label class="bl-opt${!isTpl?' bl-on':''}" data-bl="modern"><input type="radio" name="arBtnKind" value="modern" ${!isTpl?'checked':''}><b>⬇️ أزرار حديثة</b><small>حتى 10 · قوائم وخطوات · موصى بها</small></label>`+
+        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnKind" value="template" ${isTpl?'checked':''}><b>⚌ أزرار صغيرة أفقية</b><small>جنب بعض في صف · حتى 3 · شكل قديم</small></label>`+
         `</div></div>`+
-        (isTpl?`<div class="ar-note">⚠️ <b>الأزرار الأفقية شكل قديم من واتساب:</b> يُعرض جيداً على أندرويد وأغلب الأجهزة، وقد يختلف قليلاً على iOS. الأزرار لا تفتح خطوات (steps) في هذا الوضع.</div>`:'')+
-        `<div class="ar-note">💡 «جنب بعض» يعني صف أفقي. واتساب الحديث <b>لا يسمح</b> بجعل الأزرار الحديثة أفقية — هذا قيد المنصة لا عندنا. للشكل الأفقي اختر «أزرار صغيرة أفقية».</div>`;
+        (isTpl
+          ? `<div class="ar-note">⚠️ <b>شكل قديم من واتساب:</b> قد يختلف على iOS. <b>ولا يفتح خطوات.</b><br>🛡️ إن رفضه الخادم سنُرسل الأزرار الحديثة تلقائياً — <b>لن تبقى بلا رد</b>.</div>`
+          : `<div class="ar-field"><span>📐 تخطيط الأزرار الحديثة</span>`+
+            `<div class="bl-grid">${layoutOpts.map(([v,t,d])=>`<label class="bl-opt${style===v?' bl-on':''}" data-bl="${v}"><input type="radio" name="arBtnStyle" value="${v}" ${style===v?'checked':''}><b>${t}</b><small>${d}</small></label>`).join('')}</div>`+
+            `<label class="ar-field ar-inline"><input id="arBtnDividers" type="checkbox" ${cfg.dividerIndices?'checked':''}><span>فواصل بين الأزرار</span></label></div>`+
+            `<div class="ar-note">💡 «مضغوطة» تعني أزراراً صغيرة متجاورة — لا تجعلها أفقية تماماً؛ واتساب الحديث يمنع ذلك. للأفقي الحقيقي اختر «أزرار صغيرة أفقية» أعلاه.</div>`);
     }
     if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind)+buttonLayoutField(cfg)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
     const withImage=['text','ai'].includes(type)?imagePickerField(r.imageRef,{title:'صورة مع الرد (اختياري)'}):'';
@@ -1394,9 +1409,14 @@
         payload.replyContent=JSON.stringify({name,options,quiz:($('arPrType')?.value||'0')==='1'});
       }
       if(type.startsWith('button_')){
-        // [BUTTON-TEMPLATE v8.99.19] 🧩 نوع رسالة الأزرار
-        const btnStyle=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'modern';
-        Object.assign(payload, btnStyle==='template'?{buttonStyle:'template'}:{});
+        // [BUTTON-LAYOUT v8.99.20] 🧩 نوع الرسالة + التخطيط
+        const btnKind=document.querySelector('input[name="arBtnKind"]:checked')?.value||'modern';
+        const btnStyle=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';
+        Object.assign(payload,{
+          ...(btnKind==='template'?{buttonStyle:'template'}:{}),
+          ...(btnKind==='modern'&&btnStyle!=='auto'?{buttonStyle:btnStyle}:{}),
+          ...(btnKind==='modern'&&$('arBtnDividers')?.checked?{dividerIndices:true}:{}),
+        });
         const entries=readBtnRows().map(x=>({label:x.label,value:x.value,type:x.type||'quick',...(x.next?{next:x.next}:{})}));
         if(!entries.length)throw Error('أضف زراً واحداً على الأقل');
         if(type==='button_url'&&entries.some(x=>x.type==='url'&&!/^https?:\/\//i.test(x.value)))throw Error('أزرار الروابط تحتاج رابطاً يبدأ بـ https://');
@@ -1404,7 +1424,7 @@
         if(Object.values(steps).some(s=>!s.text))throw Error('اكتب نص كل خطوة');
         // [BUTTON-TEMPLATE v8.99.19]
         payload.replyContent=JSON.stringify({...payload,text:$('arButtonBody').value.trim(),entries,...(Object.keys(steps).length?{steps}:{})});
-        delete payload.buttonStyle;
+        delete payload.buttonStyle; delete payload.dividerIndices;
       }
       // [REPLY-IMAGE] صورة اختيارية مع أي رد نصي أو أزرار
       if(['text','ai','button_quick','button_url','button_list'].includes(type)){

@@ -12,6 +12,7 @@
  */
 import { quickReply, listButton, urlButton, copyButton, callButton, sendInteractive } from './interactive.js';
 import { wantsTemplateLayout, buildTemplateMessage } from './button-template.mjs';
+import { messageParamsFromContent } from './button-layout.mjs';
 
 export const ENTRY_TYPES = ['quick', 'url', 'copy', 'call'];
 const MAX_ENTRIES = 10;
@@ -165,6 +166,8 @@ export function makeInteractiveMessage(rule, { stepKey = null, footer = '' } = {
     ...(imageRef ? { imageRef } : {}),
     // [BUTTON-TEMPLATE v8.99.19] 🧩 هل يطلب الشكل الأفقي القديم؟
     useTemplate: wantsTemplateLayout(rule.replyContent),
+    // [BUTTON-LAYOUT v8.99.20] 🎛️ ورقة الخيارات — أُعيد بعد حذفه خطأً
+    messageParams: messageParamsFromContent(rule.replyContent),
   };
 }
 
@@ -226,13 +229,14 @@ export function formatInteractiveFallback(rule, { stepKey = null } = {}) {
   return block.text + '\n\n' + lines.join('\n');
 }
 
-// ═══ [BUTTON-TEMPLATE v8.99.19] 🧩 إرسال بأزرار صغيرة أفقية ═══
-// templateMessage لا يعرفه generateWAMessageContent ⇒ نبني الكائن وندفعه
-// بـ relayMessage داخل نفس الغلاف الذي أثبته الكاروسيل (v8.99.12):
-//   viewOnceMessage → viewOnceMessageV2 → مباشرة
-// مع عقد biz + bot التي يطلبها واتساب لرسائل الأزرار.
-// البنية نفسها تحقّقنا منها بـ protobuf الحقيقي: encode→decode يحفظ
-// hydratedContentText/hydratedTitleText/hydratedFooterText/hydratedButtons.
+// ═══ [BUTTON-TEMPLATE v8.99.20] 🧩 أزرار أفقية + 🔴 إقرار حقيقي بالإرسال ═══
+// ⛔ الدرس من v8.99.19: relayMessage **لا تنتظر رد الخادم** — ترى
+//    dist/index.mjs:13192456 «await sendNode(stanza)» ثم تعود. أي أن
+//    الخادم قد يرفض الرسالة ويعود الإرسال «ناجحاً» ⇒ لا استثناء ⇒
+//    لا بديل نصي ⇒ المستخدم يرى «لم يأتِ أي رد».
+// ✅ الحل: نُرسل ثم **ننتظر إقراراً فعلياً** (message-receipt/ack).
+//    بلا إقرار خلال 6 ثوانٍ ⇒ نعتبر الإرسال فاشلاً ونرمي ⇒ يسقط إلى
+//    الأزرار الحديثة ⇒ ثم البديل النصي. المستخدم **لن يبقى بلا رد أبداً**.
 function _tplBizNode(flowName = 'quick_reply') {
   const name = ['quick_reply', 'cta_url', 'cta_copy', 'cta_call', 'single_select'].includes(flowName)
     ? flowName : 'quick_reply';
@@ -260,10 +264,42 @@ function _tplWrap(strategy, templateMessage) {
 }
 
 /**
- * يرسل ردّ الأزرار بالشكل الأفقي القديم (حتى 3 أزرار صغيرة في صف).
- * يجرّب ثلاثة أغلفة ثم يرمي ليستخدم المستدعي البديل النصي.
+ * ينتظر إقراراً فعلياً من الخادم لمدة محددة.
+ * يعود true إن وصل أي ack/receipt للرسالة.
  */
-export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null } = {}) {
+function _awaitAck(sock, messageId, ms = 6000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (!done) { done = true; cleanup(); resolve(ok); } };
+    const onUpdate = (updates) => {
+      for (const u of (Array.isArray(updates) ? updates : [updates])) {
+        if (!u) continue;
+        const id = u.key?.id;
+        if (id && id === messageId) return finish(true);
+      }
+    };
+    const onReceipt = (receipts) => {
+      for (const r of (Array.isArray(receipts) ? receipts : [receipts])) {
+        if (!r) continue;
+        if (r.key?.id === messageId) return finish(true);
+      }
+    };
+    const cleanup = () => {
+      try { sock.ev?.off?.('messages.update', onUpdate); } catch {}
+      try { sock.ev?.off?.('message-receipt.update', onReceipt); } catch {}
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => finish(false), ms);
+    try { sock.ev?.on?.('messages.update', onUpdate); } catch {}
+    try { sock.ev?.on?.('message-receipt.update', onReceipt); } catch {}
+  });
+}
+
+/**
+ * يرسل الأزرار الأفقية (حتى 3) — ويؤكّد الوصول بإقرار الخادم.
+ * يرمي عند أول فشل مؤكَّد ⇒ المستدعي يسقط إلى الأزرار الحديثة.
+ */
+export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null, ackTimeout = 6000 } = {}) {
   if (typeof sock?.relayMessage !== 'function') throw new Error('الجلسة لا تدعم الأزرار الأفقية');
   const cfg = JSON.parse(rule.replyContent || '{}');
   const built = buildTemplateMessage({
@@ -272,26 +308,31 @@ export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null
     footer: '',
     buttons: cfg.entries || [],
   });
-  const templateMessage = built.templateMessage;
-  const firstFlow = (cfg.entries || []).some((e) => String(e?.type || '').toLowerCase() === 'url') ? 'cta_url' : 'quick_reply';
-
   const lib = baileys || await import('@whiskeysockets/baileys');
   const { generateWAMessageFromContent } = lib;
-  if (typeof generateWAMessageFromContent !== 'function') throw new Error('مكتبة واتساب لا تدعم الأزرار الأفقية');
+  if (typeof generateWAMessageFromContent !== 'function') throw new Error('المكتبة لا تدعم الأزرار الأفقية');
 
+  const firstFlow = (cfg.entries || []).some((e) => String(e?.type || '').toLowerCase() === 'url') ? 'cta_url' : 'quick_reply';
   const errors = [];
+
   for (const strategy of ['viewOnceMessage', 'viewOnceMessageV2', 'direct']) {
     try {
-      const generated = generateWAMessageFromContent(chatId, _tplWrap(strategy, templateMessage), { userJid: sock.user?.id });
-      if (!generated?.key?.id || !generated?.message) throw new Error('تعذر بناء رسالة الأزرار');
+      const generated = generateWAMessageFromContent(chatId, _tplWrap(strategy, built.templateMessage), { userJid: sock.user?.id });
+      if (!generated?.key?.id || !generated?.message) throw new Error('تعذر بناء الرسالة');
+      const messageId = generated.key.id;
+
+      // نُصغي **قبل** الإرسال حتى لا يفوتنا ack سريع
+      const ackPromise = _awaitAck(sock, messageId, ackTimeout);
       await sock.relayMessage(chatId, generated.message, {
-        messageId: generated.key.id,
+        messageId,
         additionalNodes: _tplNodes(chatId, firstFlow),
       });
-      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length };
+      const acked = await ackPromise;
+      if (!acked) throw new Error('لا إقرار من الخادم خلال ' + Math.round(ackTimeout / 1000) + ' ثانية');
+      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, acked: true };
     } catch (error) {
-      errors.push(`${strategy}: ${String(error?.message || error).slice(0, 140)}`);
+      errors.push(`${strategy}: ${String(error?.message || error).slice(0, 120)}`);
     }
   }
-  throw new Error('فشل إرسال الأزرار الأفقية — ' + errors.join(' | '));
+  throw new Error('فشل الأزرار الأفقية — ' + errors.join(' | '));
 }

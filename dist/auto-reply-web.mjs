@@ -4,6 +4,7 @@ import {richType2Builder} from '../services/reply-rich-types2.mjs';
 import {richType3Builder} from '../services/reply-rich-types3.mjs';
 import {validatePollResult} from '../services/reply-poll-result.mjs';
 import { buildTemplateMessage } from '../services/button-template.mjs';
+import { buildMessageParams } from '../services/button-layout.mjs';
 import {typingSettings,validateTypingSettings} from '../services/reply-typing.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -122,16 +123,16 @@ export function validateWebReply(uid, input, existing = {}) {
     morphEdits=input.morphEdits.map(e=>{const text=STR(e.text,4000,'نص التعديل'), delaySeconds=Number(e.delaySeconds);if(!text||!Number.isFinite(delaySeconds)||delaySeconds<0.1||delaySeconds>300) throw Error('التعديل يحتاج نصاً ومدة بين 0.1 و300 ثانية');return {text,delaySeconds};});
   }
   if(replyType.startsWith('button_')) validateInteractiveConfig(replyType,replyContent);
-  // [BUTTON-TEMPLATE v8.99.19] 🧩 تحقق من الأزرار الأفقية عند الحفظ
-  // (حُذف فحص bottom_sheet من v8.99.18 — كان يضبط حقلاً لا يفعل ما وعد به)
+  // [BUTTON-LAYOUT v8.99.20] 🎛️🧩 تحقق عند الحفظ: القالب الأفقي + تخطيط الورقة
   if (replyType.startsWith('button_')) {
-    try {
-      const cfgBtn = JSON.parse(replyContent || '{}');
-      if (cfgBtn.buttonStyle === 'template') {
-        buildTemplateMessage({ text: cfgBtn.text, footer: '', buttons: cfgBtn.entries || [] });
-      }
-    } catch (e) {
-      if (e?.message && !/^Unexpected|JSON/i.test(e.message)) throw Error(e.message);
+    let cfgBtn = {};
+    try { cfgBtn = JSON.parse(replyContent || '{}'); } catch { cfgBtn = {}; }
+    if (cfgBtn.buttonStyle === 'template') {
+      try { buildTemplateMessage({ text: cfgBtn.text, footer: '', buttons: cfgBtn.entries || [] }); }
+      catch (e) { if (e?.message) throw Error(e.message); }
+    } else {
+      try { buildMessageParams(cfgBtn); }
+      catch (e) { if (e?.message) throw Error(e.message); }
     }
   }
   if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent); }
