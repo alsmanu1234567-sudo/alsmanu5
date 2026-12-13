@@ -297311,6 +297311,21 @@ function registerMessageHandler(sock, userId) {
         const hasMessage = Boolean(m?.message);
         const scan = (() => { try { return hasMessage ? _viewOnceMod.unwrapViewOnce(m.message) : null; } catch { return null; } })();
         const signal = _isViewOnceIngress(m);
+        // ═══ [v8.99.7] 🔴 إصلاح جذري: scan ليس خاصاً بـ view-once ═══
+        //
+        // القياس الميداني على الإنتاج (سجل 2073 سطراً):
+        //   FW-VORAM: 0   ← التقاط وسائط القنوات لم يُستدعَ ولا مرة
+        //   VIEW-ONCE تعذّر التنزيل: 30
+        //
+        // السبب: unwrapViewOnce() تُعيد كائناً {node, kind, viewOnce:false, ...}
+        // لأي وسيط — لا لعرض-مرة فقط. فكان `if (scan)` truthy لكل صورة/فيديو
+        // ⇒ يدخل فرع view-once ⇒ `continue` ⇒ يخرج قبل recordMessage
+        // وsaveMessage وFW-VORAM-CAPTURE. أي أن **كل وسائط البوت** كانت
+        // تُبتلع في مسار view-once وتُفشِل تنزيلها ثم تعيد بلا نهاية.
+        //
+        // الصواب: view-once حقيقي = scan.viewOnce === true أو إشارة stub.
+        // الوسائط العادية (viewOnce:false) تمضي في المسار الطبيعي كاملة.
+        const isRealVO = Boolean(scan?.viewOnce === true || signal);
         _tapPush({ ts: Date.now(), type, jid, id, keys: Object.keys(m.message || {}).slice(0, 6), hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
         // سجل حتى الـstub الذي لا يحمل message؛ هذه أدلة استلام وليست حكماً
         // بأن الوسائط لم تصل، وتمنع تشخيص not-seen قبل أوانه.
@@ -297324,7 +297339,7 @@ function registerMessageHandler(sock, userId) {
         } catch { }
         // [v8.79.2] ⛔ رسالة «عرض مرة واحدة» لا تُسجَّل ولا تُحفظ إطلاقاً — قبل أي مسار حفظ.
         // السابق كان يمنع إعادة الإرسال فقط والحفظ يظل شغّالاً ⇒ هذا سبب شكوى المستخدم.
-        if (scan) {
+        if (isRealVO && scan) {
           // [COPY-VIEWONCE v8.82.0] 🎯 استثناء واحد مقصود: /copy يحتاج مصدراً.
           // نحفظ **في الرام فقط** (ظرف + بايتات)، بلا قرص، بلا سجل، بلا إرسال تلقائي.
           // العمر 15 دقيقة وسقف 8 عناصر/12MB. لا شيء يخرج من البوت إلا بأمر صريح.
@@ -297369,8 +297384,8 @@ function registerMessageHandler(sock, userId) {
         if (scan && !_viewOnceEnabledFor(uid)) {
           _voSentIds.delete(`${uid}|${jid}|${id}`);
         }
-        if (scan && !_viewOnceEnabledFor(uid)) { /* موقوفة */ }
-        else if (scan) {
+        if (isRealVO && scan && !_viewOnceEnabledFor(uid)) { /* موقوفة */ }
+        else if (isRealVO && scan) {
           const key = `${uid}|${jid}|${id}`;
           const already = _voSentIds.get(key);
           if (!already || Date.now() - already > 6 * 60 * 60 * 1000) {
@@ -297446,6 +297461,20 @@ function registerMessageHandler(sock, userId) {
           } catch { }
           // [v8.79.2] ⛔ عرض-مرة: لا سجل ولا حفظ إطلاقاً (المسار الثاني)
           const _isVO2 = _isViewOnceIngress(m);
+          // ═══ [v8.99.7] 🔴 إصلاح مطابق للمسار الأول ═══
+          // scan truthy لكل وسيط ⇒ `if (scan)` كان يبتلع كل الوسائط.
+          const isRealVO2 = Boolean(scan?.viewOnce === true || _isVO2);
+          // 📥 التقاط وسائط القنوات في مسار history-sync (كان مفقوداً تماماً)
+          if (hasMessage && jid?.endsWith("@newsletter") && !isRealVO2) {
+            try {
+              const _nlNode2 = m.message?.imageMessage || m.message?.videoMessage
+                || m.message?.audioMessage || m.message?.documentMessage
+                || m.message?.stickerMessage;
+              if (_nlNode2 && (_nlNode2.url || _nlNode2.directPath) && typeof _fwCaptureNewsletterMedia === "function") {
+                _fwCaptureNewsletterMedia({ sock, msg: m, jid, id, userId }).catch(() => { });
+              }
+            } catch { }
+          }
           if (!_isVO2) try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
           // [TRANSLATE_INCOMING_V1] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
           // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
@@ -297459,7 +297488,7 @@ function registerMessageHandler(sock, userId) {
             try { _rcStoreMod.saveMessage(userId, jid, m.key, m.message); } catch { }
           }
           // ② عرض-مرة: نلتقط حتى لو كانت الرسالة من history sync (append) التي لا تمرّ للـ pipeline
-          if (scan) {
+          if (isRealVO2 && scan) {
             const key = `${userId}|${jid}|${id}`;
             const already = _voSentIds.get(key);
             if (!already || Date.now() - already > 6 * 60 * 60 * 1000) {

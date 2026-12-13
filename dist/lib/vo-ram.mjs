@@ -258,6 +258,19 @@ export function copyStats() {
   } catch { return { mediaItems: 0, mediaBytes: 0, envelopes: 0 }; }
 }
 
+/**
+ * [v8.99.7] 🧹 يحذف وسائط رسالة واحدة من قسم النسخ (بعد نجاح التحويل).
+ * نظير `drop` للقسم العام. لا يرمي أبداً.
+ */
+export function dropCopy(jid, id) {
+  try {
+    const key = k(jid, id);
+    const hadMedia = _copyMedia.delete(key);
+    const hadMeta = _copyMeta.delete(key);
+    return Boolean(hadMedia || hadMeta);
+  } catch { return false; }
+}
+
 /** يمحو قسم النسخ (عند الإقلاع أو بطلب). */
 export function purgeCopy() {
   const n = _copyMedia.size + _copyMeta.size;

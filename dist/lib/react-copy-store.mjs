@@ -33,7 +33,8 @@ const MEDIA_DIR = join(ROOT, "media");
 // كل قيمة قابلة للتغيير بمتغيّر بيئة لمن يريد القديم.
 const _num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 export const STORE_LIMITS = {
-  messagesPerGroup: _num(process.env.STORE_MESSAGES_PER_GROUP, 20),
+  // [v8.99.7] 20 → 30 رسالة لكل محادثة (طلب المستخدم: «يحفظ آخر 30 رسالة»)
+  messagesPerGroup: _num(process.env.STORE_MESSAGES_PER_GROUP, 30),
   groups: _num(process.env.STORE_GROUPS, 15),
   messageTtlMs: _num(process.env.STORE_MESSAGE_TTL_H, 6) * 60 * 60 * 1000,
   mediaItems: _num(process.env.STORE_MEDIA_ITEMS, 4),

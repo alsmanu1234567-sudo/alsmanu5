@@ -30,7 +30,21 @@ export const PROTECTED_DIRS = Object.freeze([
 ]);
 
 const SKIP_EXT = new Set([".log", ".tmp", ".lock"]);
-const SKIP_DIRS = new Set(["node_modules", ".git", "quarantine", "_dead_sessions", ".staging-tmp", "persist-backups"]);
+const SKIP_DIRS = new Set([
+  "node_modules", ".git", "quarantine", "_dead_sessions", ".staging-tmp", "persist-backups",
+  // ═══ [v8.99.7] 🔴 استثناء وسائط واجهة المطوّر من النسخ الاحتياطية ═══
+  // القياس على الإنتاج (13 ديسمبر 2026):
+  //   bot-data/developer-media → 374 ملفاً · 257MB
+  //   كل snapshot يحملها كاملة ⇒ 5 نسخ × 260MB = **1.3GB** على قرص 153GB.
+  //
+  // وهذه الملفات ليست بيانات لا يمكن استعادتها: هي وسائط تشخيص مؤقتة
+  // تُنشأ من واجهة المطوّر ويمكن إعادة إنتاجها. نسخها في كل snapshot:
+  //   • يُضاعف حجم النسخة 13× (20MB ⇒ 260MB)
+  //   • يُقرأ كاملاً عند الاستعادة ⇒ استهلاك ذاكرة عند الإقلاع
+  //   • يُبطئ النسخ كل 30 دقيقة بلا فائدة
+  // استثناؤها يجعل النسخة ~20MB بدل 260MB.
+  "developer-media",
+]);
 
 /**
  * مجلد النسخ الاحتياطية — **خارج** كل المجلدات المحمية.
@@ -108,7 +122,7 @@ export function buildSnapshot({ rootDir = process.cwd() } = {}) {
 }
 
 /** يحفظ اللقطة على القرص. */
-export function saveSnapshotToDisk(payload, { backupsRoot, keep = 5 } = {}) {
+export function saveSnapshotToDisk(payload, { backupsRoot, keep = 2 } = {}) {
   const dir = resolve(backupsRoot || backupsDirFor());
   try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { }
   const name = `snapshot-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.snap.gz`;
@@ -162,7 +176,7 @@ export function latestSnapshotOnDisk(backupsRoot) {
 export function startPersistGuard({
   rootDir = process.cwd(),
   intervalMs = 30 * 60 * 1000,
-  keep = 5,
+  keep = 2,
   logger = null,
   onSnapshot = null,
 } = {}) {

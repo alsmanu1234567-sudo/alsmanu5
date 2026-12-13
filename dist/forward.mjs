@@ -1037,6 +1037,20 @@ export async function applyForwardRules(sock, msg) {
         if (!sent && _built) try {
           await sock.sendMessage(destJid, _built.payload);
           sent = true;
+          // ═══ [v8.99.7] 🧹 حذف الوسائط من الرام فور نجاح الإرسال ═══
+          // طلب المستخدم: «بعد البوت يرسل الصورة يحذفها من عندو، ما عاوز حفظ
+          // فارغ ساي — بعد التحويل تاني ما منها فايدة».
+          //
+          // صحيح تماماً: النسخة المفكوكة في vo-ram كانت تبقى حتى انتهاء الـTTL
+          // (15 دقيقة) أو امتلاء السقف. بعد نجاح الإرسال لا قيمة لها إطلاقاً،
+          // واحتفاظنا بها:
+          //   • يستهلك ذاكرة (السقف 8 عناصر/12MB لكل محادثة × كل المحادثات)
+          //   • يُبقي محتوى قد يخص «عرض-مرة» في الذاكرة بلا داعٍ
+          //   • يخلق احتمال إعادة إرسال بالخطأ من كاش قديم
+          //
+          // الحذف فوري وبعد النجاح فقط — لا نحذف قبل لأن الإرسال قد يفشل
+          // ويحتاج إعادة محاولة تستخدم نفس البايتات.
+          _purgeForwardMediaCache(msg?.key?.remoteJid, msg?.key?.id);
         } catch (sendErr) {
           // ═══ [v8.98.22] 🔴 إرسال الوسيط فشل ⇒ لا نُسقط الرسالة ═══
           // أسباب شائعة: sharp/jimp غائب (No image processing library) ·
@@ -1170,11 +1184,50 @@ async function _fwGetMedia(sock, msg) {
     return ramLate;
   }
 
-  // ④ إعادة محاولة تنزيل لرسائل القنوات (أسباب مؤقتة: 404 · 429 · شبكة)
+  // ═══ [v8.99.7] 🔴 لا تُعِد محاولة ما لا يُصلحه الانتظار ═══
+  // القياس على الإنتاج: 13 إعادة محاولة لرسائل قنوات بلا mediaKey، كلها
+  // بالفشل نفسه status=500 — ضجيج في السجل واستهلاك حدود واتساب بلا فائدة.
+  // mediaKey المجرَّد عيب دائم في الرسالة، لا عطل شبكة عابر. الانتظار لا
+  // يُعيده. نكتفي بالتقاط الرام (①②③ أعلاه) ومحاولة واحدة فقط للشبكة.
   if (!isNl) return null;
+  if (_isKeylessNewsletterMsg(msg)) {
+    console.log(`[FW-DL] ⛔ تخطّي إعادة المحاولة — mediaKey مجرَّد (عيب دائم) | ${jid}`);
+    return null;
+  }
   console.log(`[FW-DL] ↩️ إعادة محاولة تنزيل (قناة) | ${jid}`);
   await new Promise((r) => setTimeout(r, 1000));
   return _downloadMedia(sock, msg);
+}
+
+/**
+ * [v8.99.7] 🧹 تحرير وسائط الرسالة من كاش الرام بعد نجاح التحويل.
+ * لا يرمي أبداً — فشل التنظيف لا يجوز أن يُسقط مسار التحويل.
+ * يُفرّغ نسختين: كاش الوسائط العام وكاش «نسخ/عرض-مرة».
+ */
+function _purgeForwardMediaCache(jid, id) {
+  if (!jid || !id) return false;
+  try {
+    import("./lib/vo-ram.mjs").then((mod) => {
+      try { mod.drop?.(jid, id); } catch { }
+      try { if (typeof mod.dropCopy === "function") mod.dropCopy(jid, id); } catch { }
+      console.log(`[FW-PURGE] 🧹 حُذفت وسائط الرسالة بعد الإرسال | ${jid}/${id}`);
+    }).catch(() => { });
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * [v8.99.7] هل هذه رسالة وسائط بلا mediaKey؟ (عيب دائم — لا تُعاد المحاولة)
+ * نتحقق من العقدة الداخلية كما تفعل Baileys في deriveMediaKey.
+ */
+function _isKeylessNewsletterMsg(msg) {
+  try {
+    const m = msg?.message || {};
+    const node = m.imageMessage || m.videoMessage || m.audioMessage
+      || m.documentMessage || m.stickerMessage || m.ptvMessage;
+    if (!node) return false;
+    return !node.mediaKey || node.mediaKey.length === 0;
+  } catch { return false; }
 }
 
 /**
