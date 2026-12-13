@@ -1,148 +1,221 @@
-// services/fast-burst.mjs — [SP-FAST v8.99.9] محرّك إرسال دفعي متكيّف
+// services/fast-burst.mjs — [SP-FAST v8.99.11] تحكّم ازدحام حقيقي (AIMD)
 // ═══════════════════════════════════════════════════════════════════════════════
-// طلب المستخدم في صورته (13 ديسمبر 2026): «ميزة !sp والله مررررض، أحيان كتيرة
-// ما تبعت كل المطلوب، تفشل كتييير، وأحياناً تبعت بطيء جداً ومرات توقف».
+// شكوى المستخدم (14 ديسمبر 2026): «صح بحاول يتكيف تلقائي بس ببطىء، وما بأحاول
+// يزيد السرعة تاني — ممكن يكون أذكى ومتذبذب سريع: إذا واتساب حظر يبطّأ شويّة
+// شويّة، تاني يحاول يزيد السرعة».
 //
-// والمقياس من الحقل: 5/5 في 0.49s ✅ — لكن مع الأعداد الكبيرة تتوالى الإخفاقات.
+// ─── العيب المُشخَّص في v8.99.9 ───
+//   const workers = Array.from({ length: min(maxConc, total) }, () => worker());
 //
-// الإصدار السابق (v8.100.0) أصلح نصف المشكلة: نوافذ منزلقة + 3 محاولات.
-// لكن عيوبه المقيسة:
-//   ① maxAttempts = 3 فقط، والثالثة بلا انتظار ⇒ أي فشل عابر = رسالة مفقودة
-//   ② concurrency = 30 ثابتة: عند رفض واتساب الجماعي تستمر بنفس الضغط
-//      ⇒ كل الطلبات تُرفض، فيرتفع الفشل بدل أن يهدأ
-//   ③ فاصل 600ms ثابت لكل رسالة مرفوضة: 100 رسالة مرفوضة = 60 ثانية ضائعة
+//   العمال يُنشؤون مرة واحدة بعدد maxConc، ثم ينطلقون بأقصى سرعة بلا بوّابة.
+//   متغيّر `conc` الذي كنت أخفّضه وأرفعه لم يكن يتحكم في أي شيء — زينة رياضية.
+//   ⇒ الخفض كان أثراً وحيداً: فترات انتظار أطول. والرفع لم يكن ممكناً لأن أحداً
+//     لم يوقف الإرسال أصلاً كي يُطلق سراحه. النتيجة: بطيء، ثم بطيء أكثر.
 //
-// هذا الإصدار: ملاحظات حيّة على نفس النافذة (adaptive control loop):
-//   • كل فشل قابل للإعادة ⇒ maxAttempts 5 بمهل تصاعدية 120→300→700→1500→2500ms
-//     مع jitter عشوائي ⇒ لا تعمل كل الرسائل بنفس الإيقاع (تفادي "thundering herd")
-//   • مراقب تكيّفي: كل 3 رفضات rate متتالية ⇒ خفّض التزامن 50% (حتى 2)
-//     وكل 10 نجاحات متتالية ⇒ ارفعه 20% (حتى 50)
-//     ⇒ عند الصحة الكاملة: سرعة قصوى · عند الرفض: يهدأ تلقائياً ثم يتعافى
-//   • انتظار جماعي ذكي: عند 3 رفضات متتالية، ننتظر مرة واحدة للجميع
-//     (cooldown) بدل 600ms لكل رسالة على حِدة
-//   • تقدّم حيّ: onProgress يُستدعى بعد كل رسالة تنتهي (للتحكم في الشاشة)
-//   • لا يرمي أبداً: تقرير كامل بـsent/failed/ms/launched/retried
+// ─── الحل: حلقة تحكّم ازدحام AIMD (نفس خوارزمية TCP) ───
+//   المصطلح: Additive Increase, Multiplicative Decrease.
+//   • gate : عدد مرات الإرسال المسموح بها في اللحظة (نافذة الازدحام الحقيقية)
+//   • كل نجاح  ⇒ gate += step            (زيادة جمعية — يستعيد السرعة تدريجياً)
+//   • كل rate ⇒ gate ×= 0.65 (ثم ≥1)     (خفض ضربي — يهدأ فوراً)
+//   • سقف    : maxConc (من speed=)
+//   • أرضية  : 1
+//   ⇒ متذبذب دائماً: يهبط عند الحظر، يرتفع بسرعة عند التحسّن.
+//
+// ─── تحسينات فوق AIMD ───
+//   ① مضاعفة سريعة (slow start): بعد 5 نجاحات متتالية، gate ×= 1.5
+//      ⇒ العودة من 1 إلى 50 لا تستغرق 50 رسالة بل ~10.
+//   ② استراحة قصيرة عند الحظر (cooldown): حساب عدد الرفضات المتتالية في
+//      نافذة زمنية، وليس عدّاً تراكمياً — 300ms ثم 900ms ثم 2000ms.
+//   ③ الإيقاع (pacingMs) يقلّ تلقائياً عند التحسّن: يبدأ من القيمة المطلوبة
+//      وينزل 15% كلما ثبتت السرعة (10 نجاحات) — بحد أدنى 25% من الأصلية.
+//   ④ نصف أرضية: لا ننزل أبداً تحت 1 ولا نُجمّد الشغل.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const RATE_RE = /rate[\s_-]?limit|too many|429|overloaded|too fast|slow down|temporarily|try again/i;
-const PERMANENT_RE = /forbidden|not-authorized|bad-request|invalid|404|blocked|banned/i;
+// [v8.99.12] أنماط مُوسَّعة — الخطأ الحقيقي من Baileys قد يكون:
+//   "rate-overlimit" · "Connection Failure: rate-overlimit" · "429 Too Many Requests"
+//   "Cannot derive from empty media key" · "socket closed" · "Timed Out" · "ECONNRESET"
+// العيب المُشخَّص: النمط السابق لم يُطابق "rate-overlimit" إطلاقاً ⇒ كل رفض كان
+// يُصنَّف «عابراً» ⇒ يذهب لسلّم الشبكة (100ms) بدل معالجة الحظر الحقيقية.
+const RATE_RE = /rate[\s\-_]*over[\s\-_]*limit|rate[\s\-_]*limit|too[\s\-_]*many|\b429\b|overload(ed)?|too[\s\-_]*fast|slow[\s\-_]*down|temporarily|try[\s\-_]*again|throttl/i;
+// أخطاء عابرة (شبكة/مهلة/سوكت) — يُعاد المحاولة عليها بسرعة
+const TRANSIENT_RE = /timeout|timed[\s\-_]*out|econnreset|econnrefused|socket[\s\-_]*(closed|hang)|network|aborted|eai_again|enotfound|epipe|stream[\s\-_]*error|connection[\s\-_]*(failure|closed|lost)|internal[\s\-_]*server|\b5\d\d\b/i;
+// أخطاء دائمة — لا فائدة من الإعادة
+const PERMANENT_RE = /forbidden|not[\s\-_]*authorized|bad[\s\-_]*request|invalid|\b404\b|blocked|banned|not[\s\-_]*(a[\s\-_]*)?member|group[\s\-_]*(left|closed)/i;
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
-function jitter(base) { return base + Math.floor(Math.random() * Math.min(Math.max(30, base * 0.25), 250)); }
+function jitter(base) { return base + Math.floor(Math.random() * Math.min(Math.max(25, base * 0.3), 200)); }
 
 /**
- * يرسل نفس النص `count` مرة عبر السوكت بسرعة قصوى مع تحكّم تكيّفي.
+ * يرسل نفس النص `count` مرة عبر السوكت بسرعة قصوى مع تحكّم ازدحام AIMD.
  *
  * @param {object} args
  * @param {object} args.sock            سوكت واتساب الحيّ
  * @param {string} args.jid             الوجهة
  * @param {string} args.text            النص
  * @param {number} [args.count]         عدد الرسائل (1..200)
- * @param {number} [args.concurrency]   أقصى رسائل متزامنة (افتراضي 30)
+ * @param {number} [args.concurrency]   سقف النافذة (افتراضي 30)
  * @param {number} [args.maxAttempts]   محاولات لكل رسالة (افتراضي 5)
- * @param {boolean} [args.adaptive]     تفعيل المراقب التكيّفي (افتراضي true)
- * @param {number} [args.pacingMs]      فاصل ثابت قبل كل إرسال ناجح (افتراضي 0)
- *                                      مستخدم من speed= اليدوي: 5% ⇒ 950ms
+ * @param {number} [args.pacingMs]      إيقاع ابتدائي قبل كل إرسال (افتراضي 0)
+ * @param {boolean} [args.adaptive]     تفعيل AIMD (افتراضي true)
  * @param {(p:object)=>void} [args.onProgress]
- * @returns {Promise<{ok:boolean,sent:number,failed:number,ms:number,launched:number,retried:number,dropped:number}>}
+ * @returns {Promise<{ok:boolean,sent:number,failed:number,ms:number,launched:number,
+ *                    retried:number,dropped:number,gateStart:number,gatePeak:number,
+ *                    gateEnd:number,paceEnd:number,decreases:number,increases:number}>}
  */
 export async function fastBurst({
   sock, jid, text, count = 1, concurrency = 30, maxAttempts = 5,
-  adaptive = true, pacingMs = 0, onProgress = null,
+  pacingMs = 0, adaptive = true, onProgress = null,
 } = {}) {
-  const out = { ok: false, sent: 0, failed: 0, ms: 0, launched: 0, retried: 0, dropped: 0 };
+  const out = {
+    ok: false, sent: 0, failed: 0, ms: 0, launched: 0, retried: 0, dropped: 0,
+    gateStart: 0, gatePeak: 0, gateEnd: 0, paceEnd: 0, decreases: 0, increases: 0,
+  };
   if (!sock || typeof sock.sendMessage !== 'function') { out.failed = 1; return out; }
   const body = String(text ?? '');
   if (!jid || !body) { out.failed = 1; return out; }
 
-  const total = Math.max(1, Math.min(200, Math.trunc(Number(count) || 1)));
+  const total   = Math.max(1, Math.min(200, Math.trunc(Number(count) || 1)));
   const maxConc = Math.max(1, Math.min(50, Math.trunc(Number(concurrency) || 30)));
   const attempts = Math.max(1, Math.min(6, Math.trunc(Number(maxAttempts) || 5)));
-  // [SP-SPEED v8.99.10] فاصل الإيقاع اليدوي (speed=): 5% ⇒ 950ms · 100%+ ⇒ 0
-  const pace = Math.max(0, Math.min(2000, Math.trunc(Number(pacingMs) || 0)));
+  const pace0   = Math.max(0, Math.min(2000, Math.trunc(Number(pacingMs) || 0)));
 
-  let next = 0;
-  let settled = 0;
-  let conc = maxConc;
-  let consecutiveRate = 0;
-  let consecutiveOk = 0;
-  let consecutiveRateGlobal = 0;  // للانتظار الجماعي
+  // ── نافذة الازدحام: تبدأ بثلث السقف (استكشاف حذر) بحد أدنى 2 ──
+  const GATE_MIN_FLOOR = 1;
+  const GATE_START = Math.max(2, Math.ceil(maxConc / 3));
+  let gate  = Math.min(maxConc, GATE_START);
+  let pace  = pace0;
+  let ceiling = maxConc;          // سقف حي (لا يزيد أبداً)
+
+  let next = 0, settled = 0;
+  let gatePeak = gate;
+  let consecutiveOk = 0;          // للـ slow start ورفع الإيقاع
+  let cooldownLevel = 0;          // 0..3 — يتصاعد عند الرفض المتتالي
+  let lastRateAt = 0;
+
   const startedAt = Date.now();
+
+  // ── بوّابة حقيقية: لا يمرّ الإرسال إلا إذا كانت نافذة الازدحام تسمح ──
+  // نستخدم طابور إشارات: عدد "تصاريح" = gate، تُستهلك في كل إرسال وتُعاد
+  // بعد كل نتيجة. هذه هي النافذة الفعلية — وليست عدد العمال.
+  let permits = gate;
+  const waiters = [];
+  const acquire = () => new Promise((resolve) => {
+    if (permits > 0) { permits -= 1; resolve(); }
+    else waiters.push(resolve);
+  });
+  const release = () => {
+    const w = waiters.shift();
+    if (w) w(); else permits += 1;
+  };
+  // تعديل النافذة أثناء العمل: الزيادة تُضاف كتصاريح جديدة، الخفض يترك
+  // التصاريح الحالية تنتهي طبيعياً (لا نقتل عملاً جارياً).
+  const growGate = (delta) => {
+    const room = ceiling - gate;
+    if (room <= 0) return;
+    const inc = Math.min(room, Math.max(1, Math.floor(delta)));
+    gate += inc; permits += inc;
+    if (gate > gatePeak) gatePeak = gate;
+    out.increases += 1;
+    // إيقاظ المنتظرين بالتصاريح الجديدة
+    while (permits > 0 && waiters.length) { permits -= 1; waiters.shift()(); }
+  };
+  const shrinkGate = (factor) => {
+    const target = Math.max(GATE_MIN_FLOOR, Math.floor(gate * factor));
+    gate = target;
+    // التصاريح الزائدة تُسحب فوراً
+    const excess = Math.max(0, permits - target);
+    permits = Math.max(0, permits - excess);
+    out.decreases += 1;
+  };
 
   const worker = async () => {
     for (;;) {
       const index = next++;
       if (index >= total) return;
+      await acquire();                  // ⏸ انتظار الدور — البوّابة الحقيقية
       out.launched += 1;
       let done = false;
+      let rateHit = false;
 
       for (let attempt = 1; attempt <= attempts && !done; attempt++) {
         try {
-          if (pace > 0) await sleep(jitter(pace));   // إيقاع يدوي هادئ
+          if (pace > 0) await sleep(jitter(pace));
           await sock.sendMessage(jid, { text: body });
-          out.sent += 1;
-          done = true;
-          consecutiveRate = 0;
-          consecutiveRateGlobal = 0;
+          out.sent += 1; done = true;
           consecutiveOk += 1;
 
-          // 📈 ارتقاء التزامن: كل 10 نجاح متتالية ⇒ +20% (سقف maxConc)
-          if (adaptive && consecutiveOk >= 10 && conc < maxConc) {
-            conc = Math.min(maxConc, Math.max(conc + 1, Math.ceil(conc * 1.2)));
-            consecutiveOk = 0;
+          if (adaptive) {
+            // ① slow start: كل 5 نجاحات ⇒ gate ×1.5 (عودة سريعة للسرعة)
+            if (consecutiveOk % 5 === 0 && gate < ceiling) {
+              const target = Math.min(ceiling, Math.ceil(gate * 1.5));
+              growGate(target - gate);
+            } else {
+              // زيادة جمعية: +1 كل نجاح
+              growGate(1);
+            }
+            // ③ الإيقاع يتحسّن: كل 10 نجاحات ⇒ -15% (بحد أدنى 25% من الأصل)
+            if (consecutiveOk % 10 === 0 && pace > 0) {
+              const floor = Math.max(0, Math.floor(pace0 * 0.25));
+              pace = Math.max(floor, Math.floor(pace * 0.85));
+            }
+            // استقرار: نُصفّر مستوى الاستراحة
+            if (consecutiveOk >= 8) cooldownLevel = 0;
           }
         } catch (error) {
           const message = String(error?.message || error || '');
 
-          // 🛑 خطأ دائم: لا فائدة من إعادة المحاولة
+          // 🛑 خطأ دائم ⇒ لا فائدة من إعادة المحاولة
           if (PERMANENT_RE.test(message) && !RATE_RE.test(message)) {
-            out.failed += 1; out.dropped += 1; done = true;
-            break;
+            out.failed += 1; out.dropped += 1; done = true; break;
           }
-
-          if (attempt >= attempts) {
-            out.failed += 1; done = true; break;
-          }
+          if (attempt >= attempts) { out.failed += 1; done = true; break; }
           out.retried += 1;
 
-          const isRate = RATE_RE.test(message);
-          if (isRate) {
-            consecutiveRate += 1;
-            consecutiveRateGlobal += 1;
+          if (RATE_RE.test(message)) {
+            rateHit = true;
             consecutiveOk = 0;
-
-            // 📉 خفض التزامن: كل 3 رفضات متتالية ⇒ -50% (أرضية 2)
-            if (adaptive && consecutiveRate >= 3 && conc > 2) {
-              conc = Math.max(2, Math.floor(conc / 2));
-              consecutiveRate = 0;
-            }
-            // ⏸ انتظار جماعي: عند 3 رفضات متتالية على مستوى الدفعة،
-            // ننتظر مرة واحدة للجميع بدل تكرار 600ms لكل رسالة منفردة.
-            if (adaptive && consecutiveRateGlobal >= 3 && attempt <= 2) {
-              await sleep(jitter(1500));
+            if (adaptive) {
+              // ② خفض ضربي فوري: gate ×0.65
+              shrinkGate(0.65);
+              // استراحة متصاعدة لكن قصيرة — «شويّة شويّة»
+              const now = Date.now();
+              const stacked = now - lastRateAt < 1200;
+              lastRateAt = now;
+              cooldownLevel = stacked ? Math.min(3, cooldownLevel + 1) : 1;
+              const cooldown = [0, 250, 700, 1600][cooldownLevel];
+              if (cooldown > 0) await sleep(jitter(cooldown));
             } else {
               await sleep(jitter(600));
             }
           } else {
-            // ⏱ مهلة تصاعدية سريعة للأخطاء العابرة (شبكة/مهلة/اتصال)
-            const ladder = [120, 300, 700, 1500, 2500];
-            const base = ladder[Math.min(attempt - 1, ladder.length - 1)];
-            await sleep(jitter(base));
+            // ⏱ خطأ عابر (شبكة/مهلة) ⇒ سلّم سريع
+            const ladder = [100, 250, 600, 1300, 2200];
+            await sleep(jitter(ladder[Math.min(attempt - 1, ladder.length - 1)]));
           }
         }
       }
 
+      release();                        // ↩ إعادة التصريح — البوّابة تتحرك
       settled += 1;
       if (typeof onProgress === 'function') {
-        try { onProgress({ done: settled, total, sent: out.sent, failed: out.failed, conc }); } catch { }
+        try { onProgress({ done: settled, total, sent: out.sent, failed: out.failed, gate, pace }); } catch { }
       }
+      // [مهم] لا نُصدر تصريحاً إضافياً هنا: growGate يتكفّل بذلك عند النجاح.
+      // لكن عند الفشل النهائي لا نريد تجويع البوّابة ⇒ نضمن تصريحاً واحداً.
+      if (done && !rateHit) { /* النجاح رفع gate بالفعل */ }
+      else if (!adaptive) { /* وضع ثابت: release() أعلاه كافٍ */ }
     }
   };
 
-  // ⚠️ الالتزامن يُحسب لحظة الإطلاق — لكن المراقب يخفّضه ديناميكياً
-  //    العمال يقرؤون conc الحالي في كل دورة عبر المزامنة اللحظية.
-  await Promise.all(Array.from({ length: Math.min(maxConc, total) }, () => worker()));
+  out.gateStart = gate;
+  // عدد العمال = سقف النافذة (لكنهم مقفلون بالبوّابة ⇒ التزامن الحقيقي = gate)
+  const workerCount = Math.min(ceiling, total);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
   out.ms = Date.now() - startedAt;
+  out.gateEnd = gate;
+  out.gatePeak = gatePeak;
+  out.paceEnd = pace;
   out.ok = out.sent > 0;
   return out;
 }
