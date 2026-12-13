@@ -297894,6 +297894,71 @@ function registerMessageHandler(sock, userId) {
           }
           break;
         }
+        // ═══ [RICH-TYPES-2 v8.99.14] ألبوم · دعوة مجموعة · فيديو دائري · مشاركة/طلب رقم ═══
+        if (reply.replyType === 'album' || reply.replyType === 'group_invite' ||
+            reply.replyType === 'ptv' || reply.replyType === 'share_phone' ||
+            reply.replyType === 'request_phone') {
+          let _r2 = null;
+          try {
+            const _rt2 = await import('../services/reply-rich-types2.mjs');
+            const _b2 = _rt2.richType2Builder(reply.replyType);
+            if (!_b2) throw new Error('نوع غير مدعوم: ' + reply.replyType);
+            _r2 = _b2.validate(reply.replyContent);
+
+            // ── تحميل وسيط محلي أو رابط ──
+            const _loadMedia = async (ref) => {
+              if (!ref) return null;
+              if (String(ref).startsWith('local:')) {
+                const { readFile: _rf } = await import('node:fs/promises');
+                return _rf(String(ref).slice(6));
+              }
+              const { safeImageDownload: _sid } = await import('../services/image-tools.mjs');
+              return _sid(ref, { limit: 16 * 1024 * 1024 });
+            };
+
+            if (reply.replyType === 'album') {
+              // [v8.99.14] الألبوم = رسالة جذر بعدّاد + رسالة لكل وسيط مرتبطة
+              // بـ albumParentKey ⇒ messageAssociation MEDIA_ALBUM (سطر 247416).
+              const _root = await sock.sendMessage(jid, _b2.content(_r2), { quoted: msg });
+              let _ok = 0;
+              for (const item of _r2.items) {
+                try {
+                  const buf = await _loadMedia(item.ref);
+                  if (!buf?.length) continue;
+                  await sock.sendMessage(jid, {
+                    ...(item.type === 'video' ? { video: buf } : { image: buf }),
+                    ...(item.caption ? { caption: item.caption } : {}),
+                    albumParentKey: _root?.key,
+                  });
+                  _ok += 1;
+                } catch (itErr) {
+                  logger.warn({ err: String(itErr?.message || itErr) }, 'Album item skipped');
+                }
+              }
+              logger.info({ type: 'album', sent: _ok, total: _r2.items.length }, 'Album auto-reply sent');
+              if (_ok === 0) throw new Error('تعذّر إرسال أي وسيط في الألبوم');
+            } else if (reply.replyType === 'ptv') {
+              const buf = await _loadMedia(_r2.ref);
+              if (!buf?.length) throw new Error('تعذّر قراءة ملف الفيديو');
+              const _sent = await sock.sendMessage(jid, _b2.content(_r2, buf), { quoted: msg });
+              if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+              logger.info({ type: 'ptv' }, 'PTV auto-reply sent');
+            } else {
+              const _sent = await sock.sendMessage(jid, _b2.content(_r2, null), { quoted: msg });
+              if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+              logger.info({ type: reply.replyType }, 'Rich-2 auto-reply sent');
+            }
+          } catch (err) {
+            logger.error({ err, type: reply.replyType }, 'Rich-2 auto-reply failed');
+            try {
+              const _fb = _r2
+                ? (await import('../services/reply-rich-types2.mjs')).richType2Builder(reply.replyType).fallback(_r2)
+                : '⚠️ تعذّر إرسال هذا النوع من الردود.';
+              await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
+            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich-2 fallback failed'); }
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
