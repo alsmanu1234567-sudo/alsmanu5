@@ -297844,6 +297844,56 @@ function registerMessageHandler(sock, userId) {
           }
           break;
         }
+        // ═══ [RICH-TYPES v8.99.13] تصويت · جهة اتصال · موقع · حدث · منتج ═══
+        // خمسة أنواع جديدة مبنية على مسارات Baileys 7.2.1 المضمَّنة فعلياً:
+        //   poll → pollCreationMessage/V2/V3 · contact → contactMessage
+        //   location → locationMessage · event → eventMessage · product → productMessage
+        // كل نوع: تحقّق → بناء الحمولة → إرسال → وعند الفشل ردّ نصي بديل.
+        if (reply.replyType === 'poll' || reply.replyType === 'contact' ||
+            reply.replyType === 'location' || reply.replyType === 'event' ||
+            reply.replyType === 'product') {
+          let _rich = null;
+          try {
+            const _rt = await import('../services/reply-rich-types.mjs');
+            const _b = _rt.richTypeBuilder(reply.replyType);
+            if (!_b) throw new Error('نوع غير مدعوم: ' + reply.replyType);
+            _rich = _b.validate(reply.replyContent);
+
+            // صورة المنتج (اختيارية) — تُقرأ من المعرض أو رابط
+            let _richImage = null;
+            if (reply.replyType === 'product' && _rich.image) {
+              try {
+                if (_rich.image.ref && _rich.image.ref.startsWith('local:')) {
+                  const { readFile: _rfImg } = await import('node:fs/promises');
+                  _richImage = await _rfImg(_rich.image.ref.slice(6));
+                } else if (_rich.image.url) {
+                  const { safeImageDownload: _sid } = await import('../services/image-tools.mjs');
+                  _richImage = await _sid(_rich.image.url, { limit: 4 * 1024 * 1024 });
+                }
+              } catch (imgErr) { logger.warn({ err: String(imgErr?.message || imgErr) }, 'Rich reply image skipped'); }
+            }
+
+            // [v8.99.13] الأنواع الخمسة كلها مدعومة في generateWAMessageContent:
+            // poll (س247330) · contact (247222) · location (247232)
+            // · event (247303) · product (247292) ⇒ تمرير واحد يكفي.
+            const _content = reply.replyType === 'product'
+              ? _b.content(_rich, _richImage)
+              : _b.content(_rich);
+            const _sent = await sock.sendMessage(jid, _content, { quoted: msg });
+            if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+            logger.info({ type: reply.replyType }, 'Rich auto-reply sent');
+          } catch (err) {
+            logger.error({ err, type: reply.replyType }, 'Rich auto-reply failed');
+            // ردّ نصي بديل حتى لا يصمت البوت
+            try {
+              const _fb = _rich
+                ? (await import('../services/reply-rich-types.mjs')).richTypeBuilder(reply.replyType).fallback(_rich)
+                : '⚠️ تعذّر إرسال هذا النوع من الردود.';
+              await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
+            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich fallback failed'); }
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;

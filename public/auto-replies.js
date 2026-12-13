@@ -1,5 +1,5 @@
 (() => {
-  const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'رد بأزرار سريعة',button_list:'قائمة خيارات',button_url:'أزرار روابط',carousel:'بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة'};
+  const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'🔘 رد بأزرار سريعة',button_list:'📋 قائمة خيارات',button_url:'🔗 أزرار روابط',carousel:'🎠 بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة',poll:'📊 تصويت',contact:'👤 جهة اتصال',location:'📍 موقع',event:'📅 حدث',product:'🛍️ منتج'};
   const media=['image','video','audio','document','sticker'];
   const templateCategories=['الكل','ترحيب','قوائم وأزرار','دعم وخدمة','مبيعات','ذكاء وأتمتة','تفاعل','نصوص متقدمة','ألعاب','وسائط','أخرى'];
   const templateCategory=(t)=>t?.category||({text:'نصوص',ai:'ذكاء وأتمتة',reaction:'تفاعل',rotating:'نصوص متقدمة',morphing:'نصوص متقدمة',xo:'ألعاب',xo_ultra:'ألعاب',xo_multi:'ألعاب',ludo:'ألعاب',button_quick:'قوائم وأزرار',button_list:'قوائم وأزرار',button_url:'قوائم وأزرار',carousel:'مبيعات',html:'تفاعل',code:'نصوص متقدمة',image:'وسائط',video:'وسائط',audio:'وسائط',document:'وسائط',sticker:'وسائط'}[t?.replyType]||'أخرى');
@@ -92,7 +92,7 @@
       <div class="ar-bulkbar ${pickedIds.size?'show':''}" id="arBulkBar"><strong>${pickedIds.size} محدد</strong><div>
         <button data-bulk="enable">تفعيل</button><button data-bulk="disable">إيقاف</button><button data-bulk="duplicate">تكرار</button><button data-bulk="folder">📁 مجلد</button><button data-bulk="addButton">＋ زر</button><button class="danger" data-bulk="delete">حذف</button><button data-bulk="clear">إلغاء التحديد</button></div></div>
       <div class="ar-list-header"><strong>ردودك</strong><span>${visible.length} نتيجة${folders.length?` · ${folders.length} مجلد`:''}</span></div>
-      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')||r.replyType==='ludo'?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':media.includes(r.replyType)?'🖼️':'💬'}</div><div class="ar-card-name"><strong>${e(r.name||r.trigger)}</strong><small>${r.name?`المفتاح: ${e(r.trigger)} · `:''}${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع — يشمل رسائلي أنا',self:'رسائلي أنا',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع — يشمل رسائلي أنا')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-content">${replyImageHtml(r)}<p>${e(replyPreview(r))}</p></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
+      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')||r.replyType==='ludo'?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':r.replyType==='poll'?'📊':r.replyType==='contact'?'👤':r.replyType==='location'?'📍':r.replyType==='event'?'📅':r.replyType==='product'?'🛍️':media.includes(r.replyType)?'🖼️':'💬'}</div><div class="ar-card-name"><strong>${e(r.name||r.trigger)}</strong><small>${r.name?`المفتاح: ${e(r.trigger)} · `:''}${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع — يشمل رسائلي أنا',self:'رسائلي أنا',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع — يشمل رسائلي أنا')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-content">${replyImageHtml(r)}<p>${e(replyPreview(r))}</p></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
     click('arNew',()=>openEditor());click('arRefresh',async()=>{try{await refresh();render(host,Q);toast('✅ تم تحديث الردود')}catch{}});
     click('arSettings',openSettings); click('arGeneral',openGeneral); click('arTyping',openTyping); click('arGuide',openGuide);
     click('arOn',()=>bulk(true));click('arOff',()=>bulk(false));click('arExport',exportJson);click('arImport',()=>$('arImportFile').click());
@@ -280,7 +280,7 @@
   async function importJson(ev){try{const file=ev.target.files?.[0];if(!file)return;if(file.size>1_000_000)throw Error('الملف أكبر من 1 ميغابايت');const json=JSON.parse(await file.text());const list=Array.isArray(json)?json:[json];if(!confirm(`استيراد ${list.length} رد؟`))return;const result=await api('/api/replies/import',{replies:list});await refresh();render(host,Q);toast(`✅ تم استيراد ${result.count} رد`)}catch(err){toast('❌ '+err.message)}finally{ev.target.value=''}}
   function openGuide(){
     const example={trigger:'قائمة',triggerType:'exact',caseSensitive:false,replyType:'button_quick',replyContent:JSON.stringify({text:'اختر:',entries:[{label:'الخدمات',value:'هذه خدماتنا'}]}),target:'all',targetNumbers:[],scope:'both',isActive:true,dailyLimit:0,perUserLimit:0};
-    const guide=`أنشئ مصفوفة JSON فقط لردود واتساب. حقول كل رد: trigger، triggerType من exact/contains/starts/ends/regex، caseSensitive، replyType من text/ai/reaction/rotating/morphing/xo/xo_ultra/xo_multi/ludo/button_quick/button_list/button_url/carousel، replyContent، target من all/unknown/self/specific/multiple (unknown للخاص من غير المسجلين، والكلمة الفارغة تعني أي رسالة)، targetNumbers كمصفوفة أرقام، scope من both/private/groups، dailyLimit وperUserLimit (0 بلا حد)، scheduleFrom وscheduleTo بصيغة HH:MM، langFilter من arabic/english أو null. الرد المتناوب يستخدم rotatingMessages مصفوفة نصوص. morphing يستخدم replyContent كنص أولي وmorphEdits مصفوفة {text,delaySeconds}. لعبة xo_multi للاعبين في المجموعة دون منشن، وxo_ultra ضد البوت. xoFallbackEnabled يحدد إرسال الرسالة البديلة وxoFallbackText نصها، مع _get مكان الرابط. أزرار replyContent نص JSON مشفر يحتوي text وentries [{label,value}]، والروابط http/https. لنوع carousel اجعل replyContent نص JSON يحوي caption وfooter وcards (2 إلى 10 بطاقات)، ولكل بطاقة title وbody وimageUrl (رابط صورة مباشر) وbuttons (1 إلى 3)، وكل زر type من quick_reply أو cta_url وlabel وvalue؛ value نص الرد أو رابط حسب النوع. لا تنشئ مسارات ملفات محلية؛ الوسائط يجب رفعها في الويب. مثال:\n${JSON.stringify([example],null,2)}`;
+    const guide=`أنشئ مصفوفة JSON فقط لردود واتساب. حقول كل رد: trigger، triggerType من exact/contains/starts/ends/regex، caseSensitive، replyType من text/ai/reaction/rotating/morphing/xo/xo_ultra/xo_multi/ludo/button_quick/button_list/button_url/carousel/poll/contact/location/event/product، replyContent، target من all/unknown/self/specific/multiple (unknown للخاص من غير المسجلين، والكلمة الفارغة تعني أي رسالة)، targetNumbers كمصفوفة أرقام، scope من both/private/groups، dailyLimit وperUserLimit (0 بلا حد)، scheduleFrom وscheduleTo بصيغة HH:MM، langFilter من arabic/english أو null. الرد المتناوب يستخدم rotatingMessages مصفوفة نصوص. morphing يستخدم replyContent كنص أولي وmorphEdits مصفوفة {text,delaySeconds}. لعبة xo_multi للاعبين في المجموعة دون منشن، وxo_ultra ضد البوت. xoFallbackEnabled يحدد إرسال الرسالة البديلة وxoFallbackText نصها، مع _get مكان الرابط. أزرار replyContent نص JSON مشفر يحتوي text وentries [{label,value}]، والروابط http/https. لنوع carousel اجعل replyContent نص JSON يحوي caption وfooter وcards (2 إلى 10 بطاقات)، ولكل بطاقة title وbody وimageUrl (رابط صورة مباشر) وbuttons (1 إلى 3)، وكل زر type من quick_reply أو cta_url وlabel وvalue؛ value نص الرد أو رابط حسب النوع. لا تنشئ مسارات ملفات محلية؛ الوسائط يجب رفعها في الويب. مثال:\n${JSON.stringify([example],null,2)}`;
     openSheet(`<div class="ar-sheet-top"><div><span class="ar-kicker">الاستيراد والتصدير</span><h2>🤖 برومبت دليل الذكاء</h2></div><button class="ar-close" id="arClose">×</button></div><p class="ar-note">انسخ الدليل إلى أداة الذكاء، ثم استورد JSON الناتج. الوسائط تحتاج إعادة رفع عند النقل لجهاز آخر.</p><textarea class="ar-guide" id="arGuideText" readonly>${e(guide)}</textarea><button class="btn btn-p" id="arCopyGuide">نسخ البرومبت</button>`);
     click('arClose',close);click('arCopyGuide',async()=>{try{await navigator.clipboard.writeText(guide);toast('✅ تم النسخ')}catch{const t=$('arGuideText');t.select();if(document.execCommand('copy'))toast('✅ تم النسخ');else toast('تعذّر النسخ')}});
   }
@@ -467,6 +467,69 @@
     let initial=[blankCard(),blankCard()];
     try{const parsed=JSON.parse(editing?.replyContent||'{}');if(Array.isArray(parsed.cards)&&parsed.cards.length)initial=parsed.cards}catch{}
     paint(initial);
+    // ═══ [RICH-TYPES v8.99.13] أحداث نماذج الأنواع الخمسة ═══
+    // ① تصويت — إضافة خيار / حذف خيار
+    click('arAddPollOpt',()=>{
+      const box=$('arPollOpts'); if(!box)return;
+      const n=box.querySelectorAll('[data-poll-opt]').length;
+      if(n>=12){toast('الحد 12 خياراً');return}
+      const row=document.createElement('div');
+      row.className='ar-btn-row'; row.setAttribute('data-poll-opt','');
+      row.innerHTML=`<input class="pl-opt" maxlength="100" placeholder="الخيار ${n+1}"><button type="button" class="ar-btn-del" data-poll-del title="حذف">✕</button>`;
+      box.appendChild(row);
+    });
+    // ② جهة اتصال — إضافة / حذف
+    click('arAddContact',()=>{
+      const box=$('arContactRows'); if(!box)return;
+      const n=box.querySelectorAll('[data-contact-row]').length;
+      if(n>=50){toast('الحد 50 جهة اتصال');return}
+      const row=document.createElement('div');
+      row.className='ar-form-section'; row.setAttribute('data-contact-row','');
+      row.innerHTML=`<h3>جهة الاتصال ${n+1}</h3>`+
+        `<label class="ar-field"><span>الاسم الكامل</span><input class="ct-name" maxlength="100" placeholder="الاسم"></label>`+
+        `<label class="ar-field"><span>رقم الهاتف (مع رمز الدولة، مثال: +249912345678)</span><input class="ct-phone" maxlength="32" placeholder="+249912345678"></label>`+
+        `<label class="ar-field"><span>الشركة (اختياري)</span><input class="ct-org" maxlength="100" placeholder="الشركة"></label>`+
+        `<label class="ar-field"><span>المسمى الوظيفي (اختياري)</span><input class="ct-title" maxlength="100" placeholder="المسمى"></label>`+
+        `<label class="ar-field"><span>البريد الإلكتروني (اختياري)</span><input class="ct-email" maxlength="120" placeholder="name@example.com"></label>`+
+        `<button type="button" class="btn btn-s ct-remove">حذف جهة الاتصال</button>`;
+      box.appendChild(row);
+    });
+    // ③ حذف ديناميكي (تفويض الحدث على مستوى المستند)
+    document.addEventListener('click',(ev)=>{
+      if(ev.target.closest('[data-poll-del]')){
+        const row=ev.target.closest('[data-poll-opt]');
+        const box=$('arPollOpts');
+        if(row&&box&&box.querySelectorAll('[data-poll-opt]').length>2){row.remove()}
+        else toast('يجب أن يبقى خياران على الأقل');
+        return;
+      }
+      if(ev.target.closest('.ct-remove')){
+        const row=ev.target.closest('[data-contact-row]');
+        const box=$('arContactRows');
+        if(row&&box&&box.querySelectorAll('[data-contact-row]').length>1){row.remove()}
+        else toast('يجب أن تبقى جهة اتصال واحدة على الأقل');
+        return;
+      }
+      // ④ صورة المنتج — معاينة فورية
+      const prClear=ev.target.closest('.pr-image-clear');
+      if(prClear){
+        const l=$('arProdImageLocal'), u=$('arProdImageUrl'), pv=document.querySelector('.pr-image-preview');
+        if(l)l.value=''; if(u)u.value='';
+        if(pv){pv.innerHTML='';pv.hidden=true}
+        prClear.hidden=true;
+      }
+    });
+    // ⑤ رفع صورة المنتج ⇒ معاينة
+    document.addEventListener('change',(ev)=>{
+      const f=ev.target.closest('.pr-image-file');
+      if(!f)return;
+      const file=f.files?.[0]; if(!file)return;
+      const pv=document.querySelector('.pr-image-preview');
+      const clr=document.querySelector('.pr-image-clear');
+      if(pv){pv.innerHTML=`<img alt="معاينة" src="${URL.createObjectURL(file)}">`;pv.hidden=false}
+      if(clr)clr.hidden=false;
+    });
+
     click('arAddCard',()=>{try{const cards=readCards();if(cards.length>=10)throw Error('الحد 10 بطاقات');cards.push(blankCard());paint(cards)}catch(err){toast('❌ '+err.message)}});
   }
   // ═══ [PREVIEW] معاينة تقريبية كما تظهر الرسالة في واتساب ═══
@@ -477,7 +540,33 @@
     const mediaFile=$('arFile')?.files?.[0];
     const mediaPreview=(type==='image'&&mediaFile&&/^image\//.test(fileMime(mediaFile)))?URL.createObjectURL(mediaFile):'';
     let html='';
-    if(type.startsWith('button_')){
+    // ═══ [RICH-TYPES v8.99.13] معاينات الأنواع الخمسة ═══
+    if(type==='poll'){
+      const name=$('arPollName')?.value||'';
+      const opts=[...document.querySelectorAll('[data-poll-opt] .pl-opt')].map(i=>i.value.trim()).filter(Boolean);
+      html=`<div class="pv-bubble"><div class="pv-text"><b>${e(name)||'<span class="pv-muted">سؤال التصويت…</span>'}</b></div><div class="pv-btns">${opts.map(o=>`<div class="pv-btn">◯ ${e(o)}<small>اضغط للتصويت</small></div>`).join('')||'<div class="pv-muted">لا خيارات</div>'}</div><div class="pv-foot">📊 تصويت · عرض النتائج بعد التصويت</div></div>`;
+    } else if(type==='contact'){
+      const rows=[...document.querySelectorAll('[data-contact-row]')].map(el=>({
+        name:(el.querySelector('.ct-name')?.value||'').trim(),
+        phone:(el.querySelector('.ct-phone')?.value||'').trim(),
+        org:(el.querySelector('.ct-org')?.value||'').trim(),
+        email:(el.querySelector('.ct-email')?.value||'').trim(),
+      })).filter(c=>c.name||c.phone);
+      html=`<div class="pv-bubble">${rows.map(c=>`<div class="pv-card" style="margin-bottom:6px"><b>👤 ${e(c.name)||'<span class="pv-muted">اسم…</span>'}</b><span>${e(c.phone)}</span>${c.org?`<span>🏢 ${e(c.org)}</span>`:''}${c.email?`<span>✉️ ${e(c.email)}</span>`:''}</div>`).join('')||'<div class="pv-muted">لا جهات اتصال</div>'}<div class="pv-btn">💾 حفظ جهة الاتصال</div></div>`;
+    } else if(type==='location'){
+      const lat=$('arLocLat')?.value||'', lng=$('arLocLng')?.value||'', nm=$('arLocName')?.value||'', ad=$('arLocAddress')?.value||'';
+      const ok=lat&&lng&&Number(lat)>=-90&&Number(lat)<=90&&Number(lng)>=-180&&Number(lng)<=180;
+      html=`<div class="pv-bubble"><div class="pv-text"><b>📍 ${e(nm)||'الموقع'}</b></div><div class="pv-text">${e(ad)||'<span class="pv-muted">لا عنوان</span>'}</div><div class="pv-card" style="text-align:center;padding:14px">🗺️<br><small>${ok?`${e(lat)}, ${e(lng)}`:'<span class="pv-muted">الإحداثيات ناقصة أو غير صالحة</span>'}</small></div><div class="pv-btn">🧭 الاتجاهات</div></div>`;
+    } else if(type==='event'){
+      const nm=$('arEventName')?.value||'', st=$('arEventStart')?.value||'', en=$('arEventEnd')?.value||'', pl=$('arEventPlace')?.value||'';
+      const fmt=(d)=>{if(!d)return '';try{return new Date(d).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch{return d}};
+      html=`<div class="pv-bubble"><div class="pv-text"><b>📅 ${e(nm)||'<span class="pv-muted">اسم الحدث…</span>'}</b></div>${$('arEventDesc')?.value?`<div class="pv-text">${e($('arEventDesc').value)}</div>`:''}<div class="pv-card">🕐 ${e(fmt(st))||'<span class="pv-muted">لم يُحدد الوقت</span>'}${en?`<br>⏹ ${e(fmt(en))}`:''}${pl?`<br>📍 ${e(pl)}`:''}</div><div class="pv-btns"><div class="pv-btn">✅ سأحضر</div><div class="pv-btn">❌ لن أحضر</div></div></div>`;
+    } else if(type==='product'){
+      const t=$('arProdTitle')?.value||'', d=$('arProdDesc')?.value||'', pr=$('arProdPrice')?.value||'', cu=$('arProdCurrency')?.value||'SAR';
+      const im=document.querySelector('.pr-image-preview img')?.getAttribute('src')||'';
+      const priceTxt=pr&&Number.isFinite(Number(pr))?`${Number(pr).toFixed(2)} ${cu}`:'<span class="pv-muted">بدون سعر</span>';
+      html=`<div class="pv-bubble">${im?`<img class="pv-img" src="${im}">`:''}<div class="pv-text"><b>🛍️ ${e(t)||'<span class="pv-muted">اسم المنتج…</span>'}</b></div><div class="pv-text">${e(d)}</div><div class="pv-card" style="display:flex;justify-content:space-between"><span>💰 السعر</span><b>${priceTxt}</b></div><div class="pv-btn">👁️ عرض المنتج</div></div>`;
+    } else if(type.startsWith('button_')){
       const entries=readBtnRows();
       html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${entries.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join('')||'<div class="pv-muted">لا أزرار بعد</div>'}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
     }else if(type==='carousel'){
@@ -680,6 +769,66 @@
     if(['xo_ultra','xo_multi','ludo'].includes(type))return `<div class="ar-note">${type==='ludo'?'لودو لاثنين إلى أربعة لاعبين. تُرسل اللعبة للمجموعة وتحتاج HTTPS.':type==='xo_multi'?'تُرسل اللعبة في المجموعة؛ أول شخصين يضغطان لعب يتنافسان. تحتاج رابط HTTPS عاماً.':'لعبة XO ضد الجهاز.'}</div><label class="ar-check"><input type="checkbox" id="arXoFallback" ${r.xoFallbackEnabled!==false?'checked':''}> إرسال رسالة الرابط البديل</label>${area('arXoFallbackText','نص رسالة الرابط (اختياري)',r.xoFallbackText||'','اكتب _get في موضع الرابط؛ اترك النص فارغاً للرسالة الافتراضية.')}`;
     if(type==='html')return htmlStudio(r);
     if(type==='carousel'){let cfg={caption:'',footer:'',cards:[blankCard(),blankCard()]};try{const parsed=JSON.parse(r.replyContent||'{}');if(Array.isArray(parsed.cards))cfg=parsed}catch{}return area('arCarouselCaption','نص الرسالة',cfg.caption||'')+input('arCarouselFooter','التذييل (اختياري)',cfg.footer||'')+'<p class="ar-note">املأ العنوان والوصف واختر صورة كل بطاقة من المعرض (أو اتركها بلا صورة). الأزرار تُضاف بصفوف: عنوان فقط يكفي. أضف من 2 إلى 10 بطاقات.</p><div id="arCards">'+(cfg.cards||[]).map(cardEditor).join('')+'</div><button type="button" class="btn btn-s" id="arAddCard">＋ إضافة بطاقة</button>';}
+    // ═══ [RICH-TYPES v8.99.13] نماذج الأنواع الخمسة الجديدة ═══
+    if(type==='poll'){
+      let cfg={name:'',options:['',''],selectableCount:1};
+      try{const p=JSON.parse(r.replyContent||'{}');if(p.name)cfg.name=p.name;if(Array.isArray(p.options)&&p.options.length)cfg.options=p.options.map(o=>String(o));if(p.selectableCount!=null)cfg.selectableCount=Number(p.selectableCount)}catch{}
+      const opts=cfg.options.map((o,i)=>`<div class="ar-btn-row" data-poll-opt><input class="pl-opt" maxlength="100" placeholder="الخيار ${i+1}" value="${e(o)}"><button type="button" class="ar-btn-del" data-poll-del title="حذف">✕</button></div>`).join('');
+      return input('arPollName','سؤال التصويت',cfg.name||'')+
+        `<div class="ar-field"><span>الخيارات (2 إلى 12)</span><div id="arPollOpts">${opts}</div><button type="button" class="btn btn-s" id="arAddPollOpt">＋ إضافة خيار</button></div>`+
+        `<label class="ar-field"><span>عدد الاختيارات المسموحة</span><select id="arPollSelectable"><option value="1" ${cfg.selectableCount===1?'selected':''}>اختيار واحد (تصويت عادي)</option><option value="0" ${cfg.selectableCount===0?'selected':''}>اختيار متعدد (كل الخيارات)</option></select><small>«اختيار متعدد» يسمح للمستخدم باختيار أكثر من خيار.</small></label>`+
+        '<div class="ar-note">📊 تصويت واتساب أصلي: يعرض أسماء المصوّتين وعدّاداً حياً بعد الضغط.</div>';
+    }
+    if(type==='contact'){
+      let cfg={displayName:'',contacts:[{name:'',phone:'',org:'',title:'',email:''}]};
+      try{const p=JSON.parse(r.replyContent||'{}');if(Array.isArray(p.contacts)&&p.contacts.length)cfg.contacts=p.contacts;if(p.displayName)cfg.displayName=p.displayName}catch{}
+      const rows=cfg.contacts.map((c,i)=>`<div class="ar-form-section" data-contact-row><h3>جهة الاتصال ${i+1}</h3>${input('unused','الاسم الكامل',c.name||'').replace('id="unused"','class="ct-name"')}${input('unused','رقم الهاتف (مع رمز الدولة، مثال: +249912345678)',c.phone||'').replace('id="unused"','class="ct-phone"')}${input('unused','الشركة (اختياري)',c.org||'').replace('id="unused"','class="ct-org"')}${input('unused','المسمى الوظيفي (اختياري)',c.title||'').replace('id="unused"','class="ct-title"')}${input('unused','البريد الإلكتروني (اختياري)',c.email||'').replace('id="unused"','class="ct-email"')}<button type="button" class="btn btn-s ct-remove">حذف جهة الاتصال</button></div>`).join('');
+      return `<div class="ar-field"><span>اسم العرض في المحادثة</span><input id="arContactDisplay" maxlength="100" placeholder="مثال: فريق الدعم" value="${e(cfg.displayName||'')}"></div>`+
+        `<div id="arContactRows">${rows}</div><button type="button" class="btn btn-s" id="arAddContact">＋ إضافة جهة اتصال</button>`+
+        '<div class="ar-note">👤 بطاقة جهة اتصال حقيقية (vCard) — تظهر بزر «حفظ» مباشر في هاتف المستلم.</div>';
+    }
+    if(type==='location'){
+      let cfg={latitude:'',longitude:'',name:'',address:'',url:''};
+      try{const p=JSON.parse(r.replyContent||'{}');Object.assign(cfg,{latitude:p.latitude??p.lat??'',longitude:p.longitude??p.lng??'',name:p.name||'',address:p.address||'',url:p.url||''})}catch{}
+      return `<div class="ar-field"><span>خط العرض (Latitude)</span><input id="arLocLat" type="number" step="any" min="-90" max="90" placeholder="15.5007" value="${e(cfg.latitude??'')}"><small>بين -90 و 90. مثال الخرطوم: 15.5007</small></div>`+
+        `<div class="ar-field"><span>خط الطول (Longitude)</span><input id="arLocLng" type="number" step="any" min="-180" max="180" placeholder="32.5599" value="${e(cfg.longitude??'')}"><small>بين -180 و 180. مثال الخرطوم: 32.5599</small></div>`+
+        input('arLocName','اسم الموقع (اختياري)',cfg.name||'')+
+        input('arLocAddress','العنوان (اختياري)',cfg.address||'')+
+        input('arLocUrl','رابط الموقع (اختياري)',cfg.url||'')+
+        '<div class="ar-note">📍 موقع على الخريطة بزر «الاتجاهات» يفتح ملاحة المستلم.<br>💡 احصل على الإحداثيات من خرائط جوجل: اضغط بزر الفأرة الأيمن على المكان ← «ماذا هنا؟» — الرقم الأول = خط العرض.</div>';
+    }
+    if(type==='event'){
+      let cfg={name:'',description:'',startDate:'',endDate:'',locationName:''};
+      try{const p=JSON.parse(r.replyContent||'{}');Object.assign(cfg,{name:p.name||'',description:p.description||'',startDate:p.startDate||'',endDate:p.endDate||'',locationName:p.location?.name||''})}catch{}
+      const dt=(d)=>d?String(d).replace('Z','').slice(0,16):'';
+      return input('arEventName','اسم الحدث',cfg.name||'')+
+        area('arEventDesc','الوصف (اختياري)',cfg.description||'')+
+        `<div class="ar-field"><span>تاريخ ووقت البداية</span><input id="arEventStart" type="datetime-local" value="${e(dt(cfg.startDate))}"></div>`+
+        `<div class="ar-field"><span>تاريخ ووقت النهاية (اختياري)</span><input id="arEventEnd" type="datetime-local" value="${e(dt(cfg.endDate))}"></div>`+
+        input('arEventPlace','مكان الحدث (اختياري)',cfg.locationName||'')+
+        '<div class="ar-note">📅 حدث حقيقي في تقويم واتساب: يظهر بأزرار «سأحضر» و«لن أحضر»، ويُضاف لتقويم المستلم بنقرة.<br>⏰ الوقت صيغة محلية — يُحوَّل تلقائياً إلى UTC.</div>';
+    }
+    if(type==='product'){
+      let cfg={title:'',description:'',price:'',currencyCode:'SAR',productId:'',retailerId:'',url:'',businessOwnerJid:'',body:'',footer:'',imageUrl:'',imageLocal:''};
+      try{const p=JSON.parse(r.replyContent||'{}');Object.assign(cfg,{title:p.title||'',description:p.description||'',price:(p.price!==undefined?p.price:''),currencyCode:p.currencyCode||'SAR',productId:p.productId||'',retailerId:p.retailerId||'',url:p.url||'',businessOwnerJid:p.businessOwnerJid||'',body:p.body||'',footer:p.footer||'',imageUrl:p.imageUrl||'',imageLocal:p.imageLocal||''})}catch{}
+      const hasImg=Boolean(cfg.imageLocal||cfg.imageUrl);
+      const preview=cfg.imageLocal?`<img alt="معاينة" src="${e(cfg.imageLocal)}">`:'';
+      return input('arProdTitle','اسم المنتج',cfg.title||'')+
+        area('arProdDesc','الوصف',cfg.description||'')+
+        `<div class="ar-field"><span>السعر</span><input id="arProdPrice" type="number" step="any" min="0" placeholder="25.50" value="${e(cfg.price??'')}"></div>`+
+        `<label class="ar-field"><span>العملة</span><select id="arProdCurrency">${['SAR','USD','AED','EGP','SDG','QAR','KWD','BHD','OMR','JOD','MAD','TND','DZD','IQD','LBP','YER','EUR','GBP'].map(c=>`<option value="${c}" ${cfg.currencyCode===c?'selected':''}>${c}</option>`).join('')}</select></label>`+
+        `<div class="ar-field ar-img-pick"><span>صورة المنتج (مطلوبة ليظهر المنتج)</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر صورة<input type="file" class="pr-image-file" accept="image/*" hidden></label><button type="button" class="ar-img-del pr-image-clear" ${hasImg?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview pr-image-preview" ${hasImg?'':'hidden'}>${preview}</div></div>`+
+        `<input type="hidden" id="arProdImageUrl" value="${e(cfg.imageUrl||'')}"><input type="hidden" id="arProdImageLocal" value="${e(cfg.imageLocal||'')}">`+
+        `<details class="ar-advanced"><summary>⚙️ إعدادات متقدمة (اختياري)</summary>`+
+        input('arProdId','معرّف المنتج',cfg.productId||'')+
+        input('arProdRetailer','معرّف المتجر (SKU)',cfg.retailerId||'')+
+        input('arProdUrl','رابط المنتج',cfg.url||'')+
+        input('arProdOwner','معرّف المتجر (JID) — اختياري',cfg.businessOwnerJid||'')+
+        input('arProdBody','نص إضافي مع المنتج',cfg.body||'')+
+        input('arProdFooter','التذييل',cfg.footer||'')+
+        `</details>`+
+        '<div class="ar-note">🛍️ بطاقة منتج واتساب: صورة + سعر + زر عرض. ميزة تجارية تعمل في المحادثات الفردية.<br>💰 يُخزَّن السعر مضروباً في 1000 كما يتطلب بروتوكول واتساب.</div>';
+    }
     if(type==='xo')return '<div class="ar-note">🎮 يرسل لعبة ضد البوت عند مطابقة المفتاح.</div>';
     if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
     if(type==='rotating')return area('arRotating','الرسائل المتناوبة',(r.rotatingMessages||[]).join('\n'),'رسالة واحدة في كل سطر، وتُرسل بالتتابع.');
@@ -852,6 +1001,83 @@
           if(!cards[i].imageUrl)delete cards[i].imageUrl;
         }
         payload.replyContent=JSON.stringify({caption:$('arCarouselCaption').value,footer:$('arCarouselFooter').value,cards});
+      }
+      // ═══ [RICH-TYPES v8.99.13] جمع بيانات الأنواع الخمسة ═══
+      if(type==='poll'){
+        const name=($('arPollName')?.value||'').trim();
+        if(!name)throw Error('اكتب سؤال التصويت');
+        const options=[...document.querySelectorAll('[data-poll-opt] .pl-opt')].map(i=>i.value.trim()).filter(Boolean);
+        if(options.length<2)throw Error('أضف خيارين على الأقل');
+        if(options.length>12)throw Error('الحد 12 خياراً');
+        if(new Set(options).size!==options.length)throw Error('لا تكرّر الخيارات');
+        payload.replyContent=JSON.stringify({name,options,selectableCount:Number($('arPollSelectable')?.value||1)});
+      }
+      if(type==='contact'){
+        const contacts=[...document.querySelectorAll('[data-contact-row]')].map(el=>({
+          name:(el.querySelector('.ct-name')?.value||'').trim(),
+          phone:(el.querySelector('.ct-phone')?.value||'').trim(),
+          org:(el.querySelector('.ct-org')?.value||'').trim(),
+          title:(el.querySelector('.ct-title')?.value||'').trim(),
+          email:(el.querySelector('.ct-email')?.value||'').trim(),
+        })).filter(c=>c.name||c.phone);
+        if(!contacts.length)throw Error('أضف جهة اتصال واحدة على الأقل');
+        for(const c of contacts){
+          if(!c.name)throw Error('كل جهة اتصال تحتاج اسماً');
+          if(!/^\+?\d{6,20}$/.test(c.phone.replace(/[^\d+]/g,'')))throw Error('رقم الهاتف غير صالح: '+c.phone);
+        }
+        payload.replyContent=JSON.stringify({displayName:($('arContactDisplay')?.value||'').trim(),contacts});
+      }
+      if(type==='location'){
+        const lat=Number($('arLocLat')?.value), lng=Number($('arLocLng')?.value);
+        if(!Number.isFinite(lat)||lat<-90||lat>90)throw Error('خط العرض يجب أن يكون بين -90 و 90');
+        if(!Number.isFinite(lng)||lng<-180||lng>180)throw Error('خط الطول يجب أن يكون بين -180 و 180');
+        payload.replyContent=JSON.stringify({
+          latitude:lat,longitude:lng,
+          name:($('arLocName')?.value||'').trim(),
+          address:($('arLocAddress')?.value||'').trim(),
+          url:($('arLocUrl')?.value||'').trim(),
+        });
+      }
+      if(type==='event'){
+        const name=($('arEventName')?.value||'').trim();
+        if(!name)throw Error('اكتب اسم الحدث');
+        const start=($('arEventStart')?.value||'').trim();
+        if(!start)throw Error('حدّد تاريخ ووقت البداية');
+        const end=($('arEventEnd')?.value||'').trim();
+        if(end&&new Date(end)<new Date(start))throw Error('تاريخ النهاية قبل البداية');
+        const place=($('arEventPlace')?.value||'').trim();
+        payload.replyContent=JSON.stringify({
+          name,
+          description:($('arEventDesc')?.value||'').trim(),
+          startDate:new Date(start).toISOString(),
+          ...(end?{endDate:new Date(end).toISOString()}:{}),
+          ...(place?{location:{name:place}}:{}),
+        });
+      }
+      if(type==='product'){
+        const title=($('arProdTitle')?.value||'').trim();
+        if(!title)throw Error('اكتب اسم المنتج');
+        const priceRaw=($('arProdPrice')?.value||'').trim();
+        const price=Number(priceRaw);
+        if(!priceRaw||!Number.isFinite(price)||price<0)throw Error('اكتب سعراً صالحاً');
+        b.textContent='جارٍ رفع صورة المنتج…';
+        let imageLocal=($('arProdImageLocal')?.value||'').trim();
+        const pfile=document.querySelector('.pr-image-file')?.files?.[0];
+        if(pfile){imageLocal=await uploadPickedImage(pfile);}
+        payload.replyContent=JSON.stringify({
+          title,
+          description:($('arProdDesc')?.value||'').trim(),
+          price,
+          currencyCode:($('arProdCurrency')?.value||'SAR'),
+          productId:($('arProdId')?.value||'').trim(),
+          retailerId:($('arProdRetailer')?.value||'').trim(),
+          url:($('arProdUrl')?.value||'').trim(),
+          businessOwnerJid:($('arProdOwner')?.value||'').trim(),
+          body:($('arProdBody')?.value||'').trim(),
+          footer:($('arProdFooter')?.value||'').trim(),
+          imageUrl:($('arProdImageUrl')?.value||'').trim(),
+          ...(imageLocal?{imageLocal}:{}),
+        });
       }
       if(type.startsWith('button_')){
         const entries=readBtnRows().map(x=>({label:x.label,value:x.value,type:x.type||'quick',...(x.next?{next:x.next}:{})}));
