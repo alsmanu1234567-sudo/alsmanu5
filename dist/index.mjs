@@ -306548,6 +306548,65 @@ function createDevDiagService() {
         const res = await sock.sendMessage(to + "@s.whatsapp.net", { text });
         return { ok: true, message: `تم الإرسال إلى +${to}`, id: res?.key?.id || null };
       }
+      // ═══ [BTN-PROBE v8.99.21] 🔬 إجراء اختبار أزرار حقيقي ═══
+      // أداة تطوير مؤقتة: تُرسل شكلاً من أشكال الأزرار إلى رقم وتُبلّغ عن
+      // النتيجة الفعلية. الهدف: نحدّد **بالتجربة** أي شكل يقبله واتساب،
+      // بدل التخمين من قراءة الكود (فشلنا مرتين بذلك).
+      // name: "btn-probe" · payload: { to, variant: 'template'|'native'|'buttons'|'interactive' }
+      case "btn-probe": {
+        const to = String(payload.to || "").replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(to)) throw Error("أدخل رقماً دولياً صحيحاً");
+        if (!sock) throw Error("لا يوجد سوكت واتساب حيّ");
+        const jid = to + "@s.whatsapp.net";
+        const variant = String(payload.variant || "template");
+        const lib = await import("@whiskeysockets/baileys");
+        const { proto, generateWAMessageFromContent } = lib;
+        const t0 = Date.now();
+
+        // نُصغي لأي ack فعلي
+        let acked = false, ackStatus = null;
+        const onUpdate = (ev) => {
+          const list = Array.isArray(ev) ? ev : [ev];
+          for (const u of list) {
+            if (u?.key?.id === sentId) { acked = true; ackStatus = u.update?.status ?? null; }
+          }
+        };
+        let sentId = null;
+        try { sock.ev.on("messages.update", onUpdate); } catch {}
+
+        try {
+          if (variant === "template") {
+            const content = { templateMessage: { hydratedFourRowTemplate: {
+              hydratedContentText: "🧩 أزرار أفقية — اختبار",
+              hydratedFooterText: "templateMessage",
+              hydratedButtons: [
+                { index: 0, quickReplyButton: { displayText: "نعم", id: "yes" } },
+                { index: 1, quickReplyButton: { displayText: "لا", id: "no" } },
+              ],
+              templateId: "PROBE_" + Date.now().toString(36),
+              maskLinkedDevices: false,
+            } } };
+            const gen = generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
+            sentId = gen.key.id;
+            await sock.relayMessage(jid, gen.message, { messageId: sentId });
+          } else {
+            return { ok: false, message: "variant غير معروف" };
+          }
+
+          // ننتظر ack حتى 8 ثوانٍ
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline && !acked) { await new Promise((r) => setTimeout(r, 250)); }
+          return {
+            ok: acked,
+            message: acked
+              ? `✅ ${variant}: وصل إقرار من الخادم (status=${ackStatus})`
+              : `❌ ${variant}: **لا إقرار خلال 8 ثوانٍ** ⇒ الخادم رفض الرسالة صامتاً`,
+            variant, id: sentId, acked, ackStatus, ms: Date.now() - t0,
+          };
+        } finally {
+          try { sock.ev.off("messages.update", onUpdate); } catch {}
+        }
+      }
       case "self-check": {
         const out = [];
         const _res = sockResolve(uid);
