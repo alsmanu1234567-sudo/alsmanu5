@@ -1,5 +1,5 @@
 (() => {
-  const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'🔘 رد بأزرار سريعة',button_list:'📋 قائمة خيارات',button_url:'🔗 أزرار روابط',carousel:'🎠 بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة',poll:'📊 تصويت',contact:'👤 جهة اتصال',location:'📍 موقع',event:'📅 حدث',product:'🛍️ منتج',album:'🖼️ ألبوم صور',group_invite:'👥 دعوة مجموعة',ptv:'🎥 فيديو دائري',share_phone:'📤 مشاركة رقمي',request_phone:'📥 طلب رقم',gif:'🎞️ صورة متحركة GIF',voice_note:'🎤 رسالة صوتية',view_once:'👁️ عرض مرة واحدة',audio_once:'🔊 صوتية مؤقتة',video_msg:'🎬 رسالة فيديو'};
+  const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'🔘 رد بأزرار سريعة',button_list:'📋 قائمة خيارات',button_url:'🔗 أزرار روابط',carousel:'🎠 بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة',poll:'📊 تصويت',contact:'👤 جهة اتصال',location:'📍 موقع',event:'📅 حدث',product:'🛍️ منتج',album:'🖼️ ألبوم صور',group_invite:'👥 دعوة مجموعة',ptv:'🎥 فيديو دائري',share_phone:'📤 مشاركة رقمي',request_phone:'📥 طلب رقم',gif:'🎞️ صورة متحركة GIF',voice_note:'🎤 رسالة صوتية',view_once:'👁️ عرض مرة واحدة',audio_once:'🔊 صوتية مؤقتة',video_msg:'🎬 رسالة فيديو',poll_result:'📈 نتيجة تصويت'};
   const media=['image','video','audio','document','sticker'];
   const templateCategories=['الكل','ترحيب','قوائم وأزرار','دعم وخدمة','مبيعات','ذكاء وأتمتة','تفاعل','نصوص متقدمة','ألعاب','وسائط','أخرى'];
   const templateCategory=(t)=>t?.category||({text:'نصوص',ai:'ذكاء وأتمتة',reaction:'تفاعل',rotating:'نصوص متقدمة',morphing:'نصوص متقدمة',xo:'ألعاب',xo_ultra:'ألعاب',xo_multi:'ألعاب',ludo:'ألعاب',button_quick:'قوائم وأزرار',button_list:'قوائم وأزرار',button_url:'قوائم وأزرار',carousel:'مبيعات',html:'تفاعل',code:'نصوص متقدمة',image:'وسائط',video:'وسائط',audio:'وسائط',document:'وسائط',sticker:'وسائط'}[t?.replyType]||'أخرى');
@@ -92,7 +92,7 @@
       <div class="ar-bulkbar ${pickedIds.size?'show':''}" id="arBulkBar"><strong>${pickedIds.size} محدد</strong><div>
         <button data-bulk="enable">تفعيل</button><button data-bulk="disable">إيقاف</button><button data-bulk="duplicate">تكرار</button><button data-bulk="folder">📁 مجلد</button><button data-bulk="addButton">＋ زر</button><button class="danger" data-bulk="delete">حذف</button><button data-bulk="clear">إلغاء التحديد</button></div></div>
       <div class="ar-list-header"><strong>ردودك</strong><span>${visible.length} نتيجة${folders.length?` · ${folders.length} مجلد`:''}</span></div>
-      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')||r.replyType==='ludo'?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':r.replyType==='poll'?'📊':r.replyType==='contact'?'👤':r.replyType==='location'?'📍':r.replyType==='event'?'📅':r.replyType==='product'?'🛍️':r.replyType==='album'?'🖼️':r.replyType==='group_invite'?'👥':r.replyType==='ptv'?'🎥':r.replyType==='share_phone'?'📤':r.replyType==='request_phone'?'📥':r.replyType==='gif'?'🎞️':r.replyType==='voice_note'?'🎤':r.replyType==='view_once'?'👁️':r.replyType==='audio_once'?'🔊':r.replyType==='video_msg'?'🎬':media.includes(r.replyType)?'🖼️':'💬'}</div><div class="ar-card-name"><strong>${e(r.name||r.trigger)}</strong><small>${r.name?`المفتاح: ${e(r.trigger)} · `:''}${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع — يشمل رسائلي أنا',self:'رسائلي أنا',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع — يشمل رسائلي أنا')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-content">${replyImageHtml(r)}<p>${e(replyPreview(r))}</p></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
+      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')||r.replyType==='ludo'?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':r.replyType==='poll'?'📊':r.replyType==='contact'?'👤':r.replyType==='location'?'📍':r.replyType==='event'?'📅':r.replyType==='product'?'🛍️':r.replyType==='album'?'🖼️':r.replyType==='group_invite'?'👥':r.replyType==='ptv'?'🎥':r.replyType==='share_phone'?'📤':r.replyType==='request_phone'?'📥':r.replyType==='gif'?'🎞️':r.replyType==='voice_note'?'🎤':r.replyType==='view_once'?'👁️':r.replyType==='audio_once'?'🔊':r.replyType==='video_msg'?'🎬':r.replyType==='poll_result'?'📈':media.includes(r.replyType)?'🖼️':'💬'}</div><div class="ar-card-name"><strong>${e(r.name||r.trigger)}</strong><small>${r.name?`المفتاح: ${e(r.trigger)} · `:''}${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع — يشمل رسائلي أنا',self:'رسائلي أنا',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع — يشمل رسائلي أنا')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-content">${replyImageHtml(r)}<p>${e(replyPreview(r))}</p></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
     click('arNew',()=>openEditor());click('arRefresh',async()=>{try{await refresh();render(host,Q);toast('✅ تم تحديث الردود')}catch{}});
     click('arSettings',openSettings); click('arGeneral',openGeneral); click('arTyping',openTyping); click('arGuide',openGuide);
     click('arOn',()=>bulk(true));click('arOff',()=>bulk(false));click('arExport',exportJson);click('arImport',()=>$('arImportFile').click());
@@ -280,7 +280,7 @@
   async function importJson(ev){try{const file=ev.target.files?.[0];if(!file)return;if(file.size>1_000_000)throw Error('الملف أكبر من 1 ميغابايت');const json=JSON.parse(await file.text());const list=Array.isArray(json)?json:[json];if(!confirm(`استيراد ${list.length} رد؟`))return;const result=await api('/api/replies/import',{replies:list});await refresh();render(host,Q);toast(`✅ تم استيراد ${result.count} رد`)}catch(err){toast('❌ '+err.message)}finally{ev.target.value=''}}
   function openGuide(){
     const example={trigger:'قائمة',triggerType:'exact',caseSensitive:false,replyType:'button_quick',replyContent:JSON.stringify({text:'اختر:',entries:[{label:'الخدمات',value:'هذه خدماتنا'}]}),target:'all',targetNumbers:[],scope:'both',isActive:true,dailyLimit:0,perUserLimit:0};
-    const guide=`أنشئ مصفوفة JSON فقط لردود واتساب. حقول كل رد: trigger، triggerType من exact/contains/starts/ends/regex، caseSensitive، replyType من text/ai/reaction/rotating/morphing/xo/xo_ultra/xo_multi/ludo/button_quick/button_list/button_url/carousel/poll/contact/location/event/product/album/group_invite/ptv/share_phone/request_phone/gif/voice_note/view_once/audio_once/video_msg، replyContent، target من all/unknown/self/specific/multiple (unknown للخاص من غير المسجلين، والكلمة الفارغة تعني أي رسالة)، targetNumbers كمصفوفة أرقام، scope من both/private/groups، dailyLimit وperUserLimit (0 بلا حد)، scheduleFrom وscheduleTo بصيغة HH:MM، langFilter من arabic/english أو null. الرد المتناوب يستخدم rotatingMessages مصفوفة نصوص. morphing يستخدم replyContent كنص أولي وmorphEdits مصفوفة {text,delaySeconds}. لعبة xo_multi للاعبين في المجموعة دون منشن، وxo_ultra ضد البوت. xoFallbackEnabled يحدد إرسال الرسالة البديلة وxoFallbackText نصها، مع _get مكان الرابط. أزرار replyContent نص JSON مشفر يحتوي text وentries [{label,value}]، والروابط http/https. لنوع carousel اجعل replyContent نص JSON يحوي caption وfooter وcards (2 إلى 10 بطاقات)، ولكل بطاقة title وbody وimageUrl (رابط صورة مباشر) وbuttons (1 إلى 3)، وكل زر type من quick_reply أو cta_url وlabel وvalue؛ value نص الرد أو رابط حسب النوع. لا تنشئ مسارات ملفات محلية؛ الوسائط يجب رفعها في الويب. مثال:\n${JSON.stringify([example],null,2)}`;
+    const guide=`أنشئ مصفوفة JSON فقط لردود واتساب. حقول كل رد: trigger، triggerType من exact/contains/starts/ends/regex، caseSensitive، replyType من text/ai/reaction/rotating/morphing/xo/xo_ultra/xo_multi/ludo/button_quick/button_list/button_url/carousel/poll/contact/location/event/product/album/group_invite/ptv/share_phone/request_phone/gif/voice_note/view_once/audio_once/video_msg/poll_result، replyContent، target من all/unknown/self/specific/multiple (unknown للخاص من غير المسجلين، والكلمة الفارغة تعني أي رسالة)، targetNumbers كمصفوفة أرقام، scope من both/private/groups، dailyLimit وperUserLimit (0 بلا حد)، scheduleFrom وscheduleTo بصيغة HH:MM، langFilter من arabic/english أو null. الرد المتناوب يستخدم rotatingMessages مصفوفة نصوص. morphing يستخدم replyContent كنص أولي وmorphEdits مصفوفة {text,delaySeconds}. لعبة xo_multi للاعبين في المجموعة دون منشن، وxo_ultra ضد البوت. xoFallbackEnabled يحدد إرسال الرسالة البديلة وxoFallbackText نصها، مع _get مكان الرابط. أزرار replyContent نص JSON مشفر يحتوي text وentries [{label,value}]، والروابط http/https. لنوع carousel اجعل replyContent نص JSON يحوي caption وfooter وcards (2 إلى 10 بطاقات)، ولكل بطاقة title وbody وimageUrl (رابط صورة مباشر) وbuttons (1 إلى 3)، وكل زر type من quick_reply أو cta_url وlabel وvalue؛ value نص الرد أو رابط حسب النوع. لا تنشئ مسارات ملفات محلية؛ الوسائط يجب رفعها في الويب. مثال:\n${JSON.stringify([example],null,2)}`;
     openSheet(`<div class="ar-sheet-top"><div><span class="ar-kicker">الاستيراد والتصدير</span><h2>🤖 برومبت دليل الذكاء</h2></div><button class="ar-close" id="arClose">×</button></div><p class="ar-note">انسخ الدليل إلى أداة الذكاء، ثم استورد JSON الناتج. الوسائط تحتاج إعادة رفع عند النقل لجهاز آخر.</p><textarea class="ar-guide" id="arGuideText" readonly>${e(guide)}</textarea><button class="btn btn-p" id="arCopyGuide">نسخ البرومبت</button>`);
     click('arClose',close);click('arCopyGuide',async()=>{try{await navigator.clipboard.writeText(guide);toast('✅ تم النسخ')}catch{const t=$('arGuideText');t.select();if(document.execCommand('copy'))toast('✅ تم النسخ');else toast('تعذّر النسخ')}});
   }
@@ -548,6 +548,24 @@
         else toast('الألبوم يحتاج وسيطين على الأقل');
       }
     });
+    // [POLL-RESULT] إضافة/حذف خيار
+    click('arAddPrOpt',()=>{
+      const box=$('arPrOpts'); if(!box)return;
+      const n=box.querySelectorAll('[data-pr-opt]').length;
+      if(n>=12){toast('الحد 12 خياراً');return}
+      const row=document.createElement('div');
+      row.className='ar-btn-row'; row.setAttribute('data-pr-opt','');
+      row.innerHTML=`<input class="pr-opt-name" maxlength="100" placeholder="الخيار ${n+1}" style="flex:2"><input class="pr-opt-votes" type="number" min="0" placeholder="أصوات" value="0" style="flex:1"><button type="button" class="ar-btn-del" data-pr-del title="حذف">✕</button>`;
+      box.appendChild(row);
+    });
+    document.addEventListener('click',(ev)=>{
+      if(ev.target.closest('[data-pr-del]')){
+        const row=ev.target.closest('[data-pr-opt]');
+        const box=$('arPrOpts');
+        if(row&&box&&box.querySelectorAll('[data-pr-opt]').length>2){row.remove()}
+        else toast('يجب أن يبقى خياران على الأقل');
+      }
+    });
     click('arAddCard',()=>{try{const cards=readCards();if(cards.length>=10)throw Error('الحد 10 بطاقات');cards.push(blankCard());paint(cards)}catch(err){toast('❌ '+err.message)}});
   }
   // ═══ [PREVIEW] معاينة تقريبية كما تظهر الرسالة في واتساب ═══
@@ -619,6 +637,14 @@
       const hasFile=Boolean(document.querySelector('#arGifFile,#arVoiceFile,#arVOFile,#arAOFile,#arVidFile')?.files?.[0])||
         Boolean(document.querySelector('#arGifUrl,#arVoiceUrl,#arVOUrl,#arAOUrl,#arVidUrl')?.value);
       html=`<div class="pv-bubble">${meta.cap?`<div class="pv-text">${e(meta.cap)}</div>`:''}<div class="pv-card" style="display:flex;align-items:center;gap:10px;padding:12px"><div style="font-size:26px">${meta.icon}</div><div><b>${meta.title}</b><br><small class="pv-muted">${meta.hint}</small></div></div>${type==='voice_note'?`<div class="pv-card" style="display:flex;align-items:center;gap:8px;padding:8px 12px"><span>▶</span><div style="flex:1;height:3px;background:#888;border-radius:2px"></div><small>0:00</small></div>`:''}<div class="pv-foot">${hasFile?'✓ الوسيط جاهز':'⚠ لم يُضف وسيط'}</div></div>`;
+    } else if(type==='poll_result'){
+      const nm=$('arPrName')?.value||'';
+      const opts=[...document.querySelectorAll('[data-pr-opt]')].map(el=>({
+        option:(el.querySelector('.pr-opt-name')?.value||'').trim(),
+        votes:Math.max(0,Math.trunc(Number(el.querySelector('.pr-opt-votes')?.value)||0)),
+      })).filter(o=>o.option);
+      const tot=opts.reduce((s,o)=>s+o.votes,0)||1;
+      html=`<div class="pv-bubble"><div class="pv-text"><b>📊 ${e(nm)||'<span class="pv-muted">سؤال التصويت…</span>'}</b></div>${opts.map(o=>{const pct=Math.round((o.votes/tot)*100);return `<div style="padding:4px 0"><small>${e(o.option)} · ${o.votes} (${pct}%)</small><div style="height:6px;background:#333;border-radius:3px"><div style="height:6px;background:#25d366;border-radius:3px;width:${pct}%"></div></div></div>`}).join('')||'<div class="pv-muted">لا خيارات</div>'}<div class="pv-foot">إجمالي الأصوات: ${tot}</div></div>`;
     } else if(type.startsWith('button_')){
       const entries=readBtnRows();
       html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${entries.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join('')||'<div class="pv-muted">لا أزرار بعد</div>'}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
@@ -982,6 +1008,19 @@
         area('arVidCaption','التعليق (حتى 1024 حرفاً)',cfg.caption||'')+
         '<div class="ar-note">🎬 رسالة فيديو عادية بتحكم كامل في التعليق.<br>📏 الحد 16 ميغابايت · الصيغة المثالية MP4/H.264.</div>';
     }
+    // ═══ [POLL-RESULT v8.99.16] نموذج نتيجة التصويت ═══
+    if(type==='poll_result'){
+      let cfg={name:'',options:[{option:'',votes:0},{option:'',votes:0}],quiz:false};
+      try{const p=JSON.parse(r.replyContent||'{}');if(p.name)cfg.name=p.name;
+        if(Array.isArray(p.options)&&p.options.length)cfg.options=p.options.map(o=>typeof o==='string'?{option:o,votes:0}:{option:o.option??o.label??'',votes:Number(o.votes??o.count)||0});
+        cfg.quiz=p.quiz===true||Number(p.pollType)===1;
+      }catch{}
+      const rows=cfg.options.map((o,i)=>`<div class="ar-btn-row" data-pr-opt><input class="pr-opt-name" maxlength="100" placeholder="الخيار ${i+1}" value="${e(o.option||'')}" style="flex:2"><input class="pr-opt-votes" type="number" min="0" placeholder="أصوات" value="${o.votes||0}" style="flex:1"><button type="button" class="ar-btn-del" data-pr-del title="حذف">✕</button></div>`).join('');
+      return input('arPrName','سؤال التصويت',cfg.name||'')+
+        `<div class="ar-field"><span>الخيارات وعدد الأصوات</span><div id="arPrOpts">${rows}</div><button type="button" class="btn btn-s" id="arAddPrOpt">＋ إضافة خيار</button></div>`+
+        `<label class="ar-field"><span>النوع</span><select id="arPrType"><option value="0" ${!cfg.quiz?'selected':''}>📊 تصويت عادي</option><option value="1" ${cfg.quiz?'selected':''}>🎯 اختبار (بجواب صحيح)</option></select></label>`+
+        '<div class="ar-note">📈 لقطة نتيجة تصويت: تُعرض كبطاقة نتائج رسمية بأشرطة نسب وأعداد.<br>💡 استخدمها لعرض نتائج استفتاء أو تقرير جاهز — لا تصويت حقيقي هنا.</div>';
+    }
     if(type==='xo')return '<div class="ar-note">🎮 يرسل لعبة ضد البوت عند مطابقة المفتاح.</div>';
     if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
     if(type==='rotating')return area('arRotating','الرسائل المتناوبة',(r.rotatingMessages||[]).join('\n'),'رسالة واحدة في كل سطر، وتُرسل بالتتابع.');
@@ -1312,6 +1351,20 @@
         } else {
           payload.replyContent=JSON.stringify({ref,caption:($('arVidCaption')?.value||'').trim()});
         }
+      }
+      // [POLL-RESULT v8.99.16]
+      if(type==='poll_result'){
+        const name=($('arPrName')?.value||'').trim();
+        if(!name)throw Error('اكتب سؤال التصويت');
+        const rows=[...document.querySelectorAll('[data-pr-opt]')];
+        const options=rows.map(el=>({
+          option:(el.querySelector('.pr-opt-name')?.value||'').trim(),
+          votes:Math.max(0,Math.trunc(Number(el.querySelector('.pr-opt-votes')?.value)||0)),
+        })).filter(o=>o.option);
+        if(options.length<2)throw Error('أضف خيارين على الأقل');
+        if(options.length>12)throw Error('الحد 12 خياراً');
+        if(new Set(options.map(o=>o.option)).size!==options.length)throw Error('لا تكرّر الخيارات');
+        payload.replyContent=JSON.stringify({name,options,quiz:($('arPrType')?.value||'0')==='1'});
       }
       if(type.startsWith('button_')){
         const entries=readBtnRows().map(x=>({label:x.label,value:x.value,type:x.type||'quick',...(x.next?{next:x.next}:{})}));

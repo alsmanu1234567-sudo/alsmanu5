@@ -297997,6 +297997,32 @@ function registerMessageHandler(sock, userId) {
           }
           break;
         }
+        // ═══ [POLL-RESULT v8.99.16] لقطة نتيجة تصويت ═══
+        // generateWAMessageContent لا يعرف pollResult ⇒ نبني proto يدوياً
+        // ونرسل بـ relayMessage (نفس أسلوب الكاروسيل الذي نجح).
+        if (reply.replyType === 'poll_result') {
+          let _pr = null;
+          try {
+            const _prt = await import('../services/reply-poll-result.mjs');
+            _pr = _prt.validatePollResult(reply.replyContent);
+            const _payload = _prt.pollResultProto(_pr);
+            // نحتاج proto + generateWAMessageFromContent من المكتبة الحيّة
+            const _lib = await import('@whiskeysockets/baileys');
+            const _gen = _lib.generateWAMessageFromContent(jid, _payload, { userJid: sock.user?.id });
+            if (!_gen?.key?.id) throw new Error('تعذر بناء رسالة نتيجة التصويت');
+            await sock.relayMessage(jid, _gen.message, { messageId: _gen.key.id });
+            logger.info({ type: 'poll_result', options: _pr.options.length, total: _pr.totalVotes }, 'Poll-result auto-reply sent');
+          } catch (err) {
+            logger.error({ err }, 'Poll-result auto-reply failed');
+            try {
+              const _fb = _pr
+                ? (await import('../services/reply-poll-result.mjs')).pollResultFallback(_pr)
+                : '⚠️ تعذّر إرسال نتيجة التصويت.';
+              await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
+            } catch (fbErr) { logger.error({ err: fbErr }, 'Poll-result fallback failed'); }
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
