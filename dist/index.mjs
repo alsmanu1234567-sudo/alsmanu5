@@ -299889,7 +299889,8 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               const _last = spParts[spParts.length - 1];
               if (/^\d+$/.test(_last)) {
                 const _nameOnly = _norm(spParts.slice(0, -1).join(" "));
-                const _c = Math.max(1, Math.min(parseInt(_last, 10) || 1, 100));
+                // [v8.99.9] الحد 100 ⇒ 200 (طلب المستخدم: «حتى 200%»)
+                const _c = Math.max(1, Math.min(parseInt(_last, 10) || 1, 200));
                 const _found = _myReplies.find((r) => _norm(r.name) && _norm(r.name) === _nameOnly);
                 if (_found) { _hit = _found; _count = _c; }
               }
@@ -299935,10 +299936,11 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           // [SP-FAST v8.97.0] الحالة السابقة: حد 50 و280ms بين الرسائل ⇒ 100 رسالة
           // تحتاج 28 ثانية. الآن: حد 100 وإرسال متوازٍ على دفعات (لا انتظار بين
           // الرسائل) ⇒ 100 رسالة في أقل من 3 ثوان فعلياً.
-          const spCount = /^\d+$/.test(spParts[0]) ? Math.max(1, Math.min(parseInt(spParts[0], 10) || 1, 100)) : 1;
+          // [v8.99.9] الحد 100 ⇒ 200
+          const spCount = /^\d+$/.test(spParts[0]) ? Math.max(1, Math.min(parseInt(spParts[0], 10) || 1, 200)) : 1;
           const spText = /^\d+$/.test(spParts[0]) ? spParts.slice(1).join(" ") : spRest;
           if (!spText) {
-            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 100 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 100 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
+            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 200 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 200 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
           } else {
             // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
             const _burst = await _fastBurst({ sock: activeSock, jid, text: spText, count: spCount });
