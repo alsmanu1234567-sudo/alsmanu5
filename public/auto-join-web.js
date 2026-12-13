@@ -107,7 +107,9 @@
       <h3>🎉 رسالة الترحيب المتكررة</h3>
       <div class="aj-hint" style="margin-bottom:10px">
         بعد أن <b>ينضم البوت فعلياً</b> لمجموعة، يرسل رسالتك العدد الذي تحدده بأقصى سرعة.
-        لا يُرسل شيئاً لمجموعة لم تنضم إليها، ولا لطلب معلّق قبل موافقة المشرف.
+        لا يُرسل شيئاً لمجموعة لم تنضم إليها. الطلبات المعلّقة (بموافقة المشرف)
+        <b>تُراقب تلقائياً</b>: أول ما يُقبل الطلب ويفتح الشات يُرسل الترحيب فوراً
+        + رسالة تأكيد في تيليجرام (حسب مفتاح الإشعارات).
       </div>
       <label class="aj-row"><input type="checkbox" id="aj-welcome-enabled" ${s.welcomeEnabled ? 'checked' : ''}><span>تفعيل الترحيب التلقائي بعد كل انضمام</span></label>
       <label class="aj-field" style="margin-top:10px;display:block">
@@ -129,7 +131,58 @@
         <button class="aj-btn" id="aj-welcome-test" type="button">🧪 جرّب الآن</button>
       </div>
       <div id="aj-welcome-out" style="margin-top:10px"></div>
+      ${(() => { const w = Array.isArray(s.pendingWatch) ? s.pendingWatch : []; return w.length
+        ? `<div style="margin-top:14px"><div style="font-size:12px;opacity:.7;margin-bottom:6px">👀 قيد المراقبة الآن — أول ما يفتح الشات يُرسل الترحيب + التأكيد</div>${w.slice().reverse().map((x) => `<div class="aj-row" style="border-bottom:1px solid #eee;padding:6px 0;font-size:12px"><span style="flex:1">⏳ ${esc(x.name || x.jid)}</span><span style="opacity:.6;font-size:11px">${esc(x.at ? new Date(x.at).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '')}</span></div>`).join('')}</div>`
+        : ''; })()}
       ${logRows ? `<div style="margin-top:14px"><div style="font-size:12px;opacity:.7;margin-bottom:6px">آخر المحاولات</div>${logRows}</div>` : ''}
+    </div>`;
+  }
+
+  // ── [v8.100.0] 🚪 الخروج من القروبات المقفلة + القائمة الجانبية ──────────
+  // طلب المستخدم: «إذا القروب مقفول الشات للمشرفين فقط البوت يطلع من القروب
+  // ويعتبر نفسو اصلا م دخله ويحطه في قايمة جانبية عشان م يدخل تياني — افعلها
+  // من القسم نفسو».
+  function leaveLockedCard(data) {
+    const s = data?.settings || {};
+    const left = Array.isArray(s.leftGroups) ? s.leftGroups : [];
+    const log = Array.isArray(s.leaveLockedLog) ? s.leaveLockedLog : [];
+    const leftRows = left.length
+      ? left.slice().reverse().map((g) => `<div class="aj-row" style="border-bottom:1px solid #eee;padding:8px 0;font-size:12px;gap:8px;align-items:flex-start">
+          <div style="flex:1;min-width:0"><b>${esc(g.name || g.jid)}</b>
+            <small style="display:block;opacity:.65;direction:ltr;text-align:right">${esc(g.jid)}</small>
+            ${g.reason ? `<small style="display:block;opacity:.5">${esc(g.reason)}</small>` : ''}</div>
+          <button class="aj-btn" data-leave-remove="${esc(g.jid)}" type="button" title="إزالة من القائمة الجانبية = السماح بالانضمام مجدداً">↩️ إزالة</button>
+        </div>`).join('')
+      : '<div class="aj-hint" style="margin:0">لا توجد مجموعات مستثناة — كل الروابط قابلة للانضمام حسب السياسة.</div>';
+    const logRows = log.slice(-5).reverse().map((r) => {
+      const when = r.at ? new Date(r.at).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '—';
+      return `<div style="font-size:11.5px;padding:4px 0;border-bottom:1px solid #eee">
+        ${r.ok ? '🚪 خرج' : '⚠️ لم يخرج'} · <span>${esc(r.groupName || r.groupId || '')}</span>
+        <span style="opacity:.6"> · ${esc(when)}</span>
+        ${r.error ? `<div style="color:#fca5a5">${esc(r.error)}</div>` : ''}
+      </div>`;
+    }).join('');
+    return `<div class="aj-card">
+      <h3>🚪 الخروج من القروبات المقفلة (المشرفون فقط)</h3>
+      <div class="aj-hint" style="margin-bottom:10px">
+        عند انضمام البوت لقروب <b>شاته مغلق للمشرفين فقط</b>: يخرج فوراً، ويعتبر
+        نفسه أصلاً ما دخله، ويضعه في <b>القائمة الجانبية</b> أدناه حتى لا يدخله تاني أبداً —
+        ولو تكرر الرابط ذاته يُتخطّى قبل أي محاولة انضمام.
+      </div>
+      <label class="aj-row"><input type="checkbox" id="aj-leave-enabled" ${s.leaveLockedEnabled ? 'checked' : ''}><span>تفعيل الخروج التلقائي من القروبات المقفلة</span></label>
+      <label class="aj-field" style="margin-top:8px;display:block">
+        <span>متى نخرج؟</span>
+        <select id="aj-leave-mode" style="width:100%;box-sizing:border-box;border:1px solid #29415f;border-radius:11px;background:#071321;color:#eaf3ff;padding:10px;font:inherit;font-size:13px">
+          <option value="announcement" ${s.leaveLockedMode === 'announcement' || !s.leaveLockedMode ? 'selected' : ''}>المشرفون فقط (announcement) — الافتراضي</option>
+          <option value="locked" ${s.leaveLockedMode === 'locked' ? 'selected' : ''}>أي قيود على الإرسال (locked/restrict)</option>
+          <option value="both" ${s.leaveLockedMode === 'both' ? 'selected' : ''}>أي من الحالتين (both)</option>
+        </select>
+        <small>الافتراضي: نخرج فقط عندما يكون الشات محدوداً فعلاً للمشرفين</small>
+      </label>
+      <div class="aj-actions"><button class="aj-btn primary" id="aj-leave-save" type="button">💾 حفظ إعداد الخروج</button></div>
+      <div id="aj-leave-out" style="margin-top:10px"></div>
+      <div style="margin-top:14px"><div style="font-size:12px;opacity:.7;margin-bottom:6px">🗂️ القائمة الجانبية — لا يُعاد الانضمام إليها (${left.length})</div>${leftRows}</div>
+      ${logRows ? `<div style="margin-top:14px"><div style="font-size:12px;opacity:.7;margin-bottom:6px">آخر عمليات الخروج</div>${logRows}</div>` : ''}
     </div>`;
   }
 
@@ -238,6 +291,7 @@
       <div id="aj-stats">${statsRow(state.data)}</div>
       <div id="aj-settings">${settingsCard(state.data)}</div>
       <div id="aj-welcome">${welcomeCard(state.data)}</div>
+      <div id="aj-leave">${leaveLockedCard(state.data)}</div>
       <div id="aj-process">${processCard()}</div>
       <div id="aj-history">${historyCard(state.data)}</div>
       ${state.message ? `<div class="aj-hint">${esc(state.message)}</div>` : ''}
@@ -250,6 +304,7 @@
     const h = el('aj-history'); if (h) h.innerHTML = historyCard(state.data);
     const g = el('aj-settings'); if (g) g.innerHTML = settingsCard(state.data);
     const w = el('aj-welcome'); if (w) w.innerHTML = welcomeCard(state.data);
+    const lv = el('aj-leave'); if (lv) lv.innerHTML = leaveLockedCard(state.data);
     wire();
   }
 
@@ -260,10 +315,53 @@
     el('aj-clear')?.addEventListener('click', clearHistory);
     el('aj-welcome-save')?.addEventListener('click', saveWelcome);
     el('aj-welcome-test')?.addEventListener('click', testWelcome);
+    el('aj-leave-save')?.addEventListener('click', saveLeaveLocked);
+    root?.querySelectorAll('[data-leave-remove]').forEach((button) => {
+      button.addEventListener('click', () => removeLeftGroup(button.dataset.leaveRemove || ''));
+    });
     root?.querySelectorAll('.aj-tab').forEach((button) => button.addEventListener('click', () => {
       state.filter = button.dataset.filter || '';
       refreshRegions();
     }));
+  }
+
+  // ── [v8.100.0] 🚪 حفظ إعداد الخروج + إزالة من القائمة الجانبية ────────────
+  async function saveLeaveLocked() {
+    if (state.busy) return;
+    state.busy = true;
+    const btn = el('aj-leave-save');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ الحفظ…'; }
+    try {
+      const payload = {
+        leaveLockedEnabled: !!checked('aj-leave-enabled'),
+        leaveLockedMode: val('aj-leave-mode') || 'announcement',
+      };
+      state.data = await api('/api/wa/auto-join/settings', payload);
+      state.message = payload.leaveLockedEnabled
+        ? '✅ الخروج التلقائي من المقفلة مفعّل — القائمة الجانبية تحمي من إعادة الانضمام'
+        : 'تم حفظ الإعداد (الخروج معطّل)';
+      toast(payload.leaveLockedEnabled ? '✅ حُفظ إعداد الخروج من القروبات المقفلة' : '💾 حُفظ الإعداد');
+      refreshRegions();
+    } catch (error) {
+      toast('❌ ' + error.message);
+      const out = el('aj-leave-out');
+      if (out) out.innerHTML = '<div class="aj-hint" style="color:#c00">❌ ' + esc(error.message) + '</div>';
+    } finally {
+      state.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '💾 حفظ إعداد الخروج'; }
+    }
+  }
+
+  async function removeLeftGroup(jid) {
+    if (!jid || state.busy) return;
+    if (!window.confirm('إزالة هذه المجموعة من القائمة الجانبية؟\nسيسمح البوت بالانضمام إليها مجدداً عند وصول رابطها.')) return;
+    state.busy = true;
+    try {
+      state.data = await api('/api/wa/auto-join/left-groups/remove', { jid });
+      toast('↩️ أُزيلت من القائمة الجانبية — يُسمح بالانضمام مجدداً');
+      refreshRegions();
+    } catch (error) { toast('❌ ' + error.message); }
+    finally { state.busy = false; }
   }
 
   // ── [v8.98.8] 🎉 حفظ إعدادات الترحيب ─────────────────────────────────────

@@ -65,6 +65,7 @@ import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0
 import * as _chatLogMod from './lib/chat-log.mjs';          // [GROUP-CHAT v8.39.0] سجل رسائل للمحادثة في الويب آب
 import * as _chatInteractMod from "./lib/chat-interact.mjs"; // CHAT_INTERACT_V1 تفاعل/حذف-لدي
 import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
+import { fastBurst as _fastBurst } from "../services/fast-burst.mjs"; // SP-FAST-BURST v8.100.0 إرسال !sp مع إعادة محاولة سريعة
 import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
 import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكتات حيّة للمحادثات الفردية
 import * as _presenceMod from "./lib/always-online.mjs"; // PRESENCE_WIRE_V1 «متصل دائماً»
@@ -299887,18 +299888,9 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               if (!String(_body).trim()) {
                 try { await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F الرد «${_hit.name}» فارغ — لا نص فيه.` }); } catch {}
               } else {
-                const _t0 = Date.now();
-                const _CONC = 25;
-                let _sent = 0, _failed = 0;
-                for (let _b = 0; _b < _count; _b += _CONC) {
-                  const _size = Math.min(_CONC, _count - _b);
-                  await Promise.all(Array.from({ length: _size }, () =>
-                    activeSock.sendMessage(jid, { text: _body })
-                      .then(() => { _sent++; })
-                      .catch(() => { _failed++; })
-                  ));
-                }
-                const _ms = Date.now() - _t0;
+                // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
+                const _burst = await _fastBurst({ sock: activeSock, jid, text: _body, count: _count });
+                const _sent = _burst.sent, _failed = _burst.failed, _ms = _burst.ms;
                 logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms }, "[SP-NAMED] burst finished");
                 try {
                   await activeSock.sendMessage(jid, {
@@ -299919,20 +299911,9 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           if (!spText) {
             try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 100 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 100 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
           } else {
-            const spStarted = Date.now();
-            const CONCURRENCY = 25; // حجم الدفعة: 25 رسالة تُطلق معاً
-            let sent = 0, failed = 0;
-            for (let base = 0; base < spCount; base += CONCURRENCY) {
-              const size = Math.min(CONCURRENCY, spCount - base);
-              // كل ضربة تُغلَّف بـcatch مستقل حتى لا تُسقط دفعة كاملة
-              const jobs = Array.from({ length: size }, () =>
-                activeSock.sendMessage(jid, { text: spText })
-                  .then(() => { sent++; })
-                  .catch(() => { failed++; })
-              );
-              await Promise.all(jobs); // ننتظر الدفعة فقط، بلا sleep صناعي
-            }
-            const ms = Date.now() - spStarted;
+            // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
+            const _burst = await _fastBurst({ sock: activeSock, jid, text: spText, count: spCount });
+            const sent = _burst.sent, failed = _burst.failed, ms = _burst.ms;
             logger.info({ jid, spCount, sent, failed, ms }, "[SP-FAST] burst finished");
             // تقرير سريع للمستخدم بعد انتهاء الدفعات
             try {

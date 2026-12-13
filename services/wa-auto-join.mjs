@@ -20,6 +20,11 @@ export const AUTO_JOIN_DEFAULTS = Object.freeze({
   welcomeCount: 50,
   welcomeDelayMs: 0,
   welcomeLog: [],
+  // ── [v8.100.0] 👀 مراقبة الطلبات المعلّقة ─────────────────────────────────
+  // طلب المستخدم: «البوت أول ما يعمل طلب انضمام يحط مراقبة على القروب، أول ما
+  // يكون الشات فاتح يبعت الترحيب ويرسل رسالة تأكيد». pendingWatch = قائمة
+  // المجموعات التي أرسلنا لها طلب انتظار موافقة المشرف ونراقبها حتى القبول.
+  pendingWatch: [],
   dayKey: '',
   usedToday: 0,
   // Invite codes are local runtime state, not part of a backup/export.
@@ -190,7 +195,18 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
       ? source.leftGroups.slice(-500).map((x) => ({
           jid: String(x?.jid || ''),
           name: String(x?.name || '').slice(0, 120),
+          // [v8.100.0] نحفظ رمز الدعوة أيضاً ⇒ التخطي قبل أي استعلام شبكة
+          code: String(x?.code || '').slice(0, 80),
           reason: String(x?.reason || '').slice(0, 200),
+          at: Number(x?.at) || 0,
+        })).filter((x) => x.jid)
+      : [],
+    // [v8.100.0] 👀 طلبات معلّقة تحت المراقبة — تُقبل من الحفظ وتُطبَّق هنا
+    pendingWatch: Array.isArray(source.pendingWatch)
+      ? source.pendingWatch.slice(-50).map((x) => ({
+          jid: String(x?.jid || ''),
+          name: String(x?.name || '').slice(0, 120),
+          code: String(x?.code || '').slice(0, 80),
           at: Number(x?.at) || 0,
         })).filter((x) => x.jid)
       : [],
@@ -641,6 +657,7 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
             groupId: result.jid,
             groupName: metadataName(result.metadata),
             settings: current,
+            code, // [v8.100.0] لحفظ رمز الدعوة في القائمة الجانبية
           });
           if (_leave?.checked) {
             result.leavedLocked = _leave.locked && _leave.left;
@@ -657,7 +674,22 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
   }
 
   if (typeof persistSettings === 'function') {
-    try { await persistSettings(current); } catch { }
+    // [v8.100.0] 🔴 إصلاح جذري: كان يُحفظ `current` (لقطة من بداية الدورة)
+    // بكامله ⇒ يمحو كل ما أُضيف أثناء التنفيذ من مسارات جانبية: pendingWatch
+    // (المراقبة)، leftGroups (القائمة الجانبية)، welcomeLog، leaveLockedLog.
+    // الآن نُعيد تحميل هذه القوائم من الحالة الحيّة قبل الحفظ النهائي، مع
+    // الإبقاء على دمج العدّادات واللقطة الكاملة (سلوك savers القائم).
+    try {
+      if (uid) {
+        const _st1 = loadState()[uidKey(uid)];
+        if (_st1) {
+          for (const k of ['pendingWatch', 'leftGroups', 'welcomeLog', 'leaveLockedLog']) {
+            if (_st1[k] !== undefined) current[k] = _st1[k];
+          }
+        }
+      }
+      await persistSettings(current);
+    } catch { }
   }
   return { accepted, skipped, failed, settings: current };
 }
@@ -773,11 +805,11 @@ export function isLeftGroup(uid, groupJid) {
 }
 
 /** يضيف مجموعة إلى قائمة «لا تدخل تانية» ويقصّها عند الحد. */
-export function recordLeftGroup(uid, { jid, name = "", reason = "" } = {}) {
+export function recordLeftGroup(uid, { jid, name = "", reason = "", code = "" } = {}) {
   const key = uidKey(uid);
   if (!key || !jid) return false;
   const list = getLeftGroups(key).filter((x) => String(x?.jid || "") !== String(jid));
-  list.push({ jid: String(jid), name: String(name || "").slice(0, 120), reason: String(reason || "").slice(0, 200), at: Date.now() });
+  list.push({ jid: String(jid), name: String(name || "").slice(0, 120), code: String(code || "").slice(0, 80), reason: String(reason || "").slice(0, 200), at: Date.now() });
   const bounded = list.slice(-LEFT_GROUPS_MAX);
   saveAutoJoinSettings(key, { leftGroups: bounded });
   return true;
@@ -789,6 +821,40 @@ export function clearLeftGroup(uid, jid) {
   if (!key) return false;
   const list = getLeftGroups(key).filter((x) => String(x?.jid || "") !== String(jid || ""));
   saveAutoJoinSettings(key, { leftGroups: list });
+  return true;
+}
+
+// ═══ [v8.100.0] 👀 مراقبة الطلبات المعلّقة (pendingWatch) ═══
+// طلب المستخدم: «أول ما يعمل طلب انضمام يحط مراقبة على القروب، أول ما يكون
+// الشات فاتح يبعت الترحيب ويرسل رسالة تأكيد». المحرّك يملك القائمة والسياسة؛
+// حلقة الفحص الزمنية تعيش في الجسر (wa-auto-join-runtime.mjs).
+
+/** قائمة المجموعات قيد المراقبة الآن. */
+export function getPendingWatch(uid) {
+  const key = uidKey(uid);
+  if (!key) return [];
+  const st = getAutoJoinSettings(key);
+  return Array.isArray(st.pendingWatch) ? st.pendingWatch : [];
+}
+
+/** يضيف مجموعة إلى المراقبة (idempotent حسب الـ jid). */
+export function addPendingWatch(uid, { jid, name = "", code = "" } = {}) {
+  const key = uidKey(uid);
+  const gid = String(jid || "").trim();
+  if (!key || !gid || !gid.endsWith("@g.us")) return false;
+  const list = getPendingWatch(key).filter((x) => String(x?.jid || "") !== gid);
+  list.push({ jid: gid, name: String(name || "").slice(0, 120), code: String(code || "").slice(0, 80), at: Date.now() });
+  saveAutoJoinSettings(key, { pendingWatch: list.slice(-50) });
+  return true;
+}
+
+/** يزيل مجموعة من المراقبة (بعد القبول أو انتهاء المهلة). */
+export function removePendingWatch(uid, jid) {
+  const key = uidKey(uid);
+  if (!key) return false;
+  const gid = String(jid || "").trim();
+  const list = getPendingWatch(key).filter((x) => String(x?.jid || "") !== gid);
+  saveAutoJoinSettings(key, { pendingWatch: list });
   return true;
 }
 
@@ -817,7 +883,7 @@ export function shouldLeaveLocked(settings, metadata = {}) {
  *
  * @returns {Promise<{checked:boolean, locked:boolean, left:boolean, reason:string, members:number}>}
  */
-export async function maybeLeaveLocked({ uid, sock, groupId, groupName = "", settings = null } = {}) {
+export async function maybeLeaveLocked({ uid, sock, groupId, groupName = "", settings = null, code = "" } = {}) {
   const out = { checked: false, locked: false, left: false, reason: "", members: 0 };
   try {
     const key = uidKey(uid);
@@ -848,7 +914,8 @@ export async function maybeLeaveLocked({ uid, sock, groupId, groupName = "", set
         out.left = true;
         out.reason = "الشات مقفل للمشرفين فقط — خرجنا وأُضيفت للمجموعات المستثناة";
       } else if (typeof sock.groupRemove === "function") {
-        await sock.groupLeave(groupId);
+        // [v8.100.0] إصلاح: الفرع كان يستدعي groupLeave رغم فحص groupRemove
+        await sock.groupRemove(groupId, [String(sock.user?.id || "")]);
         out.left = true;
         out.reason = "الشات مقفل — خرجنا عبر groupRemove";
       } else {
@@ -859,7 +926,7 @@ export async function maybeLeaveLocked({ uid, sock, groupId, groupName = "", set
     }
 
     if (out.left) {
-      try { recordLeftGroup(key, { jid: groupId, name: groupName, reason: out.reason }); } catch { }
+      try { recordLeftGroup(key, { jid: groupId, name: groupName, reason: out.reason, code }); } catch { }
       try {
         const cur = getAutoJoinSettings(key);
         const log = Array.isArray(cur.leaveLockedLog) ? cur.leaveLockedLog.slice(-49) : [];

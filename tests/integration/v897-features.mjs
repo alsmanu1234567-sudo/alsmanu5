@@ -56,7 +56,9 @@ console.log('\n═══ v8.97.0 ═══');
   const myMsgs = await read('dist/my-msgs.mjs');
   ok('الحد 100', index.includes('Math.min(parseInt(spParts[0], 10) || 1, 100)'));
   ok('لا انتظار 280ms بين الرسائل', !index.includes('setTimeout(r, 280)'));
-  ok('إرسال متوازٍ بدفعات', index.includes('CONCURRENCY') && index.includes('Promise.all(jobs)'));
+  // [SP-FAST-BURST v8.100.0] استُبدلت الموجات الثابتة بنوافذ منزلقة + إعادة
+  // محاولة سريعة عبر services/fast-burst.mjs — العقد نفسه: تزامن بلا انتظار.
+  ok('إرسال متوازٍ (نوافذ منزلقة + إعادة محاولة)', index.includes('_fastBurst') && index.includes('services/fast-burst.mjs'));
   ok('تقرير بعدد المُرسل والزمن', index.includes('أرسلت') && index.includes('toFixed(2)'));
   ok('الشرح في رسائلي محدّث', myMsgs.includes('100 رسالة'));
 }

@@ -2040,7 +2040,21 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (body.welcomeText !== undefined) patch.welcomeText = String(body.welcomeText || "").slice(0, 1000);
     if (body.welcomeCount !== undefined) patch.welcomeCount = Math.max(1, Math.min(200, Number(body.welcomeCount) || 50));
     if (body.welcomeDelayMs !== undefined) patch.welcomeDelayMs = Math.max(0, Math.min(2000, Number(body.welcomeDelayMs) || 0));
+    // [v8.100.0] 🚪 الخروج التلقائي من القروبات المقفلة (شات المشرفين فقط)
+    // بدون هذا الربط كان الحقل موجوداً في المحرّك والواجهة لكنه يُسقط عند الحفظ
+    // (نفس عطل minMembers الكلاسيكي) ⇒ الميزة تبدو غير شغالة.
+    if (body.leaveLockedEnabled !== undefined) patch.leaveLockedEnabled = body.leaveLockedEnabled === true || body.leaveLockedEnabled === "true";
+    if (body.leaveLockedMode !== undefined) patch.leaveLockedMode = ["announcement", "locked", "both"].includes(String(body.leaveLockedMode)) ? String(body.leaveLockedMode) : "announcement";
     AutoJoinRT.engine.saveAutoJoinSettings(uid, patch);
+    return { ok: true, ...AutoJoinRT.snapshot(uid) };
+  }));
+
+  // [v8.100.0] 🚪 القائمة الجانبية: مجموعات خرجنا منها لأن شاتها مقفل —
+  // زر «إعادة السماح بالانضمام» يحذفها منها فتعود قابلة للانضمام.
+  app.post("/api/wa/auto-join/left-groups/remove", parseJson, guard(async (uid, req) => {
+    const jid = String(req.body?.jid || "").trim();
+    if (!jid) throw new Error("أرسل معرّف المجموعة");
+    AutoJoinRT.engine.clearLeftGroup(uid, jid);
     return { ok: true, ...AutoJoinRT.snapshot(uid) };
   }));
 
@@ -2213,7 +2227,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.100.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{

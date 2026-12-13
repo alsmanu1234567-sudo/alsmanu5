@@ -47,6 +47,180 @@ async function notifyOwner(uid, card) {
   } catch { return false; }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.100.0] 👀 مراقبة الطلبات المعلّقة + رسالة التأكيد عند فتح الشات
+//
+// طلب المستخدم: «البوت أول ما يعمل طلب انضمام يحط مراقبة على القروب، أول ما
+// يكون الشات فاتح يبعت الترحيب ويرسل رسالة تأكيد، وإذا القروب مقفول يبعت
+// رسالة في تلجرام توضح المهم».
+//
+// التصميم:
+//   • طلب معلّق ⇒ addPendingWatch + رسالة تلجرام توضح أن القروب مقفل والمراقبة بدأت.
+//   • حلقة كل 12 ثانية تفحص groupMetadata: بمجرد أن يصبح البوت عضواً ⇒ أُزيل
+//     من المراقبة ⇒ يُرسل الترحيب (مع فحص قفل الشات) ⇒ رسالة تأكيد في تلجرام.
+//   • شات مقفل للمشرفين والبوت ليس مشرفاً ⇒ لا إرسال عبثي + تلجرام يوضح المهم.
+//   • مهلة 48 ساعة ⇒ إزالة + إشعار.
+// كل الرسائل مقيدة بـ notifyTelegram (نفس مفتاح الإشعارات القائم).
+// ═══════════════════════════════════════════════════════════════════════════
+
+const WATCH_INTERVAL_MS = 12000;
+const WATCH_MAX_AGE_MS = 48 * 3600 * 1000;
+const watchTimers = new Map();
+
+async function notifyIfEnabled(uid, text) {
+  try {
+    if (!engine.getAutoJoinSettings(uid).notifyTelegram) return false;
+    return await notifyOwner(uid, text);
+  } catch { return false; }
+}
+
+/** مفاتيح هوية البوت (رقم جهاز + lid) للمقارنة مع participants. */
+function selfKeys(sock) {
+  const raw = String(sock?.user?.id || "");
+  const phone = raw.split(":")[0].split("@")[0];
+  const lid = String(sock?.user?.lid || "").split("@")[0].split(":")[0];
+  return { phone, lid };
+}
+
+/** يبحث عن البوت داخل مشاركين المجموعة (يدعم @lid والأجهزة). */
+function findSelf(meta, sock) {
+  const { phone, lid } = selfKeys(sock);
+  const parts = Array.isArray(meta?.participants) ? meta.participants : [];
+  return parts.find((p) => {
+    const id = String(p?.id || "");
+    const ph = id.split(":")[0].split("@")[0];
+    if (phone && ph === phone) return true;
+    if (lid && id.split("@")[0].split(":")[0] === lid) return true;
+    return false;
+  }) || null;
+}
+
+function pushWelcomeLog(key, entry) {
+  try {
+    const cur = engine.getAutoJoinSettings(key);
+    const log = Array.isArray(cur.welcomeLog) ? cur.welcomeLog.slice(-49) : [];
+    log.push(entry);
+    engine.saveAutoJoinSettings(key, { welcomeLog: log });
+  } catch { }
+}
+
+/**
+ * الترحيب بعد انضمام فعلي (أو قبول طلب معلّق) + رسالة التأكيد:
+ *   ① فحص قفل الشات — مقفول للمشرفين والبوت غير مشرف ⇒ لا إرسال + تلجرام يوضح.
+ *   ② غير مفعّل ⇒ إشعار قبول فقط.
+ *   ③ مفعّل ⇒ دفعة الترحيب ثم تأكيد بعدد المُرسل و الزمن.
+ */
+async function welcomeAfterJoin({ uid, sock, groupId, groupName = "", noteIfDisabled = false } = {}) {
+  const key = String(uid || "").trim();
+  if (!key || !sock || !groupId) return null;
+  // ① هل الشات مقفل للمشرفين؟
+  try {
+    const meta = await Promise.race([
+      sock.groupMetadata(groupId),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("metadata-timeout")), 8000)),
+    ]);
+    const self = findSelf(meta, sock);
+    const isAdmin = Boolean(self && (self.admin === "admin" || self.admin === "superadmin"));
+    if (meta?.announce === true && !isAdmin) {
+      const err = "الشات مقفل للمشرفين — لم يُرسل الترحيب";
+      pushWelcomeLog(key, { at: Date.now(), groupId: String(groupId), groupName: String(groupName || ""), sent: 0, failed: 0, error: err });
+      await notifyIfEnabled(key, `🔒 «${groupName || groupId}» — الشات مقفل للمشرفين فقط والبوت ليس مشرفاً، لذلك لم يُرسل الترحيب.\nاجعل البوت مشرفاً في المجموعة ليُرسل الترحيب فور فتح الشات.`);
+      return { skipped: true, reason: "announce-locked" };
+    }
+  } catch { /* لا معلومات ⇒ نُكمل ونجرّب الإرسال */ }
+  // ② الترحيب
+  const cfg = engine.getAutoJoinSettings(key);
+  if (!cfg.welcomeEnabled || !cfg.welcomeText) {
+    // ملاحظة القبول تُرسل فقط من مسار المراقبة (بعد موافقة المشرف) — في
+    // الانضمام المباشر يكفي بطاقة النتيجة القائمة فلا نضاعف الرسائل.
+    if (noteIfDisabled) {
+      await notifyIfEnabled(key, `✅ فُتح الشات في «${groupName || groupId}» — انضم البوت بنجاح. (الترحيب غير مفعّل)`);
+    }
+    return { skipped: true, reason: "disabled" };
+  }
+  const run = await engine.maybeSendWelcome({ uid: key, sock, groupId, groupName });
+  // ③ رسالة التأكيد كما طلب المستخدم
+  await notifyIfEnabled(
+    key,
+    `🎉 «${groupName || groupId}» — فُتح الشات ووصل البوت!\nأُرسل الترحيب: ${run.sent} رسالة` +
+      (run.failed ? ` · فشلت ${run.failed}` : "") +
+      (run.elapsedMs ? ` · خلال ${(run.elapsedMs / 1000).toFixed(1)} ث` : "") +
+      (run.error ? `\n⚠️ ${run.error}` : "")
+  );
+  return run;
+}
+
+/**
+ * فحص دورة واحدة لكل الطلبات المعلّقة — يُستدعى من مؤقّت الحلقة ومن الاختبارات.
+ * لا يرمي أبداً: خطأ دورة واحدة لا يُسقط الحلقة.
+ */
+export async function tickPendingWatch(uid) {
+  const key = String(uid || "").trim();
+  if (!key) return { checked: 0, approved: 0 };
+  const entries = engine.getPendingWatch(key);
+  if (!entries.length) {
+    stopWatchLoop(key);
+    return { checked: 0, approved: 0 };
+  }
+  const sock = sockForUid(key);
+  let checked = 0;
+  let approved = 0;
+  for (const entry of [...entries]) {
+    // مهلة 48 ساعة ⇒ إزالة + إشعار
+    if (entry.at && Date.now() - entry.at > WATCH_MAX_AGE_MS) {
+      engine.removePendingWatch(key, entry.jid);
+      await notifyIfEnabled(key, `⌛ انتهت مهلة مراقبة «${entry.name || entry.jid}» (48 ساعة) — لم يصل قبول من المشرفين. أرسل رابط الدعوة مجدداً لبدء مراقبة جديدة.`);
+      continue;
+    }
+    if (!sock) continue; // لا سوكت حيّ — نُكمل في الدورة القادمة
+    checked += 1;
+    let meta = null;
+    try {
+      meta = await Promise.race([
+        sock.groupMetadata(entry.jid),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("metadata-timeout")), 8000)),
+      ]);
+    } catch { continue; } // خطأ مؤقت ⇒ نعيد الفحص لاحقاً
+    if (!meta) continue;
+    if (!findSelf(meta, sock)) continue; // ما زلنا بانتظار موافقة المشرف
+    // ✅ القبول وقع — الشات «فاتح» لنا الآن: نُزيل المراقبة ونُرسل الترحيب + التأكيد
+    engine.removePendingWatch(key, entry.jid);
+    approved += 1;
+    try {
+      await welcomeAfterJoin({ uid: key, sock, groupId: entry.jid, groupName: entry.name || String(meta.subject || ""), noteIfDisabled: true });
+    } catch { }
+  }
+  return { checked, approved };
+}
+
+/** يضمن وجود حلقة مراقبة واحدة لكل مستخدم (idempotent). */
+export function ensureWatchLoop(uid) {
+  const key = String(uid || "").trim();
+  if (!key) return false;
+  if (watchTimers.has(key)) return true;
+  let running = false;
+  const timer = setInterval(async () => {
+    if (running) return;
+    running = true;
+    try { await tickPendingWatch(key); } catch { } finally { running = false; }
+  }, WATCH_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  watchTimers.set(key, timer);
+  return true;
+}
+
+/** يوقف حلقة مراقبة مستخدم (عند انتهاء القائمة أو في الاختبارات). */
+export function stopWatchLoop(uid) {
+  const key = String(uid || "").trim();
+  const timer = watchTimers.get(key);
+  if (timer) {
+    clearInterval(timer);
+    watchTimers.delete(key);
+    return true;
+  }
+  return false;
+}
+
 /**
  * يعالج نصاً واردا (من واتساب أو من الويب آب) ويُنفّذ سياسة الانضمام.
  * لا يرمي أبداً: رسالة واحدة لا يجوز أن تُسقِط مستمع الرسائل.
@@ -54,6 +228,9 @@ async function notifyOwner(uid, card) {
 export async function handleText({ uid, sock, text, source = "whatsapp" } = {}) {
   const key = String(uid || "").trim();
   if (!key || !sock) return { ok: false, error: "لا يوجد سوكت أو مستخدم" };
+  // [v8.100.0] أي رسالة من المستخدم تُعيد تشغيل حلقة مراقبة طلباته المعلّقة
+  // (الحلقة تنجو من إعادة التشغيل لأن pendingWatch محفوظ في الإعدادات).
+  try { if (engine.getPendingWatch(key).length) ensureWatchLoop(key); } catch { }
   const body = String(text || "");
   if (!engine.extractInviteCodes(body).length) return { ok: true, ignored: true, accepted: [], skipped: [], failed: [] };
 
@@ -75,32 +252,43 @@ export async function handleText({ uid, sock, text, source = "whatsapp" } = {}) 
     text: body,
     settings,
     save: (next) => engine.saveAutoJoinSettings(key, next),
-    onResult: async ({ card }) => {
+    onResult: async ({ card, result, type }) => {
       try { if (engine.getAutoJoinSettings(key).notifyTelegram) await notifyOwner(key, card?.text || card); } catch { }
+      // ═══ [v8.100.0] 👀 طلب معلّق ⇒ مراقبة القروب + رسالة تلجرام توضح المهم ═══
+      try {
+        const _grpP = card?.group || {};
+        const _gidP = _grpP.jid || _grpP.id || result?.jid || card?.jid
+          || card?.metadata?.jid || card?.metadata?.id || null;
+        const _gnameP = _grpP.name || _grpP.subject || card?.metadata?.subject
+          || card?.metadata?.name || "";
+        if (type === "success" && result?.status === "pending" && _gidP && String(_gidP).endsWith("@g.us")) {
+          engine.addPendingWatch(key, { jid: _gidP, name: _gnameP, code: result?.code || "" });
+          ensureWatchLoop(key);
+          process.stderr.write("[AUTOJOIN-WATCH] start " + _gidP + " " + _gnameP + "\n");
+          await notifyIfEnabled(key,
+            `⏳ «${_gnameP || _gidP}» — الانضمام بموافقة المشرفين (الشات مقفل).\n` +
+            `👀 أُرسل الطلب وبدأنا مراقبة القروب الآن.\n` +
+            `أول ما يُقبل الطلب ويفتح الشات: يُرسل الترحيب فوراً + رسالة تأكيد هنا.`);
+        }
+      } catch (e) { process.stderr.write("[AUTOJOIN-WATCH] ERR " + String(e?.message || e).slice(0, 120) + "\n"); }
       // ═══ [v8.98.9] 🔴 إصلاح: الترحيب لم يكن يُستدعى في مسار الانضمام الحقيقي ═══
-      // كان sendWelcomeBurst مُستدعى في processNow (زر يدوي) فقط، بينما المسار
-      // الفعلي (handleIncoming ← رسائل واردة ← كشف رابط دعوة ← انضمام) لا
-      // يستدعيه إطلاقاً ⇒ «الميزة تبدو غير شغالة» رغم سلامة محرّكها.
-      // الآن: بعد انضمام ناجح من المسار التلقائي يُرسل الترحيب أيضاً.
+      // [v8.100.0] بُني على welcomeAfterJoin: فحص قفل الشات + الترحيب + التأكيد.
       try {
         const _cfg = engine.getAutoJoinSettings(key);
-        if (_cfg.welcomeEnabled && _cfg.welcomeText) {
-          // ═══ [v8.99.6] 🔴 إصلاح جذري: مصدر معرّف المجموعة ═══
-          // buildGroupCard يُعيد { group: { jid, name, ... }, ... } — **لا**
-          // metadata. الكود كان يقرأ card.metadata.jid ⇒ undefined دائماً ⇒
-          // الرسالة `skip gid=null`. هذا هو سبب «الترحيب ما شغال» بالضبط.
-          // السجل الحي أثبته: [AUTOJOIN-WELCOME] skip gid=null status=undefined
-          // الآن نقرأ من card.group أولاً ثم بقية المصادر كاحتياط.
-          const _grp = card?.group || {};
-          const _gid = _grp.jid || _grp.id || card?.jid || card?.metadata?.jid
-            || card?.metadata?.id || null;
-          const _gname = _grp.name || _grp.subject || card?.metadata?.subject
-            || card?.metadata?.name || card?.groupName || "";
-          if (_gid && String(_gid).endsWith("@g.us") && card?.status !== "pending") {
-            const _w = await engine.maybeSendWelcome({ uid: key, sock, groupId: _gid, groupName: _gname });
+        const _grp = card?.group || {};
+        const _gid = _grp.jid || _grp.id || result?.jid || card?.jid
+          || card?.metadata?.jid || card?.metadata?.id || null;
+        const _gname = _grp.name || _grp.subject || card?.metadata?.subject
+          || card?.metadata?.name || card?.groupName || "";
+        if (type === "success" && result?.status === "pending") {
+          // طلب معلّق: لا إرسال قبل القبول — المراقبة تتولّى لاحقاً
+          process.stderr.write("[AUTOJOIN-WELCOME] pending → watch " + String(_gid) + "\n");
+        } else if (_cfg.welcomeEnabled && _cfg.welcomeText) {
+          if (_gid && String(_gid).endsWith("@g.us")) {
+            const _w = await welcomeAfterJoin({ uid: key, sock, groupId: _gid, groupName: _gname });
             process.stderr.write("[AUTOJOIN-WELCOME] " + _gid + " sent=" + (_w?.sent || 0) + " failed=" + (_w?.failed || 0) + " skip=" + (_w?.skipped ? (_w.reason || "yes") : "no") + "\n");
           } else {
-            process.stderr.write("[AUTOJOIN-WELCOME] skip gid=" + String(_gid) + " status=" + String(card?.status) + "\n");
+            process.stderr.write("[AUTOJOIN-WELCOME] skip gid=" + String(_gid) + "\n");
           }
         } else {
           process.stderr.write("[AUTOJOIN-WELCOME] disabled enabled=" + !!_cfg.welcomeEnabled + " hasText=" + !!_cfg.welcomeText + "\n");
@@ -154,7 +342,6 @@ export async function processNow({ uid, text, sock = null, welcome = true } = {}
   // هذا هو «التأكد» الذي طلبته: لا نُطلق الـ50 إلا بعد دخول حقيقي.
   const welcomes = [];
   if (welcome !== false && Array.isArray(out?.accepted)) {
-    const cfg = engine.getAutoJoinSettings(key);
     for (const item of out.accepted) {
       const gid = item?.jid || item?.metadata?.jid || null;
       const gname = item?.metadata?.subject || item?.metadata?.name || "";
@@ -163,20 +350,22 @@ export async function processNow({ uid, text, sock = null, welcome = true } = {}
         continue;
       }
       if (item.status === "pending") {
+        // [v8.100.0] نربط القروب بالمراقبة فوراً — أول ما يفتح الشات يُرسل
+        // الترحيب + رسالة التأكيد تلقائياً (الشرط الذي طلبه المستخدم).
+        try {
+          engine.addPendingWatch(key, { jid: gid, name: gname, code: item?.code || "" });
+          ensureWatchLoop(key);
+        } catch { }
         welcomes.push({
           jid: gid, ok: false, sent: 0, skipped: true,
-          reason: "الطلب بانتظار موافقة المشرف — سيُرسل الترحيب بعد القبول",
+          reason: "الطلب بانتظار موافقة المشرف — رُبط القروب بالمراقبة، سيُرسل الترحيب فور القبول",
           pending: true,
         });
         continue;
       }
-      if (!cfg.welcomeEnabled) {
-        welcomes.push({ jid: gid, ok: false, sent: 0, skipped: true, reason: "الميزة معطّلة" });
-        continue;
-      }
       try {
-        const r = await engine.maybeSendWelcome({ uid: key, sock: live, groupId: gid, groupName: gname });
-        welcomes.push({ jid: gid, groupName: gname, ...r });
+        const r = await welcomeAfterJoin({ uid: key, sock: live, groupId: gid, groupName: gname });
+        welcomes.push({ jid: gid, groupName: gname, ...(r || { ok: false }) });
       } catch (e) {
         welcomes.push({ jid: gid, ok: false, sent: 0, error: String(e?.message || e).slice(0, 160) });
       }
