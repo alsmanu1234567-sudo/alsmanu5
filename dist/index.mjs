@@ -297959,6 +297959,44 @@ function registerMessageHandler(sock, userId) {
           }
           break;
         }
+        // ═══ [RICH-TYPES-3 v8.99.15] gif · رسالة صوتية · مرة واحدة · صوتية مؤقتة · فيديو ═══
+        // كلها تعتمد على MEDIA_KEYS + viewOnce + gifPlayback + ptt في Baileys.
+        if (reply.replyType === 'gif' || reply.replyType === 'voice_note' ||
+            reply.replyType === 'view_once' || reply.replyType === 'audio_once' ||
+            reply.replyType === 'video_msg') {
+          let _r3 = null;
+          try {
+            const _rt3 = await import('../services/reply-rich-types3.mjs');
+            const _b3 = _rt3.richType3Builder(reply.replyType);
+            if (!_b3) throw new Error('نوع غير مدعوم: ' + reply.replyType);
+            _r3 = _b3.validate(reply.replyContent);
+
+            // تحميل الوسيط من المعرض أو رابط
+            let _buf3 = null;
+            const _ref3 = _r3.ref;
+            if (String(_ref3).startsWith('local:')) {
+              const { readFile: _rf3 } = await import('node:fs/promises');
+              _buf3 = await _rf3(String(_ref3).slice(6));
+            } else {
+              const { safeImageDownload: _sid3 } = await import('../services/image-tools.mjs');
+              _buf3 = await _sid3(_ref3, { limit: 16 * 1024 * 1024 });
+            }
+            if (!_buf3?.length) throw new Error('تعذّر قراءة ملف الوسيط');
+
+            const _sent3 = await sock.sendMessage(jid, _b3.content(_r3, _buf3), { quoted: msg });
+            if (reply.deleteAfterSec > 0 && _sent3) scheduleReplyDelete(sock, jid, _sent3, reply.deleteAfterSec);
+            logger.info({ type: reply.replyType, bytes: _buf3.length }, 'Rich-3 auto-reply sent');
+          } catch (err) {
+            logger.error({ err, type: reply.replyType }, 'Rich-3 auto-reply failed');
+            try {
+              const _fb3 = _r3
+                ? (await import('../services/reply-rich-types3.mjs')).richType3Builder(reply.replyType).fallback(_r3)
+                : '⚠️ تعذّر إرسال هذا النوع من الردود.';
+              await sock.sendMessage(jid, { text: _fb3 }, { quoted: msg });
+            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich-3 fallback failed'); }
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
