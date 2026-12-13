@@ -41,12 +41,14 @@ function jitter(base) { return base + Math.floor(Math.random() * Math.min(Math.m
  * @param {number} [args.concurrency]   أقصى رسائل متزامنة (افتراضي 30)
  * @param {number} [args.maxAttempts]   محاولات لكل رسالة (افتراضي 5)
  * @param {boolean} [args.adaptive]     تفعيل المراقب التكيّفي (افتراضي true)
+ * @param {number} [args.pacingMs]      فاصل ثابت قبل كل إرسال ناجح (افتراضي 0)
+ *                                      مستخدم من speed= اليدوي: 5% ⇒ 950ms
  * @param {(p:object)=>void} [args.onProgress]
  * @returns {Promise<{ok:boolean,sent:number,failed:number,ms:number,launched:number,retried:number,dropped:number}>}
  */
 export async function fastBurst({
   sock, jid, text, count = 1, concurrency = 30, maxAttempts = 5,
-  adaptive = true, onProgress = null,
+  adaptive = true, pacingMs = 0, onProgress = null,
 } = {}) {
   const out = { ok: false, sent: 0, failed: 0, ms: 0, launched: 0, retried: 0, dropped: 0 };
   if (!sock || typeof sock.sendMessage !== 'function') { out.failed = 1; return out; }
@@ -56,6 +58,8 @@ export async function fastBurst({
   const total = Math.max(1, Math.min(200, Math.trunc(Number(count) || 1)));
   const maxConc = Math.max(1, Math.min(50, Math.trunc(Number(concurrency) || 30)));
   const attempts = Math.max(1, Math.min(6, Math.trunc(Number(maxAttempts) || 5)));
+  // [SP-SPEED v8.99.10] فاصل الإيقاع اليدوي (speed=): 5% ⇒ 950ms · 100%+ ⇒ 0
+  const pace = Math.max(0, Math.min(2000, Math.trunc(Number(pacingMs) || 0)));
 
   let next = 0;
   let settled = 0;
@@ -74,6 +78,7 @@ export async function fastBurst({
 
       for (let attempt = 1; attempt <= attempts && !done; attempt++) {
         try {
+          if (pace > 0) await sleep(jitter(pace));   // إيقاع يدوي هادئ
           await sock.sendMessage(jid, { text: body });
           out.sent += 1;
           done = true;

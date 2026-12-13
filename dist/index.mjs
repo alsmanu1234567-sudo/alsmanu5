@@ -299874,9 +299874,58 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         // طلب المستخدم: «اذا حطيت اسم رد وبعدها العدد يقوم البوت يبعت الرد
         // بالعدد اللي حددته بسرعة». الترتيب الجديد: اسم الرد أولاً ثم العدد.
         // التوافق الخلفي محفوظ: !sp 5 نص  (العدد أولاً) ما زال يعمل.
-        if (myS.spamEnabled && trimmed.startsWith((myS.spamCmd || "!sp") + " ")) {
-          const spRest = trimmed.slice((myS.spamCmd || "!sp").length).trim();
+        if (myS.spamEnabled && (String(trimmed).trim() === (myS.spamCmd || "!sp") || trimmed.startsWith((myS.spamCmd || "!sp") + " "))) {
+          // ── [SP-SPEED v8.99.10] تحكّم يدوي بالسرعة: speed=50% · سرعة=200% ──
+          const _spRaw = trimmed.slice((myS.spamCmd || "!sp").length).trim();
+          let spRest = _spRaw;
+          let _spSpeedPct = 100;
+          const _spSpeedM = _spRaw.match(/(?:^|\s)(?:speed|\u0633\u0631\u0639\u0629)\s*=\s*(\d{1,3})\s*%?/iu);
+          if (_spSpeedM) {
+            _spSpeedPct = Math.max(5, Math.min(200, parseInt(_spSpeedM[1], 10) || 100));
+            spRest = _spRaw.replace(_spSpeedM[0], " ").replace(/\s+/gu, " ").trim();
+          }
+          const _spCfg = (() => {
+            const p = _spSpeedPct;
+            return {
+              pct: p,
+              concurrency: Math.max(1, Math.min(50, Math.round((30 * p) / 100))),
+              pacingMs: p >= 100 ? 0 : Math.round((100 - p) * 10),
+              maxAttempts: 5,
+              adaptive: true,
+            };
+          })();
           const spParts = spRest.split(/\s+/u);
+          // ── [SP-HELP v8.99.10] !sp وحدها ⇒ دليل الاستخدام ──
+          if (!spRest) {
+            let _names = [];
+            try { _names = getUserReplies(userId).map((r) => String(r?.name || "").trim()).filter(Boolean); } catch { _names = []; }
+            const _cmd = myS.spamCmd || "!sp";
+            const _list = _names.length
+              ? _names.slice(0, 12).map((n) => "\u2022 " + n).join("\n") + (_names.length > 12 ? "\n\u2026 \u0648" + (_names.length - 12) + " \u0623\u062e\u0631\u0649" : "")
+              : "\u26A0\uFE0F \u0644\u0627 \u062a\u0648\u062c\u062f \u0631\u062f\u0648\u062f \u0645\u062d\u0641\u0648\u0638\u0629 \u2014 \u0623\u0636\u0641 \u0631\u062f\u0627\u064b \u0623\u0648\u0644\u0627\u064b \u0645\u0646 \u0642\u0633\u0645 \u00ab\u0631\u0633\u0627\u0626\u0644\u064a\u00bb.";
+            const _info = [
+              "\uD83D\uDCA5 *" + _cmd + " \u2014 \u0625\u0631\u0633\u0627\u0644 \u0633\u0631\u064a\u0639*", "",
+              "\uD83D\uDCCC *\u0627\u0644\u0627\u0633\u062a\u062e\u062f\u0627\u0645*",
+              _cmd + " \u200F<\u0627\u0633\u0645 \u0627\u0644\u0631\u062f> [\u0627\u0644\u0639\u062f\u062f] [speed=<\u0627\u0644\u0646\u0633\u0628\u0629>%]",
+              _cmd + " \u200F<\u0627\u0644\u0646\u0635> <\u0627\u0644\u0639\u062f\u062f> [speed=<\u0627\u0644\u0646\u0633\u0628\u0629>%]", "",
+              "\uD83D\uDCDD *\u0623\u0645\u062b\u0644\u0629*",
+              _cmd + " \u062a\u0631\u062d\u064a\u0628 100",
+              _cmd + " \u062a\u0631\u062d\u064a\u0628 100 speed=50%",
+              _cmd + " \u0645\u0631\u062d\u0628\u0627 200 speed=200%", "",
+              "\u26A1 *\u0627\u0644\u0633\u0631\u0639\u0629* (\u0645\u0646 5% \u0625\u0644\u0649 200%)",
+              "5%   \u2190 \u0647\u0627\u062f\u0626 \u062c\u062f\u0627\u064b (\u0631\u0633\u0627\u0644\u0629 \u0643\u0644 ~1 \u062b\u0627\u0646\u064a\u0629)",
+              "50%  \u2190 \u0645\u062a\u0648\u0633\u0637",
+              "100% \u2190 \u0627\u0644\u0648\u0636\u0639 \u0627\u0644\u0637\u0628\u064a\u0639\u064a \u2b05 *\u0627\u0644\u062d\u0627\u0644\u064a*",
+              "200% \u2190 \u0623\u0642\u0635\u0649 \u0633\u0631\u0639\u0629 (50 \u0645\u062a\u0632\u0627\u0645\u0646\u0629)", "",
+              "\uD83D\uDD22 *\u0627\u0644\u062d\u062f \u0627\u0644\u0623\u0642\u0635\u0649*: 200 \u0631\u0633\u0627\u0644\u0629",
+              "\uD83D\uDD01 *\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0629*: 5 \u0645\u062d\u0627\u0648\u0644\u0627\u062a \u062a\u0635\u0627\u0639\u062f\u064a\u0629",
+              "\uD83E\uDDE0 *\u062a\u0643\u064a\u0651\u0641 \u062a\u0644\u0642\u0627\u0626\u064a*: \u064a\u062e\u0641\u0651\u0636 \u0646\u0641\u0633\u0647 \u0639\u0646\u062f \u0631\u0641\u0636 \u0648\u0627\u062a\u0633\u0627\u0628 \u0648\u064a\u0631\u062a\u0641\u0639 \u0628\u0639\u062f \u0627\u0644\u0646\u062c\u0627\u062d", "",
+              "\uD83D\uDCDA *\u0631\u062f\u0648\u062f\u0643 \u0627\u0644\u0645\u062d\u0641\u0648\u0638\u0629* (" + _names.length + ")",
+              _list,
+            ].join("\n");
+            try { await activeSock.sendMessage(jid, { text: _info }); } catch {}
+            return; // [DISPATCH-FIX]
+          }
           // ── [SP-NAMED v8.99.6] محاولة مطابقة اسم رد قبل تفسير العدد ──
           {
             const _myReplies = getUserReplies(userId);
@@ -299919,12 +299968,13 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 try { await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F الرد «${_hit.name}» فارغ — لا نص فيه.` }); } catch {}
               } else {
                 // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
-                const _burst = await _fastBurst({ sock: activeSock, jid, text: _body, count: _count });
+                const _burst = await _fastBurst({ sock: activeSock, jid, text: _body, count: _count, concurrency: _spCfg.concurrency, maxAttempts: _spCfg.maxAttempts, adaptive: _spCfg.adaptive, pacingMs: _spCfg.pacingMs });
                 const _sent = _burst.sent, _failed = _burst.failed, _ms = _burst.ms;
                 logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms }, "[SP-NAMED] burst finished");
                 try {
                   await activeSock.sendMessage(jid, {
                     text: `\u2705 «${_hit.name}» \u00D7 ${_count} \u2014 \u0623\u064F\u0631\u0633\u0644 ${_sent} \u062e\u0644\u0627\u0644 ${(_ms / 1000).toFixed(2)} \u062b` +
+                      (_spSpeedPct !== 100 ? `\n\u26A1 \u0627\u0644\u0633\u0631\u0639\u0629: ${_spSpeedPct}%` : "") +
                       (_failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${_failed}` : "")
                   });
                 } catch {}
@@ -299943,13 +299993,14 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 200 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 200 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
           } else {
             // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
-            const _burst = await _fastBurst({ sock: activeSock, jid, text: spText, count: spCount });
+            const _burst = await _fastBurst({ sock: activeSock, jid, text: spText, count: spCount, concurrency: _spCfg.concurrency, maxAttempts: _spCfg.maxAttempts, adaptive: _spCfg.adaptive, pacingMs: _spCfg.pacingMs });
             const sent = _burst.sent, failed = _burst.failed, ms = _burst.ms;
             logger.info({ jid, spCount, sent, failed, ms }, "[SP-FAST] burst finished");
             // تقرير سريع للمستخدم بعد انتهاء الدفعات
             try {
               await activeSock.sendMessage(jid, {
                 text: `\u2705 \u0623\u0631\u0633\u0644\u062A ${sent}/${spCount} \u2014 \u062e\u0644\u0627\u0644 ${(ms / 1000).toFixed(2)} \u062b` +
+                  (_spSpeedPct !== 100 ? `\n\u26A1 \u0627\u0644\u0633\u0631\u0639\u0629: ${_spSpeedPct}%` : "") +
                   (failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${failed} \u0631\u0633\u0627\u0644\u0629` : "")
               });
             } catch {}
