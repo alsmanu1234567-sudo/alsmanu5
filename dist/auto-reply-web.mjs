@@ -3,6 +3,7 @@ import {richTypeBuilder} from '../services/reply-rich-types.mjs';
 import {richType2Builder} from '../services/reply-rich-types2.mjs';
 import {richType3Builder} from '../services/reply-rich-types3.mjs';
 import {validatePollResult} from '../services/reply-poll-result.mjs';
+import { buildMessageParams } from '../services/button-layout.mjs';
 import {typingSettings,validateTypingSettings} from '../services/reply-typing.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -121,6 +122,17 @@ export function validateWebReply(uid, input, existing = {}) {
     morphEdits=input.morphEdits.map(e=>{const text=STR(e.text,4000,'نص التعديل'), delaySeconds=Number(e.delaySeconds);if(!text||!Number.isFinite(delaySeconds)||delaySeconds<0.1||delaySeconds>300) throw Error('التعديل يحتاج نصاً ومدة بين 0.1 و300 ثانية');return {text,delaySeconds};});
   }
   if(replyType.startsWith('button_')) validateInteractiveConfig(replyType,replyContent);
+  // [BUTTON-LAYOUT v8.99.18] 🎛️ التحقق من شكل الأزرار عند الحفظ
+  if (replyType.startsWith('button_')) {
+    try {
+      const cfgBtn = JSON.parse(replyContent || '{}');
+      if (cfgBtn.buttonStyle && cfgBtn.buttonStyle !== 'auto') {
+        buildMessageParams(cfgBtn);   // يرمي رسالة واضحة عند الحد/الشكل الخاطئ
+      }
+    } catch (e) {
+      if (e?.message && !/JSON/.test(e.message)) throw Error(e.message);
+    }
+  }
   if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent); }
   // ═══ [v8.99.17] التحقق من الأنواع الخمسة عشر الجديدة عند الحفظ ═══
   // السبب: كان كل نوع جديد يُرفض بـ 400 «نوع الرد غير مدعوم» لأن TYPES لم

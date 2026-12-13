@@ -549,6 +549,17 @@
       }
     });
     // [POLL-RESULT] إضافة/حذف خيار
+    // [BUTTON-LAYOUT v8.99.18] 🎛️ تمييز الشكل المختار + تحديث المعاينة
+    document.addEventListener('change',(ev)=>{
+      if(ev.target.name==='arBtnStyle'){
+        document.querySelectorAll('.bl-opt').forEach(el=>el.classList.toggle('bl-on',el.getAttribute('data-bl')===ev.target.value));
+        try{refreshPreview()}catch{}
+      }
+      if(ev.target.id==='arBtnDividers'){try{refreshPreview()}catch{}}
+    });
+    document.addEventListener('input',(ev)=>{
+      if(['arBtnLimit','arBtnListTitle','arBtnBtnTitle'].includes(ev.target.id)){try{refreshPreview()}catch{}}
+    });
     click('arAddPrOpt',()=>{
       const box=$('arPrOpts'); if(!box)return;
       const n=box.querySelectorAll('[data-pr-opt]').length;
@@ -647,7 +658,7 @@
       html=`<div class="pv-bubble"><div class="pv-text"><b>📊 ${e(nm)||'<span class="pv-muted">سؤال التصويت…</span>'}</b></div>${opts.map(o=>{const pct=Math.round((o.votes/tot)*100);return `<div style="padding:4px 0"><small>${e(o.option)} · ${o.votes} (${pct}%)</small><div style="height:6px;background:#333;border-radius:3px"><div style="height:6px;background:#25d366;border-radius:3px;width:${pct}%"></div></div></div>`}).join('')||'<div class="pv-muted">لا خيارات</div>'}<div class="pv-foot">إجمالي الأصوات: ${tot}</div></div>`;
     } else if(type.startsWith('button_')){
       const entries=readBtnRows();
-      html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${entries.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join('')||'<div class="pv-muted">لا أزرار بعد</div>'}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
+      html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${(()=>{const st=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';const limRaw=($('arBtnLimit')?.value||'').trim();const LIM={auto:2,compact:10,split:2,stacked:1,sheet:0};const lim=limRaw!==''?Math.max(0,Math.min(10,Number(limRaw)||0)):(LIM[st]??2);const inB=entries.slice(0,lim),inSheet=entries.slice(lim);const div=$('arBtnDividers')?.checked;return (inB.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join(div?'<div class="pv-div"></div>':'')||'')+(inSheet.length&&lim<entries.length?`<div class="pv-sheet">⬒ ${e(($('arBtnListTitle')?.value||'').trim()||'الخيارات')} · ${inSheet.length} في ورقة سفلية</div>`:'')||'<div class="pv-muted">لا أزرار بعد</div>'})()}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
     }else if(type==='carousel'){
       let cards=[];try{cards=readCards()}catch{}
       html=`<div class="pv-bubble"><div class="pv-text">${e($('arCarouselCaption')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-cards">${cards.map((c,i)=>{const im=document.querySelector(`.ar-carousel-card[data-card="${i}"] .cc-image-preview img`)?.getAttribute('src')||'';return `<div class="pv-card">${im?`<img class="pv-img" src="${im}">`:''}<b>${e(c.title||'بطاقة')}</b><span>${e(c.body||'')}</span><div class="pv-btns">${(c.buttons||[]).map(b=>`<div class="pv-btn">${e(b.label||'زر')}</div>`).join('')||'<div class="pv-muted">لا أزرار</div>'}</div></div>`}).join('')}</div><div class="pv-foot">${e($('arCarouselFooter')?.value||'')}</div></div>`;
@@ -1025,7 +1036,22 @@
     if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
     if(type==='rotating')return area('arRotating','الرسائل المتناوبة',(r.rotatingMessages||[]).join('\n'),'رسالة واحدة في كل سطر، وتُرسل بالتتابع.');
     if(type==='morphing')return area('arContent','النص الأولي',r.replyContent||'')+area('arMorph','التعديلات',(r.morphEdits||[]).map(x=>`${x.delaySeconds}|${x.text}`).join('\n'),'كل سطر: الثواني|النص الجديد');
-    if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
+    // ═══ [BUTTON-LAYOUT v8.99.18] 🎛️ التحكم في شكل الأزرار ═══
+    // ما كان مفقوداً: messageParamsJson كان "{}" ثابتاً ⇒ شكل واتساب
+    // الافتراضي فقط (زرّان صغيران أفقيان) ولا وسيلة لتغييره.
+    function buttonLayoutField(cfg){
+      const style=cfg.buttonStyle||'auto';
+      const lim=cfg.inThreadButtonsLimit===undefined?'':cfg.inThreadButtonsLimit;
+      const opts=[['auto','🎲 افتراضي واتساب','لا تدخّل'],['compact','➖ كلها معاً','كل الأزرار داخل الفقاعة'],['split','⚌ زرّان جنب بعض','زرّان فوق والباقي في ورقة'],['stacked','▤ زر واحد فوق','زر واحد والباقي في ورقة'],['sheet','⬒ الكل في ورقة سفلية','لا أزرار في الفقاعة']];
+      return `<div class="ar-field"><span>🎛️ شكل الأزرار</span>`+
+        `<div class="bl-grid">${opts.map(([v,t,d])=>`<label class="bl-opt${style===v?' bl-on':''}" data-bl="${v}"><input type="radio" name="arBtnStyle" value="${v}" ${style===v?'checked':''}><b>${t}</b><small>${d}</small></label>`).join('')}</div></div>`+
+        `<label class="ar-field"><span>عدد الأزرار داخل الفقاعة (0–10 · اتركه فارغاً للافتراضي)</span><input id="arBtnLimit" type="number" min="0" max="10" placeholder="تلقائي" value="${lim}"></label>`+
+        `<label class="ar-field"><span>عنوان الورقة السفلية (اختياري)</span><input id="arBtnListTitle" maxlength="40" placeholder="قائمة الخيارات" value="${e(cfg.listTitle||'')}"></label>`+
+        `<label class="ar-field"><span>نص زر فتح الورقة (اختياري)</span><input id="arBtnBtnTitle" maxlength="40" placeholder="عرض الخيارات" value="${e(cfg.buttonTitle||'')}"></label>`+
+        `<label class="ar-field ar-inline"><input id="arBtnDividers" type="checkbox" ${cfg.dividerIndices?'checked':''}><span>فواصل بين الأزرار</span></label>`+
+        `<div class="ar-note">🎛️ <b>شكل الأزرار لا يغيّر عددها</b> — يغيّر كيف يعرضها واتساب: كم زراً يظهر داخل الفقاعة والباقي في ورقة سفلية. «افتراضي» = سلوك واتساب بلا تدخّل.</div>`;
+    }
+    if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind)+buttonLayoutField(cfg)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
     const withImage=['text','ai'].includes(type)?imagePickerField(r.imageRef,{title:'صورة مع الرد (اختياري)'}):'';
     return area('arContent',type==='ai'?'برومبت الرد (اختياري)':type==='reaction'?'الإيموجي':'نص الرد',r.replyContent==='__ai_default__'?'':r.replyContent||'',type==='text'?'المتغيرات: {name} {number} {group} {time} {date} {random}':type==='ai'?'اتركه فارغاً لاستخدام الإعداد الافتراضي.':'')+withImage;
   }
@@ -1367,12 +1393,25 @@
         payload.replyContent=JSON.stringify({name,options,quiz:($('arPrType')?.value||'0')==='1'});
       }
       if(type.startsWith('button_')){
+        // [BUTTON-LAYOUT v8.99.18] 🎛️ شكل الأزرار
+        const btnStyle=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';
+        const btnLimit=($('arBtnLimit')?.value||'').trim();
+        Object.assign(payload,{
+          ...(btnStyle!=='auto'?{buttonStyle:btnStyle}:{}),
+          ...(btnLimit!==''?{inThreadButtonsLimit:Number(btnLimit)}:{}),
+          ...(($('arBtnListTitle')?.value||'').trim()?{listTitle:($('arBtnListTitle').value).trim()}:{}),
+          ...(($('arBtnBtnTitle')?.value||'').trim()?{buttonTitle:($('arBtnBtnTitle').value).trim()}:{}),
+          ...($('arBtnDividers')?.checked?{dividerIndices:true}:{}),
+        });
         const entries=readBtnRows().map(x=>({label:x.label,value:x.value,type:x.type||'quick',...(x.next?{next:x.next}:{})}));
         if(!entries.length)throw Error('أضف زراً واحداً على الأقل');
         if(type==='button_url'&&entries.some(x=>x.type==='url'&&!/^https?:\/\//i.test(x.value)))throw Error('أزرار الروابط تحتاج رابطاً يبدأ بـ https://');
         const steps=readSteps();
         if(Object.values(steps).some(s=>!s.text))throw Error('اكتب نص كل خطوة');
-        payload.replyContent=JSON.stringify({text:$('arButtonBody').value.trim(),entries,...(Object.keys(steps).length?{steps}:{})});
+        // [BUTTON-LAYOUT v8.99.18] 🎛️ ندمج إعدادات الشكل مع بقية الحقول
+        payload.replyContent=JSON.stringify({...payload,text:$('arButtonBody').value.trim(),entries,...(Object.keys(steps).length?{steps}:{})});
+        delete payload.buttonStyle; delete payload.inThreadButtonsLimit;
+        delete payload.listTitle; delete payload.buttonTitle; delete payload.dividerIndices;
       }
       // [REPLY-IMAGE] صورة اختيارية مع أي رد نصي أو أزرار
       if(['text','ai','button_quick','button_url','button_list'].includes(type)){

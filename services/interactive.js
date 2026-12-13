@@ -194,7 +194,9 @@ export async function sendInteractive(sock, chatId, options = {}) {
           buttonParamsJson: button.buttonParamsJson,
         })
       ),
-      messageParamsJson: "{}",
+      // [BUTTON-LAYOUT v8.99.18] 🎛️ كان "{}" ثابتاً ⇒ شكل واتساب الافتراضي
+      // فقط (زرّان صغيران). الآن يُبنى من options.messageParams.
+      messageParamsJson: options.messageParams || "{}",
       messageVersion: 1,
     }),
   });

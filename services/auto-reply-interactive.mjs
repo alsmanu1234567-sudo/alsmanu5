@@ -11,6 +11,7 @@
  * [MULTI-STEP] كل زر يقدر يفتح خطوة تالية داخل نفس الرد (قوائم متداخلة بلا حدود عملية).
  */
 import { quickReply, listButton, urlButton, copyButton, callButton, sendInteractive } from './interactive.js';
+import { messageParamsFromContent } from './button-layout.mjs';
 
 export const ENTRY_TYPES = ['quick', 'url', 'copy', 'call'];
 const MAX_ENTRIES = 10;
@@ -162,6 +163,8 @@ export function makeInteractiveMessage(rule, { stepKey = null, footer = '' } = {
     text: block.text, buttons,
     footer: String(footer || defaultFooter).slice(0, 60),
     ...(imageRef ? { imageRef } : {}),
+    // [BUTTON-LAYOUT v8.99.18] 🎛️ شكل الأزرار — يُقرأ من replyContent
+    messageParams: messageParamsFromContent(rule.replyContent),
   };
 }
 
