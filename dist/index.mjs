@@ -306589,6 +306589,46 @@ function createDevDiagService() {
             const gen = generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
             sentId = gen.key.id;
             await sock.relayMessage(jid, gen.message, { messageId: sentId });
+          } else if (variant === "interactive" || variant === "native") {
+            // الأزرار الحديثة — الشكل الذي نعرف أنه يعمل، للمقارنة
+            const I = proto.Message.InteractiveMessage;
+            const interactiveMessage = I.create({
+              body: I.Body.create({ text: "🧩 أزرار حديثة — للمقارنة" }),
+              footer: I.Footer.create({ text: "interactiveMessage" }),
+              nativeFlowMessage: I.NativeFlowMessage.create({
+                buttons: [
+                  I.NativeFlowMessage.NativeFlowButton.create({ name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "نعم", id: "yes" }) }),
+                  I.NativeFlowMessage.NativeFlowButton.create({ name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "لا", id: "no" }) }),
+                ],
+                messageParamsJson: "{}",
+                messageVersion: 1,
+              }),
+            });
+            const gen = generateWAMessageFromContent(jid, { viewOnceMessage: { message: { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 }, interactiveMessage } } }, { userJid: sock.user?.id });
+            sentId = gen.key.id;
+            await sock.relayMessage(jid, gen.message, { messageId: sentId });
+          } else if (variant === "buttons") {
+            // buttonsMessage القديمة (رسالة أزرار منفصلة عن القوالب)
+            const ButtonsMessage = proto.Message.ButtonsMessage;
+            const content = {
+              buttonsMessage: ButtonsMessage.create({
+                contentText: "🧩 buttonsMessage — أزرار صغيرة",
+                footerText: "buttonsMessage",
+                headerType: 1,
+                text: "",
+                buttons: [
+                  proto.Message.Button.create({ buttonId: "yes", buttonText: { displayText: "نعم" }, type: 1 }),
+                  proto.Message.Button.create({ buttonId: "no", buttonText: { displayText: "لا" }, type: 1 }),
+                ],
+              }),
+            };
+            const gen = generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
+            sentId = gen.key.id;
+            await sock.relayMessage(jid, gen.message, { messageId: sentId });
+          } else if (variant === "text") {
+            // مرجع سليم: إرسال عادي يجب أن يُقرّ
+            const res = await sock.sendMessage(jid, { text: "🧩 مرجع — text عادي" });
+            sentId = res?.key?.id;
           } else {
             return { ok: false, message: "variant غير معروف" };
           }
