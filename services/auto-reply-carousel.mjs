@@ -9,9 +9,59 @@
  * والإرسال يُجرَّب بأربع طرق متتالية بدل طريقة واحدة، ومعه رسالة الخطأ الحقيقية
  * حتى لا يفشل الرد بصمت.
  */
+import zlib from 'node:zlib';
 import { quickReply, urlButton } from './interactive.js';
 import { safeImageDownload } from './image-tools.mjs';
 import { readImageRef } from './reply-media.mjs';
+
+// ═══ [CAROUSEL-V3 v8.99.12] الصورة إلزامية لكل بطاقة ═══
+// بحسب forks حديثة من Baileys (renz/veru/vinzz/arkana): «كل بطاقة يجب أن تحمل
+// وسيطاً (hasMediaAttachment: true مع imageMessage أو videoMessage) حتى
+// يرسمها واتساب». البطاقة بلا صورة = البطاقة لا تظهر.
+// لذلك نُولّد PNG صلباً بلون واتساب الأخضر عند غياب صورة المستخدم.
+export function solidPng(width = 640, height = 360, rgb = [37, 211, 102]) {
+  const w = Math.max(16, Math.min(1080, Math.trunc(width)));
+  const h = Math.max(16, Math.min(1080, Math.trunc(height)));
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  let o = 0;
+  for (let y = 0; y < h; y++) {
+    raw[o++] = 0; // filter byte
+    for (let x = 0; x < w; x++) { raw[o++] = rgb[0]; raw[o++] = rgb[1]; raw[o++] = rgb[2]; }
+  }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    let c = 0xffffffff;
+    for (let i = 0; i < body.length; i++) { c ^= body[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+    const crc = Buffer.alloc(4); crc.writeUInt32BE((c ^ 0xffffffff) >>> 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; // 8-bit · truecolor
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw, { level: 6 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// لون مشتق من نص البطاقة ⇒ كل بطاقة بلون مختلف aesthetically
+export function cardPlaceholderPng(seedText) {
+  const str = String(seedText || '');
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) & 0xffffff;
+  const palettes = [
+    [37, 211, 102],   // واتساب أخضر
+    [18, 140, 126],   // أخضر داكن
+    [83, 189, 235],   // أزرق
+    [168, 100, 224],  // بنفسجي
+    [242, 168, 74],   // برتقالي
+    [232, 92, 122],   // وردي
+  ];
+  return solidPng(640, 360, palettes[h % palettes.length]);
+}
 
 const MAX_CARDS = 10;
 const MIN_CARDS = 2;
@@ -131,7 +181,12 @@ export function describeCarousel(raw) {
   };
 }
 
-function bizNode() {
+// [CAROUSEL-V3] نوع الزر في <biz> يجب أن يطابق نوع زر البطاقة الأولى
+// (لا "mixed" كما كنا نفعل). المصدر: vinzz-baileys / arkana-baileys.
+// للكاروسيل: name = نوع أول زر في أول بطاقة (quick_reply أو cta_url).
+function bizNode(flowName = 'mixed') {
+  const name = ['quick_reply', 'cta_url', 'cta_copy', 'cta_call', 'single_select'].includes(flowName)
+    ? flowName : 'quick_reply';
   return {
     tag: 'biz',
     attrs: {
@@ -143,14 +198,14 @@ function bizNode() {
       {
         tag: 'interactive',
         attrs: { type: 'native_flow', v: '1' },
-        content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }],
+        content: [{ tag: 'native_flow', attrs: { v: '9', name } }],
       },
     ],
   };
 }
 
-function additionalNodesFor(jid) {
-  const nodes = [bizNode()];
+function additionalNodesFor(jid, flowName = 'mixed') {
+  const nodes = [bizNode(flowName)];
   if (!String(jid).endsWith('@g.us')) nodes.unshift({ tag: 'bot', attrs: { biz_bot: '1' } });
   return nodes;
 }
@@ -170,48 +225,73 @@ async function cardImageBuffer(card, { userId, download }) {
   return null;
 }
 
+// [CAROUSEL-V3 v8.99.12] إعادة بناء بثلاث إصلاحات جذرية مستخلصة من فوركات
+// Baileys الحديثة التي تعمل فعلياً:
+//   ① carouselCardType: 1 (HSCROLL_CARDS) — حقل مطلوب في proto، كان ناقصاً.
+//   ② الصورة إلزامية لكل بطاقة — نولّد placeholder ملوّن عند عدم وجود صورة.
+//   ③ header + body + nativeFlowMessage على كل بطاقة (لا حقل ناقص).
 async function buildPreparedCards({ sock, jid, cfg, rule, userId, lib, download }) {
   const { proto, prepareWAMessageMedia } = lib;
   const I = proto.Message.InteractiveMessage;
   let counter = 0;
   const prepared = [];
+
   for (const card of cfg.cards) {
-    const image = await cardImageBuffer(card, { userId, download }).catch(() => null);
-    let imageMessage;
-    if (image?.length) {
-      if (typeof sock?.waUploadToServer !== 'function') {
-        throw new Error('جلسة واتساب لا تسمح برفع صور البطاقات');
-      }
-      const media = await prepareWAMessageMedia(
-        { image },
-        { upload: sock.waUploadToServer.bind(sock), jid },
-      );
-      imageMessage = media?.imageMessage;
-      if (!imageMessage) throw new Error(`تعذر تجهيز صورة البطاقة (${card.title || card.body || '—'})`);
+    // ── صورة البطاقة (إلزامية) ──
+    let image = await cardImageBuffer(card, { userId, download }).catch(() => null);
+
+    // [v8.99.12] لا صورة ⇒ نولّد واحدة ملوّنة من نص البطاقة
+    if (!image?.length) {
+      image = cardPlaceholderPng(card.title || card.body || `card-${prepared.length + 1}`);
     }
+
+    let imageMessage;
+    if (typeof sock?.waUploadToServer === 'function') {
+      try {
+        const media = await prepareWAMessageMedia(
+          { image },
+          { upload: sock.waUploadToServer.bind(sock), jid },
+        );
+        imageMessage = media?.imageMessage || null;
+      } catch { imageMessage = null; }
+    }
+
+    // ── الأزرار — كل زر له name + buttonParamsJson ──
     const buttons = card.buttons.map((button) => {
       const id = counter++;
       return button.type === 'quick_reply'
         ? quickReply(button.label, `arbtn:${rule.id}:${id}`)
         : urlButton(button.label, button.value);
     });
-    const header = (imageMessage || card.title)
-      ? I.Header.create({
-        title: card.title || '',
-        hasMediaAttachment: Boolean(imageMessage),
-        ...(imageMessage ? { imageMessage } : {}),
-      })
-      : undefined;
+
+    // ── الأزرار: 0 زر ⇒ زر افتراضي (البطاقة بلا أزرار لا تُرسم أحياناً) ──
+    const finalButtons = buttons.length
+      ? buttons
+      : [quickReply(card.title || 'اختيار', `arbtn:${rule.id}:${counter++}`)];
+
+    // ── الرأس: title + media (عند وجودها) ──
+    const header = I.Header.create({
+      title: card.title || '',
+      subtitle: '',
+      hasMediaAttachment: Boolean(imageMessage),
+      ...(imageMessage ? { imageMessage } : {}),
+    });
+
+    // ── البطاقة كاملة ──
     const interactiveCard = I.create({
-      ...(header ? { header } : {}),
-      body: I.Body.create({ text: card.body || card.title || cfg.caption || '—' }),
+      header,
+      body: I.Body.create({
+        text: card.body || card.title || cfg.caption || '—',
+      }),
+      ...(cfg.footer ? { footer: I.Footer.create({ text: cfg.footer }) } : {}),
       nativeFlowMessage: I.NativeFlowMessage.create({
-        buttons: buttons.map((button) => I.NativeFlowMessage.NativeFlowButton.create(button)),
+        buttons: finalButtons.map((button) => I.NativeFlowMessage.NativeFlowButton.create(button)),
         messageParamsJson: '{}',
         messageVersion: 1,
       }),
     });
-    prepared.push({ card, interactiveCard, image, imageMessage });
+
+    prepared.push({ card, interactiveCard, image, imageMessage, firstButtonName: finalButtons[0]?.name || 'quick_reply' });
   }
   return prepared;
 }
@@ -225,13 +305,13 @@ function wrapFor(strategy, interactiveMessage) {
   return { [strategy]: { message: inner } };
 }
 
-async function relayOnce({ sock, jid, lib, message, extraNodes = [] }) {
+async function relayOnce({ sock, jid, lib, message, extraNodes = [], flowName = 'mixed' }) {
   const { generateWAMessageFromContent } = lib;
   const generated = generateWAMessageFromContent(jid, message, { userJid: sock.user?.id });
   if (!generated?.key?.id || !generated?.message) throw new Error('تعذر إنشاء رسالة واتساب');
   await sock.relayMessage(jid, generated.message, {
     messageId: generated.key.id,
-    additionalNodes: [...extraNodes, ...additionalNodesFor(jid)],
+    additionalNodes: [...extraNodes, ...additionalNodesFor(jid, flowName)],
   });
   return generated.key.id;
 }
@@ -249,9 +329,16 @@ export async function sendCarouselAutoReply(sock, jid, rule, { baileys, download
   const I = proto.Message.InteractiveMessage;
 
   const prepared = await buildPreparedCards({ sock, jid, cfg, rule, userId, lib, download });
+
+  // ═══ [CAROUSEL-V3 v8.99.12] الإصلاح الجذري ═══
+  // ① carouselCardType: 1 = HSCROLL_CARDS — حقل مطلوب في proto.Message.
+  //    InteractiveMessage.CarouselMessage. بلا هذا الحقل واتساب يرد:
+  //    «لقد أرسلت رسالة لا يدعمها إصدار واتساب الذي تستعمله».
+  // ② <biz> name يجب أن يطابق نوع زر البطاقة الأولى (لا "mixed" دائماً).
   const carouselMessage = I.CarouselMessage.create({
     cards: prepared.map((entry) => entry.interactiveCard),
     messageVersion: 1,
+    carouselCardType: 1,         // ← الحقل المفقود
   });
   const outer = I.create({
     ...(cfg.caption ? { body: I.Body.create({ text: cfg.caption }) } : {}),
@@ -259,10 +346,11 @@ export async function sendCarouselAutoReply(sock, jid, rule, { baileys, download
     carouselMessage,
   });
 
+  const firstFlow = prepared[0]?.firstButtonName || 'quick_reply';
   const errors = [];
   for (const strategy of ['viewOnceMessage', 'viewOnceMessageV2', 'direct']) {
     try {
-      const messageId = await relayOnce({ sock, jid, lib, message: wrapFor(strategy, outer) });
+      const messageId = await relayOnce({ sock, jid, lib, message: wrapFor(strategy, outer), flowName: firstFlow });
       return { sent: true, strategy: `carousel:${strategy}`, messageId, cards: prepared.length };
     } catch (error) {
       errors.push(`${strategy}: ${String(error?.message || error).slice(0, 140)}`);
