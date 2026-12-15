@@ -125,8 +125,12 @@ function clearPendingKick(groupJid, ...jids) {
 async function kickImmediately({ userId, sock, groupJid, memberJid, name, reasonText, count, notifyText }) {
   clearPendingKick(groupJid, memberJid);
   try {
-    await sock.groupParticipantsUpdate(groupJid, [memberJid], "remove");
-    recordKicked(userId, groupJid, { jid: memberJid, reason: reasonText, count: Number(count) || 0, name: name || "" });
+    const result = await removeParticipant(sock, groupJid, [memberJid]);
+    if (!result.ok) {
+      await sock.sendMessage(groupJid, { text: `تعذر الطرد الفوري: ${kickErrorText(result.status)}` }).catch(() => {});
+      return false;
+    }
+    recordKicked(userId, groupJid, { jid: result.jid || memberJid, reason: reasonText, count: Number(count) || 0, name: name || "" });
     noteGuardEvent(userId, groupJid, "kicked", { jid: memberJid, name, reason: reasonText });
     if (notifyText) await sock.sendMessage(groupJid, { text: notifyText }).catch(() => { });
     return true;
@@ -738,7 +742,7 @@ const COMMANDS = [
   // [v8.97.3] أمر تشخيص ذاتي: يخبرك مباشرة هل الأوامر تعمل ومن أنت في نظر البوت.
   // السبب: اعتمدنا على لوحة المطوّر فتبيّن أنها قد تعرض نسخة بوت أخرى (pid مختلف).
   { key: "selfcheck", aliases: ["فحص", "تشخيص", "selfcheck", "صحة"], usage: ".فحص", description: "فحص ذاتي: يعرض الإصدار وهل تُنفَّذ الأوامر ودورك في المجموعة وإحصاءات وصول الرسائل" },
-  { key: "delete", aliases: ["حزف", "حذف", "حدف", "مسح", "delete"], usage: ".حزف  أو  .حزف 100", description: "بالرد على رسالة يحذفها للجميع. مع رقم: يحذف آخر N رسالة (حتى 300) من الأحدث للأقدم، ولا يعيد المحذوف سابقاً. إن رددت على شخص يحذف آخر N رسالة أرسلها هو.", adminOnly: true },
+  { key: "delete", aliases: ["حزف", "حذف", "حدف", "مسح", "delete"], usage: ".حزف  أو  .حزف 100", description: "بالرد يحذف الرسالة؛ مع رقم يطلب حذف آخر N رسالة، أو آخر N رسالة للعضو عند الرد عليه.", adminOnly: true },
   { key: "kick", aliases: ["طرد", "كيك"], usage: ".طرد @العضو", description: "يطرد العضو فوراً مع كرت أحمر", adminOnly: true },
   { key: "kickall", aliases: ["طرد-الكل", "طرد الكل", "كيك-الكل"], usage: ".طرد الكل", description: "يطرد كل الأعضاء (غير المشرفين) في ثانية واحدة", adminOnly: true },
   { key: "add", aliases: ["اضافه", "اضافة", "add"], usage: ".اضافة 249xxxxxxxxx", description: "يضيف رقماً برمز الدولة إلى المجموعة", adminOnly: true },
@@ -895,22 +899,46 @@ const participantsCache = new Map();
 const recentMessages = new Map();
 // [DELETE-FIX v8.97.0] كان 120 ⇒ طلب حذف 100+ لا يجد ما يكفي، والحذف الثاني
 // كان «يصعد» فوق المحذوف فيحذف رسائل أقدم بدل التي تليها.
-const RECENT_MAX = 600;
+const RECENT_MAX = 5000;
+const RECENT_GROUPS_MAX = 200;
+const RECENT_TOTAL_MAX = 50000;
 function rememberMessage(groupJid, message) {
   try {
     const key = message?.key;
-    if (!groupJid || !key?.id) return;
+    if (!groupJid?.endsWith("@g.us") || !key?.id || !message.message || message.message.protocolMessage || message.message.reactionMessage) return;
     const list = recentMessages.get(groupJid) || [];
-    list.push({
-      id: key.id,
-      participant: message?.key?.participant || message?.participant || "",
-      fromMe: Boolean(key.fromMe),
-      at: Date.now(),
-      key,
-    });
-    while (list.length > RECENT_MAX) list.shift();
-    recentMessages.set(groupJid, list);
+    if (list.some(item => item.id === key.id)) return;
+    list.push({ id: key.id, participant: key.participant || message.participant || "", participantAlt: key.participantAlt || "", fromMe: Boolean(key.fromMe), at: Date.now(), key: { ...key } });
+    if (list.length > RECENT_MAX) list.splice(0, list.length - RECENT_MAX);
+    recentMessages.delete(groupJid); recentMessages.set(groupJid, list);
+    while (recentMessages.size > RECENT_GROUPS_MAX) recentMessages.delete(recentMessages.keys().next().value);
+    let total = 0; for (const rows of recentMessages.values()) total += rows.length;
+    while (total > RECENT_TOTAL_MAX && recentMessages.size > 1) {
+      const oldest = recentMessages.keys().next().value;
+      total -= recentMessages.get(oldest).length; recentMessages.delete(oldest);
+    }
   } catch { }
+}
+// Capture own sends even when Baileys is configured not to emit outgoing upserts.
+const outgoingRecorders = new WeakMap();
+function installOutgoingRecorder(sock) {
+  if (outgoingRecorders.has(sock) || typeof sock.sendMessage !== "function") return;
+  const original = sock.sendMessage;
+  const wrapped = async function(jid, content, ...options) {
+    const result = await original.call(this, jid, content, ...options);
+    if (jid?.endsWith("@g.us") && !content?.delete && !content?.react && result?.key?.id) {
+      rememberMessage(jid, { key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || content });
+    }
+    return result;
+  };
+  sock.sendMessage = wrapped;
+  outgoingRecorders.set(sock, {original, wrapped});
+}
+function uninstallOutgoingRecorder(sock) {
+  const entry = outgoingRecorders.get(sock);
+  if (!entry) return;
+  if (sock.sendMessage === entry.wrapped) sock.sendMessage = entry.original;
+  outgoingRecorders.delete(sock);
 }
 // [DELETE-FIX v8.97.0] مفاتيح الرسائل التي حُذفت فعلاً في كل مجموعة.
 // الهدف: أمر `.حزف 50` ثم `.حزف 50` يجب أن يحذف الـ50 التي تليها لا أن يعود
@@ -1274,6 +1302,25 @@ const BUTTON_REASON_LABELS = {
   hydratedTemplateMessage: "قالب تفاعلي",
 };
 
+const linkSanctions = new Map();
+async function withLinkSanction(key, work) {
+  const previous = linkSanctions.get(key) || Promise.resolve();
+  const current = previous.catch(() => {}).then(work);
+  linkSanctions.set(key, current);
+  try { return await current; } finally { if (linkSanctions.get(key) === current) linkSanctions.delete(key); }
+}
+async function requestModerationDelete(sock, groupJid, key) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await sock.sendMessage(groupJid, { delete: key }); return true; }
+    catch (error) {
+      const status = Number(error?.output?.statusCode || error?.statusCode || 0);
+      if (status === 400 || status === 401 || status === 403) break;
+      if (attempt < 2) await new Promise(r => setTimeout(r, 150 * (attempt + 1)));
+    }
+  }
+  return false;
+}
+
 export async function handleModeration({ userId, sock, message, cfg }) {
   const key = message?.key || {};
   const groupJid = key.remoteJid;
@@ -1285,8 +1332,8 @@ export async function handleModeration({ userId, sock, message, cfg }) {
   if (!memberJid) return { handled: false };
   if (await isGroupAdmin(sock, groupJid, memberJid)) return { handled: false };
 
-  const msg = message.message || {};
-  const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || "";
+  const msg = unwrapMedia(message.message || {});
+  const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || msg.documentMessage?.caption || "";
   const isSticker = Boolean(msg.stickerMessage);
   const media = unwrapMedia(msg);
   const isImage = Boolean(media.imageMessage);
@@ -1301,6 +1348,29 @@ export async function handleModeration({ userId, sock, message, cfg }) {
   if (isWhitelisted(cfg, memberJid, resolvedMember)) return { handled: false };
   // [L7-QUIET] ساعات الهدوء: تتوقف كل الحمايات مؤقتاً
   if (isQuietNow(cfg.quiet)) return { handled: false };
+  if (cfg.linkGuard && text && detectLink(text)) {
+    const linkDomains = extractDomains(text);
+    const domainVerdict = classifyLinkDomains(linkDomains, cfg);
+    const linkReason = domainVerdict.violation ? domainVerdict.reason : "link";
+    const deleted = await requestModerationDelete(sock, groupJid, key);
+    if (deleted) { markMessagesDeleted(groupJid, [key.id]); noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: linkReason, text }); }
+    else console.warn("[GROUP-GUARD] تعذر طلب حذف رابط بعد إعادة المحاولة", { groupJid, messageId: key.id });
+    const linkHit = domainVerdict.domain || (String(text).match(/https?:\/\/[^\s]+/i) || [""])[0] || String(text);
+    return withLinkSanction(`${userId}|${groupJid}|${resolvedMember || memberJid}`, async () => {
+      if (cfg.autoReKick && isInKickedLog(userId, groupJid, memberJid)) {
+        const kicked = await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "عاد بعد طرد سابق", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
+        return { handled: true, action: "auto-rekick", deleteRequested: deleted, kicked };
+      }
+      if (hasPendingKick(groupJid, memberJid, resolvedMember)) {
+        const kicked = await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "نشر رابطاً أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
+        if (kicked) await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر رابطاً وهو في مهلة الطرد.`, mentions: memberMention.mentions }).catch(() => {});
+        return { handled: true, action: "kick-now-link", deleteRequested: deleted, kicked };
+      }
+      const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: linkReason, delayKick: true, name: message?.pushName, detail: linkHit });
+      return { handled: true, action: linkReason, deleteRequested: deleted, ...result };
+    });
+  }
+
   // [L7-REKICK] من عاد بعد طرد سابق: طرد تلقائي فوري
   if (cfg.autoReKick && isInKickedLog(userId, groupJid, memberJid)) {
     await sock.sendMessage(groupJid, { delete: key }).catch(() => { });
@@ -1408,21 +1478,6 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     return { handled: true, action: "sticker-deleted", count };
   }
 
-  if (cfg.linkGuard && text && detectLink(text)) {
-    const linkDomains = extractDomains(text);
-    const domainVerdict = classifyLinkDomains(linkDomains, cfg);
-    const linkReason = domainVerdict.violation ? domainVerdict.reason : "link";
-    await sock.sendMessage(groupJid, { delete: key }).catch(() => { });
-    noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: linkReason, text: text });
-    const linkHit = domainVerdict.domain || (String(text).match(/https?:\/\/[^\s]+/i) || [""])[0] || String(text);
-    if (pendingNow) {
-      await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "نشر رابطاً أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر رابطاً وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
-      return { handled: true, action: "kick-now-link" };
-    }
-    const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: linkReason, delayKick: true, name: message?.pushName, detail: linkHit });
-    return { handled: true, action: linkReason, ...result };
-  }
 
   if (cfg.wordGuard && text && (cfg.words.length || (cfg.wordPresets || []).length)) {
     // [WORDS-PRESET] الكلمات المحفوظة + القوائم الجاهزة المختارة (شديدة وغيرها)
@@ -1521,9 +1576,10 @@ export async function handleCommand({ userId, sock, message, text }) {
 
   // ═══ [DEPUTY v8.32.0] بوابة الصلاحيات: مالك/مشرف، وإلا نائب مشرف بصلاحية، وإلا رفض ═══
   // [DEPUTY-CMDS v8.97.0] سياق الردّ متاح لكل الحالات (كان محصوراً في حالة الحذف)
-  const ctx = message?.message?.extendedTextMessage?.contextInfo
-    || message?.message?.imageMessage?.contextInfo
-    || message?.message?.videoMessage?.contextInfo
+  const commandContent = unwrapMedia(message?.message);
+  const ctx = commandContent?.extendedTextMessage?.contextInfo
+    || commandContent?.imageMessage?.contextInfo
+    || commandContent?.videoMessage?.contextInfo
     || {};
   // [v8.97.2] ⚠️ سبب «البوت ما ردّ» في المجموعات:
   // (أ) رسائل fromMe قد تحمل participant فارغاً أو معرّف LID ⇒ senderJid غير رقمي
@@ -1618,65 +1674,64 @@ export async function handleCommand({ userId, sock, message, text }) {
       return { handled: true, ...result };
     }
     case "delete": {
-      // [DELETE v8.32.0] حذف للجميع عبر revoke (يشترط أن يكون البوت مشرفاً且在 حدود واتساب)
-      const quotedKey = ctx?.stanzaId ? { remoteJid: groupJid, id: ctx.stanzaId, fromMe: false, participant: ctx.participant } : null;
-      const digits = String(rest || "").replace(/\D/g, "");
-      const requested = digits ? Number(digits) : 0;
-      const max = Math.max(1, Number(cfg.deleteMax) || DEFAULTS.deleteMax);
-      const replyTargetParticipant = ctx?.participant ? jidOf(ctx.participant) : "";
-
-      const deleteKey = async (key) => {
-        try {
-          await sock.sendMessage(groupJid, { delete: key });
-          noteGuardEvent(userId, groupJid, "deleted", { jid: key?.participant || "", reason: "manual-delete" });
-          return true;
-        } catch { return false; }
-      };
-
-      if (!requested) {
-        if (!quotedKey) {
-          await reply(`🗑️ ردّ على الرسالة التي تريد حذفها ثم أرسل .حزف\nأو استخدم .حزف 100 لحذف آخر 100 رسالة (الحد 300).`);
-          return { handled: true };
-        }
-        const ok = await deleteKey(quotedKey);
-        await reply(ok ? "🗑️ حُذفت الرسالة للجميع." : "⚠️ تعذّر الحذف — تأكد أن البوت مشرف وأن الرسالة قابلة للحذف.");
-        return { handled: true, deleted: ok ? 1 : 0 };
-      }
-
-      const target = Math.min(requested, max);
+      // مفاتيح الحديث منذ اتصال البوت فقط. واتساب يحدد صلاحية الحذف فعلياً.
       const pool = recentMessagesFor(groupJid);
-      const filtered = (replyTargetParticipant ? pool.filter((m) => jidOf(m.participant) === replyTargetParticipant) : pool)
-        .filter((m) => !quotedKey || m.id !== quotedKey.id);
-      if (!filtered.length) {
-        await reply(`⚠️ لا توجد رسائل محفوظة${replyTargetParticipant ? " لهذا العضو" : ""} في الذاكرة. البوت يحفظ آخر ${RECENT_MAX} رسالة فقط.`);
+      const quotedId = String(ctx?.stanzaId || "");
+      const cachedQuote = quotedId ? pool.find(item => item.id === quotedId) : null;
+      const quotedParticipant = jidOf(ctx?.participant || cachedQuote?.participant || "");
+      const selfJids = [sock?.user?.id, sock?.user?.lid].map(x => String(x || "").replace(/:\d+(?=@)/, ""));
+      const quoteIsMine = cachedQuote ? cachedQuote.fromMe : !!quotedParticipant && selfJids.includes(quotedParticipant.replace(/:\d+(?=@)/, ""));
+      const quotedKey = quotedId ? (cachedQuote?.key || { remoteJid: groupJid, id: quotedId, fromMe: quoteIsMine, ...(quoteIsMine ? {} : { participant: quotedParticipant }) }) : null;
+      if (quotedId && !cachedQuote && !quotedParticipant) {
+        await reply("⚠️ تعذّر تحديد صاحب الرسالة المقتبسة؛ أعد الرد عليها أو استخدم حذف العدد دون اقتباس.");
         return { handled: true, deleted: 0 };
       }
-      // [DELETE-FIX v8.97.0] ⚠️ كان يعيد حذف نفس الرسائل لأن القائمة تُقرأ من
-      // الذاكرة بلا تعلّم ما حُذف. الآن: نتذكّر المحذوف ونستبعده، ونحذف من
-      // الأحدث إلى الأقدم، ويُحذف الجديد فقط في المرة التالية.
+      const countMatch = String(rest || "").trim().match(/^([0-9]+)\s*$/);
+      const requested = countMatch ? Number(countMatch[1]) : 0;
+      if (countMatch && (!Number.isSafeInteger(requested) || requested < 1)) { await reply("أدخل عدداً صحيحاً أكبر من صفر."); return { handled: true, deleted: 0 }; }
+      const deleteKey = async (key) => {
+        const ok = await requestModerationDelete(sock, groupJid, key);
+        if (ok) { markMessagesDeleted(groupJid, [key.id]); noteGuardEvent(userId, groupJid, "deleted", { jid: key?.participant || "", reason: "manual-delete" }); }
+        return ok;
+      };
+      if (!requested) {
+        if (!quotedKey) { await reply("🗑️ ردّ على رسالة واكتب .حزف، أو اكتب .حزف ثم العدد."); return { handled: true }; }
+        const ok = await deleteKey(quotedKey);
+        await reply(ok ? "🗑️ أُرسل طلب حذف الرسالة. تحقق من اختفائها في واتساب." : "⚠️ تعذّر إرسال طلب الحذف — تأكد أن البوت مشرف وأن الرسالة قابلة للحذف.");
+        return { handled: true, deleted: ok ? 1 : 0 };
+      }
+      const normalize = value => jidOf(value).replace(/:\d+(?=@)/, "");
+      const ids = new Set();
+      const add = value => { const jid = normalize(value); if (jid) ids.add(jid); };
+      if (quotedKey) {
+        add(quotedParticipant); add(cachedQuote?.participantAlt);
+        if (quoteIsMine) { add(sock?.user?.id); add(sock?.user?.lid); }
+        if (quotedParticipant) {
+          const row = await findParticipantRow(sock, groupJid, quotedParticipant);
+          if (row) { for (const val of [row.id,row.jid,row.lid,row.pn,row.phoneNumber]) add(val); }
+        }
+      }
+      const quoteIndex = cachedQuote ? pool.findIndex(item => item.id === quotedId) : -1;
+      let candidates = quoteIndex >= 0 ? pool.slice(0, quoteIndex + 1) : pool.slice();
+      candidates = candidates.filter(item => item.id !== message?.key?.id);
+      if (quotedKey) {
+        candidates = candidates.filter(item => quoteIsMine ? item.fromMe : (ids.has(normalize(item.participant)) || ids.has(normalize(item.participantAlt))));
+        if (!candidates.some(item => item.id === quotedId)) candidates.push({ id: quotedId, key: quotedKey, fromMe: quoteIsMine, participant: quotedParticipant });
+      }
       const deletedIds = groupDeletedIds(groupJid);
-      const remaining = filtered.filter((m) => !deletedIds.has(m.id));
-      if (!remaining.length) {
-        const total = filtered.length;
-        await reply(
-          `⚠️ كل الرسائل المحفوظة${replyTargetParticipant ? " لهذا العضو" : ""} (${total}) محذوفة سابقاً.\n` +
-          `انتظر رسائل جديدة ثم أعد الأمر. الحد الأقصى للحذف في المرة: ${max}.`
-        );
-        return { handled: true, deleted: 0, alreadyDeleted: total };
-      }
-      const take2 = remaining.slice(-target).reverse();
+      const remaining = candidates.filter(item => !deletedIds.has(item.id));
+      if (!remaining.length) { await reply("⚠️ لا توجد رسائل قابلة للمحاولة في السجل الحالي. السجل في الذاكرة منذ اتصال البوت."); return { handled: true, deleted: 0 }; }
+      const selected = remaining.slice(-Math.min(requested, remaining.length)).reverse();
       let done = 0;
-      for (const item of take2) {
-        if (await deleteKey(item.key)) { done++; deletedIds.add(item.id); }
-        await new Promise((r) => setTimeout(r, 120));
+      for (const item of selected) {
+        if (await deleteKey(item.key)) done++;
+        if (selected.length > 1) await new Promise(r => setTimeout(r, 60));
       }
-      const take = take2;
-      const who = replyTargetParticipant ? (await mentionFor(sock, groupJid, replyTargetParticipant)).token : "المجموعة";
       const notes = [];
-      if (requested > target) notes.push(`الحد الأقصى ${max} — طُلب ${requested}.`);
-      if (done < take.length) notes.push(`تعذّر حذف ${take.length - done} (قديمة أو غير قابلة للحذف).`);
-      await reply(`🗑️ حُذفت *${done}* من *${take.length}* رسالة لـ ${who}.${notes.length ? "\n" + notes.join("\n") : ""}`);
-      return { handled: true, deleted: done, attempted: take.length };
+      if (requested > remaining.length) notes.push(`المتاح في السجل الحالي ${remaining.length} فقط (آخر ${RECENT_MAX} رسالة لكل قروب، منذ اتصال البوت).`);
+      if (done < selected.length) notes.push(`فشل إرسال ${selected.length - done} طلب؛ تأكد من صلاحيات المشرف وحدود واتساب.`);
+      await reply(`🗑️ أُرسل ${done} من ${selected.length} طلب حذف. تحقق من اختفاء الرسائل في واتساب.${notes.length ? "\n" + notes.join("\n") : ""}`);
+      return { handled: true, deleted: done, attempted: selected.length };
     }
     case "kick": {
       if (!target) { await reply("حدد العضو: `.طرد @العضو`"); return { handled: true }; }
@@ -2377,6 +2432,7 @@ export function detachGroupGuard({ userId, sock } = {}) {
     if (set?.delete(wanted)) removed = true;
     if (set && !set.size) attached.delete(sock);
   }
+  if (!guardListeners.has(sock)) uninstallOutgoingRecorder(sock);
   if (!guardSockets.size && dailyReportTimer) {
     try { clearInterval(dailyReportTimer); } catch { }
     dailyReportTimer = null;
@@ -2440,6 +2496,7 @@ const guardListeners = new WeakMap(); // sock -> Map(userId -> [[event, listener
 
 /** [v8.97.7] ذاكرة أوامر نُفِّذت حديثاً — منع التكرار عند إعادة إرسال الأحداث */
 const _recentCommands = new Map();
+const _guardSeenMessages = new Map();
 
 export function attachGroupGuard({ userId, sock, logger }) {
   if (!sock?.ev?.on) return;
@@ -2448,6 +2505,7 @@ export function attachGroupGuard({ userId, sock, logger }) {
   existing.add(String(userId));
   attached.set(sock, existing);
   registerGuardSocket(userId, sock);
+  installOutgoingRecorder(sock);
   const listeners = [];
   const on = (event, listener) => {
     sock.ev.on(event, listener);
@@ -2468,15 +2526,26 @@ export function attachGroupGuard({ userId, sock, logger }) {
   on("messages.upsert", (event) => {
     const _evType = event?.type || "notify";
     const _msgs = event?.messages || [];
-    const _hasOwn = _msgs.some((m) => m?.key?.fromMe === true);
-    if (_evType !== "notify" && !_hasOwn) return;
     for (const message of _msgs) {
       // في دفعات append نقبل ما صدر من حساب البوت فقط
-      if (_evType !== "notify" && message?.key?.fromMe !== true) continue;
+      if (_evType !== "notify" && message?.key?.fromMe !== true) {
+        // A fresh append can be a live message, but never replay old history.
+        const timestamp = Number(message?.messageTimestamp || 0);
+        const age = Date.now() / 1000 - timestamp;
+        if (!timestamp || age > 30 || age < -30) continue;
+      }
       const groupJid = message?.key?.remoteJid;
       if (!groupJid?.endsWith("@g.us")) continue;
-      const msg = message.message || {};
-      const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || "";
+      const seenKey = `${userId}|${groupJid}|${message?.key?.id || ""}`;
+      if (message?.key?.id) {
+        const seen = _guardSeenMessages.get(seenKey);
+        if (seen && Date.now() - seen < 120000) continue;
+        _guardSeenMessages.delete(seenKey); _guardSeenMessages.set(seenKey, Date.now());
+        while (_guardSeenMessages.size > 20000) _guardSeenMessages.delete(_guardSeenMessages.keys().next().value);
+      }
+      rememberMessage(groupJid, message);
+      const msg = unwrapMedia(message.message || {});
+      const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || msg.documentMessage?.caption || "";
       let selectedCode = "";
       try { selectedCode = extractInteractiveResponseId(message) || ""; } catch { }
       if (!selectedCode) {
