@@ -70,7 +70,10 @@ test("⑧ الرسالة الفارغة لا تُسقط البوت", () => {
   assert.deepEqual(unwrapForwardMessage(null), {});
 });
 
-test("⑨ blockLinks يفحص تعليق الصورة/الفيديو", () => {
-  assert.match(src, /blockLinks[\s\S]{0,400}?unwrapForwardMessage/, "يجب فحص التعليق");
-  assert.match(src, /_captionOnly/, "يجب التمييز بين نص وتعليق");
+test("⑨ blockLinks يمنع الإرسال الأصلي عند وجود رابط", () => {
+  assert.match(src, /rule\.blockLinks && hasForwardLink\(m\)/);
+  const filter = src.indexOf('rule.blockLinks && hasForwardLink(m)');
+  const forwarding = src.indexOf('sock.sendMessage(destJid, { forward: msg })', filter);
+  assert.ok(filter >= 0 && forwarding > filter);
+  assert.match(src.slice(filter, forwarding), /continue;/);
 });

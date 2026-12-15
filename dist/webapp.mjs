@@ -4285,7 +4285,7 @@ function drawSheet(){
     '</div>' +
 
     '<div class="fld"><label>⚙️ خيارات التحويل</label><div class="flags">' +
-    flagBtn("blockLinks","🚫 حذف الروابط") + flagBtn("noForward","↩️ بدون علامة توجيه") +
+    flagBtn("blockLinks","🚫 منع الرسائل التي تحتوي روابط") + flagBtn("noForward","↩️ بدون علامة توجيه") +
     flagBtn("blockImages","🚫 حذف الصور") + flagBtn("blockVideos","🚫 حذف الفيديو") +
     flagBtn("blockAudios","🚫 حذف الصوت") +
     '</div></div>' +

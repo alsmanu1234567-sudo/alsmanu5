@@ -20,6 +20,7 @@ import { webappUrlFor } from "./webapp-auth.mjs";
 import { destinationsOf, sourcesOf, normalizeTargetList, buildDestinations, checkTargetLimits, findSelfLoop, TARGET_LIMITS, normalizePhone } from "../services/forward-targets.mjs";
 // [ANY-TYPE v8.86.0] تصنيف كل أنواع الرسائل — لا نوع يُسقَط
 import { classifyMessage, buildPayload, textOf, describeKind, isRewritable } from "../services/forward-types.mjs";
+import { hasForwardLink } from "../services/forward-link-filter.mjs";
 import { sortGroups } from "./lib/group-sort.mjs";
 import { listPins, togglePin } from "./lib/group-pins.mjs";
 
@@ -674,7 +675,7 @@ async function _fetchAndShowNewsletter(uid, type, key, displayFn) {
   }
 }
 
-// ─── حذف الروابط ──────────────────────────────────────────────────
+// ─── منع الرسائل التي تحتوي روابط ──────────────────────────────────────────────────
 function removeLinks(text) {
   if (!text) return "";
   return text
@@ -692,7 +693,7 @@ function hasLinks(text) {
 // ─── استخراج نص الرسالة ─────────────────���──────────────────────────
 /** [FW-UNWRAP v8.84.0] يفكّ أغلفة واتساب (مؤقتة/عرض-مرة/معدَّلة) للوصول للمحتوى الحقيقي.
  *  بدونه كانت فلترة الروابط/الصور/الفيديو **لا تعمل إطلاقاً** على الرسائل المؤقتة
- *  ⇒ رسالة تختفي فيها صورة ورابط تُمرَّر كاملة رغم تفعيل «حذف الروابط». */
+ *  ⇒ رسالة تختفي فيها صورة ورابط تُمرَّر كاملة رغم تفعيل «منع الرسائل التي تحتوي روابط». */
 function unwrapForwardMessage(message) {
   let m = message || {};
   for (let i = 0; i < 6; i++) {
@@ -893,16 +894,10 @@ export async function applyForwardRules(sock, msg) {
           }
         }
 
-        // حذف الروابط إذا مفعّل — [FW-UNWRAP v8.84.0] يشمل تعليق الصورة/الفيديو
-        // كان `text` يأتي فارغاً للرسائل المؤقتة ⇒ الرابط يمرّ بلا حذف.
-        if (rule.blockLinks && hasLinks(text)) {
-          text = removeLinks(text);
-          const _um2 = unwrapForwardMessage(m);
-          const _captionOnly = !!(_um2.imageMessage || _um2.videoMessage || _um2.documentMessage);
-          const isTextOnly = !!(_um2.conversation || _um2.extendedTextMessage);
-          if (isTextOnly && !text) continue;
-          // صورة/فيديو بلا تعليق بعد حذف الرابط ⇒ تُرسل بلا تعليق (لا تُسقط الرسالة)
-          if (_captionOnly && !text) text = "";
+        // منع الرسالة بأكملها قبل التوجيه أو أي بديل: لا نرسل النسخة الأصلية.
+        if (rule.blockLinks && hasForwardLink(m)) {
+          _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "منع الرسائل التي تحتوي روابط" });
+          continue;
         }
         // [FW-UNWRAP v8.84.0] نقرأ من الرسالة المفكوكة: بدونها كانت الصورة/الفيديو
         // داخل رسالة مؤقتة تمرّ رغم تفعيل الحجب.
@@ -1573,7 +1568,7 @@ function dstTypeKb() {
 function settingsKb(bl, nf, bi, bv, ba) {
   return {
     inline_keyboard: [
-      [{ text: (bl ? "✅" : "❌") + " حذف الروابط", callback_data: "fw_set_lnk" }],
+      [{ text: (bl ? "✅" : "❌") + " منع الرسائل التي تحتوي روابط", callback_data: "fw_set_lnk" }],
       [{ text: (bi ? "✅" : "❌") + " حذف الصور", callback_data: "fw_set_img" }, { text: (bv ? "✅" : "❌") + " حذف الفيديو", callback_data: "fw_set_vid" }],
       [{ text: (ba ? "✅" : "❌") + " حذف الصوت", callback_data: "fw_set_aud" }],
       [{ text: (nf ? "✅" : "❌") + " بدون علامة إعادة توجيه", callback_data: "fw_set_fwd" }],
@@ -1586,7 +1581,7 @@ function ruleKb(rule) {
   return {
     inline_keyboard: [
       [{ text: rule.enabled ? "⏸️ إيقاف" : "▶️ تفعيل", callback_data: "fw_en_" + rule.id }],
-      [{ text: (rule.blockLinks ? "✅" : "❌") + " حذف الروابط", callback_data: "fw_lnk_" + rule.id }],
+      [{ text: (rule.blockLinks ? "✅" : "❌") + " منع الرسائل التي تحتوي روابط", callback_data: "fw_lnk_" + rule.id }],
       [{ text: (rule.blockImages ? "✅" : "❌") + " حذف الصور", callback_data: "fw_img_" + rule.id }, { text: (rule.blockVideos ? "✅" : "❌") + " حذف الفيديو", callback_data: "fw_vid_" + rule.id }],
       [{ text: (rule.blockAudios ? "✅" : "❌") + " حذف الصوت", callback_data: "fw_aud_" + rule.id }],
       [{ text: (rule.noForward ? "✅" : "❌") + " بدون إعادة توجيه", callback_data: "fw_nfwd_" + rule.id }],
@@ -2416,7 +2411,7 @@ export async function handleForwardCallback(query) {
     cs(uid);
 
     await edit(
-      `✅ *تم حفظ القاعدة بنجاح!*\n\n📌 ${rule.name}\n🔗 حذف الروابط: ${rule.blockLinks ? "نعم ✅" : "لا ❌"}\n↩️ بدون إعادة توجيه: ${rule.noForward ? "نعم ✅" : "لا ❌"}\n\n_القاعدة مفعّلة الآن._`,
+      `✅ *تم حفظ القاعدة بنجاح!*\n\n📌 ${rule.name}\n🔗 منع الرسائل التي تحتوي روابط: ${rule.blockLinks ? "نعم ✅" : "لا ❌"}\n↩️ بدون إعادة توجيه: ${rule.noForward ? "نعم ✅" : "لا ❌"}\n\n_القاعدة مفعّلة الآن._`,
       fwMenuKb(uid, userRules(uid).length)
     );
     return true;
@@ -2456,7 +2451,7 @@ export async function handleForwardCallback(query) {
     const srcNames = rule.sources.map(_friendlyId).join("\n  • ");
     const dstName = _friendlyId(rule.destination);
     await edit(
-      `📌 *${rule.name}*\n\n📊 الحالة: ${status}\n\n📥 *المصادر:*\n  • ${srcNames}\n📤 *الوجهة:* ${dstName || "—"}\n\n🔗 حذف الروابط: ${rule.blockLinks ? "✅" : "❌"}\n↩️ بدون إعادة توجيه: ${rule.noForward ? "✅" : "❌"}`,
+      `📌 *${rule.name}*\n\n📊 الحالة: ${status}\n\n📥 *المصادر:*\n  • ${srcNames}\n📤 *الوجهة:* ${dstName || "—"}\n\n🔗 منع الرسائل التي تحتوي روابط: ${rule.blockLinks ? "✅" : "❌"}\n↩️ بدون إعادة توجيه: ${rule.noForward ? "✅" : "❌"}`,
       ruleKb(rule)
     );
     return true;
@@ -2481,14 +2476,14 @@ export async function handleForwardCallback(query) {
     return true;
   }
 
-  // ── تبديل حذف الروابط ──────────────────────────────────────
+  // ── تبديل منع الرسائل التي تحتوي روابط ──────────────────────────────────────
   if (data.startsWith("fw_lnk_")) {
     ans();
     const { rules, rule } = _findOwnRule(data.slice(7));
     if (!rule) return true;
     rule.blockLinks = !rule.blockLinks;
     saveRules(rules);
-    ans(rule.blockLinks ? "✅ حذف الروابط مفعّل" : "❌ حذف الروابط معطّل");
+    ans(rule.blockLinks ? "✅ منع الرسائل التي تحتوي روابط مفعّل" : "❌ منع الرسائل التي تحتوي روابط معطّل");
     await edit(`📌 *${rule.name}*`, ruleKb(rule));
     return true;
   }
