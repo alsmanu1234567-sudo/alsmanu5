@@ -14,7 +14,7 @@ import * as cleanup from '../services/developer/cleanup.mjs';
 import {createSessionRoutes} from './developer-session-routes.mjs';
 import {readdirSync as _rdSess, statSync as _stSess} from 'node:fs';
 import {join as _joinSess} from 'node:path';
-export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,backup=null,sessionVault=null,clock=Date.now}){
+export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,userActivity=null,backup=null,sessionVault=null,clock=Date.now}){
  const tokens=new Map(),life=60*60*1000,serverFiles=createServerFiles();
  const check=uid=>{if(String(uid)!==String(developerId))throw Error('غير مصرح')};
  function issue(uid){check(uid);const base=webappBaseUrl();if(!base)throw Error('رابط HTTPS الموثّق غير جاهز بعد؛ سيُنشأ تلقائياً عند نجاح الفحص');for(const [key,expiry] of tokens)if(expiry<=clock())tokens.delete(key);tokens.clear();const token=randomBytes(32).toString('base64url');tokens.set(token,clock()+life);return `${base.replace(/\/+$/,'')}/developer-console#${token}`}
@@ -225,6 +225,8 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
   app.post('/api/developer/files',auth,guarded(async req=>{const {repo,path,sha,content,message,branch}=req.body||{};const p=validPath(path),r=validRepo(repo);if(!p||typeof content!=='string'||Buffer.byteLength(content)>500000||typeof sha!=='string'||!sha)throw Error('بيانات الملف غير صالحة');const body={message:String(message||'Update file from developer console').slice(0,200),content:Buffer.from(content).toString('base64'),sha};if(branch)body.branch=String(branch).slice(0,200);const result=await github.fetch(`/repos/${r}/contents/${p}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {ok:true,sha:result.content?.sha}}));
   const adminRequired=()=>{if(!admin)throw Error('إدارة البوت غير متاحة');return admin};
   app.get('/api/developer/users',auth,guarded(async req=>adminRequired().users(req.query?.q)));
+  app.get('/api/developer/user-detail',auth,guarded(async req=>{if(!userActivity)throw Error('تفاصيل المستخدم غير متاحة');return userActivity.detail(req.query?.id)}));
+  app.post('/api/developer/user-detail',auth,guarded(async req=>{if(!userActivity)throw Error('التحكم غير متاح');return userActivity.action(req.body||{})}));
   app.post('/api/developer/users',auth,guarded(async req=>adminRequired().updateUser(req.body||{})));
   app.get('/api/developer/workers',auth,guarded(async()=>adminRequired().workers()));
   app.post('/api/developer/workers/restart',auth,guarded(async req=>adminRequired().restart(req.body?.id)));
