@@ -1069,7 +1069,7 @@
     }
     if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind)+buttonLayoutField(cfg)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
     const withImage=['text','ai'].includes(type)?imagePickerField(r.imageRef,{title:'صورة مع الرد (اختياري)'}):'';
-    return area('arContent',type==='ai'?'برومبت الرد (اختياري)':type==='reaction'?'الإيموجي':'نص الرد',r.replyContent==='__ai_default__'?'':r.replyContent||'',type==='text'?'المتغيرات: {name} {number} {group} {time} {date} {random}':type==='ai'?'اتركه فارغاً لاستخدام الإعداد الافتراضي.':'')+withImage;
+    return area('arContent',type==='ai'?'برومبت الرد (اختياري)':type==='reaction'?'الإيموجي':'نص الرد',r.replyContent==='__ai_default__'?'':r.replyContent||'',type==='text'?'المتغيرات: {name} (منشن في القروبات) {number} {group} {time} {date} {random}':type==='ai'?'اتركه فارغاً لاستخدام الإعداد الافتراضي.':'')+withImage;
   }
   function openEditor(rule){
     editing=rule?structuredClone(rule):{trigger:'',triggerType:'exact',replyType:'text',target:'all',scope:'both',isActive:true};

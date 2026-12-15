@@ -16,6 +16,7 @@ var BOT_CONFIG_FILE = __botRootJoin(BOT_ROOT, "config.json");
 process.env.BOT_BASE_DIR = BOT_ROOT;
 import {sendCarouselAutoReply,carouselAnswer,carouselFallback} from '../services/auto-reply-carousel.mjs';
 import {readImageRef as _readReplyImage} from '../services/reply-media.mjs';
+import {renderReplyName} from '../services/reply-name-mention.mjs';
 import {recordMemberMessage as _recordGroupMemberMessage} from '../services/group-activity.mjs';
 import {getGeneralSettings as _generalSettings, isAutoReplyPaused as _isAutoReplyPaused, noteGlobalReply as _noteGlobalReply} from '../services/general-settings.mjs';
 import {waitForTyping,typingSettings,startTyping} from '../services/reply-typing.mjs';
@@ -298166,7 +298167,8 @@ function registerMessageHandler(sock, userId) {
           }
           break;
         }
-        const responseText = (reply.replyContent || "").replace(/{name}/g, senderName).replace(/{number}/g, jid.split("@")[0]).replace(/{group}/g, isGroup ? jid : "").replace(/{time}/g, (/* @__PURE__ */ new Date()).toLocaleTimeString("ar")).replace(/{date}/g, (/* @__PURE__ */ new Date()).toLocaleDateString("ar")).replace(/{random}/g, String(Math.floor(Math.random() * 1e3))).replace(/{count}/g, "1");
+        const _renderedName = await renderReplyName({ template: reply.replyContent, senderName, senderJid, isGroup, resolveMention: member => _guardMod.mentionFor(baseSock, jid, member) });
+        const responseText = _renderedName.text.replace(/{number}/g, jid.split("@")[0]).replace(/{group}/g, isGroup ? jid : "").replace(/{time}/g, (/* @__PURE__ */ new Date()).toLocaleTimeString("ar")).replace(/{date}/g, (/* @__PURE__ */ new Date()).toLocaleDateString("ar")).replace(/{random}/g, String(Math.floor(Math.random() * 1e3))).replace(/{count}/g, "1");
         try {
           // [REPLY-IMAGE] صورة اختيارية مع أي رد نصي
           let _replyImage = null;
@@ -298211,9 +298213,9 @@ function registerMessageHandler(sock, userId) {
             throw _lastErr;
           };
           if (_replyImage?.buffer?.length) {
-            _sentReply = await _sendWithRetry(() => ({ image: _replyImage.buffer, caption: responseText, mimetype: _replyImage.mimetype }));
+            _sentReply = await _sendWithRetry(() => ({ image: _replyImage.buffer, caption: responseText, mimetype: _replyImage.mimetype, mentions: _renderedName.mentions }));
           } else {
-            _sentReply = await _sendWithRetry(() => ({ text: responseText }));
+            _sentReply = await _sendWithRetry(() => ({ text: responseText, mentions: _renderedName.mentions }));
           }
           // [REPLY-ADV v8.33.0] حذف الرد بعد المدة التي حدّدها المستخدم
           if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);

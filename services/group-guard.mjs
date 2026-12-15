@@ -876,15 +876,15 @@ async function sendCard(sock, groupJid, file, caption, mentions = [], options = 
   // [CARD-IMAGES/CARD-OFF v8.32.0] إيقاف الصور عموماً أو إيقاف بطاقة نوع معيّن ⇒ نص فقط
   const kindOff = options?.kind && options?.cardsOff ? Boolean(options.cardsOff[options.kind]) : false;
   if ((options && options.images === false) || kindOff) {
-    return sock.sendMessage(groupJid, { text: caption }, mentions.length ? { mentions } : undefined)
+    return sock.sendMessage(groupJid, { text: caption, mentions })
       .catch(() => null);
   }
   const resolved = resolveCardFile(file, file ? path.basename(file) : "");
   const payload = fs.existsSync(resolved)
     ? { image: fs.readFileSync(resolved), caption }
     : { text: caption };
-  return sock.sendMessage(groupJid, payload, mentions.length ? { mentions } : undefined).catch(() =>
-    sock.sendMessage(groupJid, { text: caption }).catch(() => null),
+  return sock.sendMessage(groupJid, { ...payload, mentions }).catch(() =>
+    sock.sendMessage(groupJid, { text: caption, mentions }).catch(() => null),
   );
 }
 
@@ -987,9 +987,7 @@ export async function resolveMentionJid(sock, groupJid, memberJid) {
     const phone = phoneJidFromRow(row);                  // رقم الهاتف إن وُجد
     return rowId || phone || original;
   }
-  const bare = original.split("@")[0].split(":")[0];
-  if (/^\d{8,15}$/.test(bare)) return `${bare}@s.whatsapp.net`;
-  return original;
+  return original.replace(/:\d+(?=@)/, "");
 }
 
 /** يبني نص المنشن + قائمة المعرّفات (نمرّر الصيغتين معاً لواتساب) */
@@ -1114,7 +1112,7 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
         // يفشل بصمت لأصحاب معرّفات LID ويكتب البوت «تم الطرد».
         const kickedResult = await removeParticipant(sock, groupJid, [memberJid, targetJid]);
         if (!kickedResult.ok) {
-          await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${kickErrorText(kickedResult.status)}` }).catch(() => { });
+          await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${kickErrorText(kickedResult.status)}`, mentions: m.mentions }).catch(() => { });
           noteGuardEvent(userId, groupJid, "kick-failed", { jid: memberJid, name: memberName, reason: reasonText, status: kickedResult.status });
           return;
         }
@@ -1122,7 +1120,7 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
         recordKicked(userId, groupJid, { jid: kickedResult.jid || memberJid, reason: reasonText, count, name: memberName });
         noteGuardEvent(userId, groupJid, "kicked", { jid: kickedResult.jid || memberJid, name: memberName, reason: reasonText });
       } catch (error) {
-        await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${String(error?.message || error).slice(0, 120)}` }).catch(() => { });
+        await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${String(error?.message || error).slice(0, 120)}`, mentions: m.mentions }).catch(() => { });
       }
     };
     const delay = existing ? 0 : (delayKick ? Math.max(0, Number(cfg.kickDelaySec) || 0) * 1000 : 0);
@@ -1182,8 +1180,7 @@ export async function handleReactionGuard({ userId, sock, message, cfg, logger }
     reactionPending.delete(pendingKey);
     const mention = await mentionFor(sock, groupJid, memberJid);
     await sock.sendMessage(groupJid, {
-      text: `\u2705 \u0623\u0632\u0644\u062A \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u0627\u0644\u0645\u0645\u0646\u0648\u0639 \u2014 \u0634\u0643\u0631\u0627\u064b ${mention.token}`,
-    }, { mentions: mention.mentions }).catch(() => { });
+      text: `\u2705 \u0623\u0632\u0644\u062A \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u0627\u0644\u0645\u0645\u0646\u0648\u0639 \u2014 \u0634\u0643\u0631\u0627\u064b ${mention.token}`, mentions: mention.mentions }).catch(() => { });
     return { handled: true, action: "reaction-removed" };
   }
 
@@ -1209,8 +1206,7 @@ export async function handleReactionGuard({ userId, sock, message, cfg, logger }
         count: warningCount(userId, groupJid, memberJid),
       });
       await sock.sendMessage(groupJid, {
-        text: `\u{1F6AA} \u0637\u064f\u0631\u062f ${memberTag} \u2014 \u0644\u0645 \u064a\u064f\u0632\u0644 \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u0627\u0644\u0645\u0645\u0646\u0648\u0639 ${emoji} \u062e\u0644\u0627\u0644 ${secs} \u062b\u0627\u0646\u064a\u0629.`,
-      }, { mentions: memberMention.mentions }).catch(() => { });
+        text: `\u{1F6AA} \u0637\u064f\u0631\u062f ${memberTag} \u2014 \u0644\u0645 \u064a\u064f\u0632\u0644 \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u0627\u0644\u0645\u0645\u0646\u0648\u0639 ${emoji} \u062e\u0644\u0627\u0644 ${secs} \u062b\u0627\u0646\u064a\u0629.`, mentions: memberMention.mentions }).catch(() => { });
     } catch (error) {
       try { logger?.warn?.({ err: String(error?.message || error).slice(0, 160) }, "[REACTION-GUARD] تعذر الطرد"); } catch { }
     }
@@ -1227,8 +1223,7 @@ export async function handleReactionGuard({ userId, sock, message, cfg, logger }
 
   await sock.sendMessage(groupJid, {
     text: `\u{1F6AB} \u062a\u0641\u0627\u0639\u0644 \u0645\u0645\u0646\u0648\u0639 ${emoji} ${memberTag}\n\n` +
-      `\u0623\u0632\u0644 \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u062e\u0644\u0627\u0644 *${secs} \u062b\u0627\u0646\u064a\u0629* \u0648\u0625\u0644\u0627 \u0633\u062a\u064f\u0637\u0631\u062f \u0641\u0648\u0631\u0627\u064b \u0628\u0644\u0627 \u0645\u0642\u062f\u0645\u0627\u062a.`,
-  }, { mentions: memberMention.mentions }).catch(() => { });
+      `\u0623\u0632\u0644 \u0627\u0644\u062a\u0641\u0627\u0639\u0644 \u062e\u0644\u0627\u0644 *${secs} \u062b\u0627\u0646\u064a\u0629* \u0648\u0625\u0644\u0627 \u0633\u062a\u064f\u0637\u0631\u062f \u0641\u0648\u0631\u0627\u064b \u0628\u0644\u0627 \u0645\u0642\u062f\u0645\u0627\u062a.`, mentions: memberMention.mentions }).catch(() => { });
 
   const timer = setTimeout(() => {
     reactionPending.delete(pendingKey);
@@ -1314,7 +1309,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
       name: message?.pushName, reasonText: "عاد بعد طرد سابق",
       count: warningCount(userId, groupJid, resolvedMember || memberJid),
     });
-    await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} عاد بعد طرد سابق — تم طرده تلقائياً.` }, { mentions: memberMention.mentions }).catch(() => { });
+    await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} عاد بعد طرد سابق — تم طرده تلقائياً.` , mentions: memberMention.mentions }).catch(() => { });
     return { handled: true, action: "auto-rekick" };
   }
 
@@ -1328,7 +1323,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
       noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "flood", text });
       if (pendingNow) {
         await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "إغراق أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — أرسل ${hits} رسالة بسرعة وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — أرسل ${hits} رسالة بسرعة وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
         return { handled: true, action: "kick-now-flood" };
       }
       const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "flood", delayKick: true, name: message?.pushName, detail: `${hits} رسالة في ${cfg.floodWindowSec} ثانية` });
@@ -1342,7 +1337,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "repeat", text });
     if (pendingNow) {
       await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "تكرار أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — كرر نفس الرسالة وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — كرر نفس الرسالة وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
       return { handled: true, action: "kick-now-repeat" };
     }
     const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "repeat", delayKick: true, name: message?.pushName, detail: text });
@@ -1359,7 +1354,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
       noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "buttons", text: label });
       if (pendingNow) {
         await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: `نشر ${label} أثناء مهلة الطرد`, count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر ${label} وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر ${label} وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
         return { handled: true, action: "kick-now-buttons" };
       }
       const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "buttons", delayKick: true, name: message?.pushName, detail: label, silent: true });
@@ -1372,10 +1367,10 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "image", text: "صورة" });
     if (pendingNow) {
       await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "نشر صورة أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر صورة وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر صورة وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
       return { handled: true, action: "kick-now-image" };
     }
-    await sock.sendMessage(groupJid, { text: `🖼️ الصور ممنوعة في هذه المجموعة ${memberTag} — حُذفت الصورة لحماية القروب.` }, { mentions: memberMention.mentions }).catch(() => { });
+    await sock.sendMessage(groupJid, { text: `🖼️ الصور ممنوعة في هذه المجموعة ${memberTag} — حُذفت الصورة لحماية القروب.` , mentions: memberMention.mentions }).catch(() => { });
     const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "image", delayKick: true, name: message?.pushName, detail: "صورة", silent: true });
     return { handled: true, action: "image-deleted", ...result };
   }
@@ -1385,10 +1380,10 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "audio", text: "رسالة صوتية" });
     if (pendingNow) {
       await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "إرسال صوت أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — أرسل صوتاً وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — أرسل صوتاً وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
       return { handled: true, action: "kick-now-audio" };
     }
-    await sock.sendMessage(groupJid, { text: `🎤 الرسائل الصوتية ممنوعة في هذه المجموعة ${memberTag} — حُذف المقطع الصوتي.` }, { mentions: memberMention.mentions }).catch(() => { });
+    await sock.sendMessage(groupJid, { text: `🎤 الرسائل الصوتية ممنوعة في هذه المجموعة ${memberTag} — حُذف المقطع الصوتي.` , mentions: memberMention.mentions }).catch(() => { });
     const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "audio", delayKick: true, name: message?.pushName, detail: "رسالة صوتية", silent: true });
     return { handled: true, action: "audio-deleted", ...result };
   }
@@ -1398,7 +1393,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
       await sock.sendMessage(groupJid, { delete: key }).catch(() => { });
       noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "sticker", text: "ملصق" });
       await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "نشر ملصقاً أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر ملصقاً وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر ملصقاً وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
       return { handled: true, action: "kick-now-sticker" };
     }
     const count = bumpStickers(userId, groupJid, memberJid);
@@ -1409,7 +1404,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
       await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "sticker", delayKick: true, name: message?.pushName, detail: "ملصق" });
       return { handled: true, action: "sticker-warning", count };
     }
-    await sock.sendMessage(groupJid, { text: `🚫 الملصقات ممنوعة في هذه المجموعة حتى إشعار آخر — لحماية القروب من الملصقات المشبوهة.\n${memberTag} (${count}/${every})`, }, { mentions: memberMention.mentions }).catch(() => { });
+    await sock.sendMessage(groupJid, { text: `🚫 الملصقات ممنوعة في هذه المجموعة حتى إشعار آخر — لحماية القروب من الملصقات المشبوهة.\n${memberTag} (${count}/${every})`, mentions: memberMention.mentions }).catch(() => { });
     return { handled: true, action: "sticker-deleted", count };
   }
 
@@ -1422,7 +1417,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     const linkHit = domainVerdict.domain || (String(text).match(/https?:\/\/[^\s]+/i) || [""])[0] || String(text);
     if (pendingNow) {
       await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "نشر رابطاً أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر رابطاً وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+      await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — نشر رابطاً وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
       return { handled: true, action: "kick-now-link" };
     }
     const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: linkReason, delayKick: true, name: message?.pushName, detail: linkHit });
@@ -1437,7 +1432,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
     noteGuardEvent(userId, groupJid, "deleted", { jid: memberJid, name: message?.pushName, reason: "word", text: text });
       if (pendingNow) {
         await kickImmediately({ userId, sock, groupJid, memberJid: resolvedMember || memberJid, name: message?.pushName, reasonText: "كلمة ممنوعة أثناء مهلة الطرد", count: warningCount(userId, groupJid, resolvedMember || memberJid) });
-        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — كتب كلمة ممنوعة وهو في مهلة الطرد.` }, { mentions: memberMention.mentions }).catch(() => { });
+        await sock.sendMessage(groupJid, { text: `🚪 ${memberTag} طُرد فوراً — كتب كلمة ممنوعة وهو في مهلة الطرد.` , mentions: memberMention.mentions }).catch(() => { });
         return { handled: true, action: "kick-now-word", word: hit };
       }
       const result = await issueWarning({ userId, sock, groupJid, memberJid, cfg, reason: "word", delayKick: true, name: message?.pushName, detail: text });
@@ -1522,7 +1517,7 @@ export async function handleCommand({ userId, sock, message, text }) {
   const target = targetMention ? targetMention.jid : "";
   const mention = targetMention ? targetMention.token : "";
   const targetMentions = targetMention ? targetMention.mentions : [];
-  const reply = (body, mentions = []) => sock.sendMessage(groupJid, { text: body }, mentions.length ? { mentions } : undefined).catch(() => null);
+  const reply = (body, mentions = []) => sock.sendMessage(groupJid, { text: body, mentions }).catch(() => null);
 
   // ═══ [DEPUTY v8.32.0] بوابة الصلاحيات: مالك/مشرف، وإلا نائب مشرف بصلاحية، وإلا رفض ═══
   // [DEPUTY-CMDS v8.97.0] سياق الردّ متاح لكل الحالات (كان محصوراً في حالة الحذف)
@@ -2188,7 +2183,7 @@ export async function sendWelcomeMessage({ userId, sock, groupJid, members, logg
   const cardFile = cfg.cards.welcome || cfg.cards.join;
   try {
     if (cfg.welcome?.card) await sendCard(sock, groupJid, cardFile, caption, list);
-    else await sock.sendMessage(groupJid, { text: caption }, { mentions: list });
+    else await sock.sendMessage(groupJid, { text: caption , mentions: list });
     try { logger?.info?.({ groupJid, count: list.length }, "[GROUP-GUARD] أُرسل ترحيب واحد للمجموعة"); } catch { }
     return { sent: true, count: list.length };
   } catch (error) {
@@ -2239,8 +2234,7 @@ export async function handleParticipants({ userId, sock, event, logger }) {
         const previous = warningCount(userId, groupJid, resolvedJid) || warningCount(userId, groupJid, jidOf(row.jid));
         if (previous > 0) {
           await sock.sendMessage(groupJid, {
-            text: `⚠️ ${memberMention.token} لاحظنا عودتك للمجموعة ولديك *${previous}* مخالفة سابقة مسجّلة (الحد ${cfg.maxWarnings}).\nالمخالفات محفوظة ولا تُصفَّر إلا بإدارة المجموعة — تجنّب تكرار المخالفة حتى لا يتم طردك.`,
-          }, { mentions: memberMention.mentions }).catch(() => { });
+            text: `⚠️ ${memberMention.token} لاحظنا عودتك للمجموعة ولديك *${previous}* مخالفة سابقة مسجّلة (الحد ${cfg.maxWarnings}).\nالمخالفات محفوظة ولا تُصفَّر إلا بإدارة المجموعة — تجنّب تكرار المخالفة حتى لا يتم طردك.`, mentions: memberMention.mentions }).catch(() => { });
           continue; // لا نرسل رسالة ترحيب لمن لديه مخالفات سابقة
         }
         if (!cfg.welcome?.enabled) continue;
@@ -2252,7 +2246,7 @@ export async function handleParticipants({ userId, sock, event, logger }) {
         if (!cfg.goodbye?.enabled) continue;
         const caption = renderMentions(cfg.goodbye.text || "إلى اللقاء @nem", resolvedJid);
         if (cfg.goodbye?.card) await sendCard(sock, groupJid, cfg.cards.leave, caption, memberMention.mentions);
-        else await sock.sendMessage(groupJid, { text: caption }, { mentions: memberMention.mentions }).catch(() => { });
+        else await sock.sendMessage(groupJid, { text: caption , mentions: memberMention.mentions }).catch(() => { });
         farewell++;
       }
     } catch (error) {
