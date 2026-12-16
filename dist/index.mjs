@@ -298318,11 +298318,12 @@ function registerMessageHandler(sock, userId) {
         const text2 = extractText(msg);
         // Personal formatting only edits original messages from this account.
         if (!isGeneratedAutoReply(msg.key?.id)) {
-          const formatting = await handleMessageFormat({uid:userId, number:activeSock.user?.id, jid, msg, sock:activeSock});
+          const formatNumber = _mmMod.resolveMyMsgsSocketNumber(user2, activeSock);
+          const formatGlobalCode = formatNumber ? _mmMod.getMyMsgsSettingsForNumber(user2, formatNumber).formatGlobalCode : null;
+          const formatting = await handleMessageFormat({uid:userId, number:formatNumber || activeSock.user?.id, jid, msg, sock:activeSock, globalCode:formatGlobalCode});
           if (formatting.handled) {
             if (formatting.error) {
               logger.warn({err:String(formatting.error?.message || formatting.error)}, '[MyMsgs] format edit failed');
-              try { await activeSock.sendMessage(jid,{text:'⚠️ تعذّر تعديل الرسالة للتنسيق. تأكد من اتصال واتساب وحاول مجدداً.'}); } catch {}
             }
             return;
           }

@@ -9,6 +9,7 @@ import { sortGroups, togglePinned, paginate, shortName, GROUP_PAGE_SIZE } from '
 import { listPins, togglePin } from './lib/group-pins.mjs';
 import { invalidateReactCopySettings, getRecentReactions, viewOnceCacheStats, persistentStoreStats, lastViewOnceMethod } from './react-copy.mjs';
 import { keepaliveStats } from './lib/panel-keepalive.mjs';
+import { parseFormatCode, clearFormatModesForNumber } from '../services/my-message-format.mjs';
 import { preserveOfficialPairingCode, displayOfficialPairingCode } from './lib/pairing-code.mjs';
 
 let _deps = {};
@@ -874,6 +875,33 @@ export async function handleMyMsgsMenu(bot2, chatId, userId) {
   );
 }
 
+const FORMAT_PRESETS = { bold:'/*', quote:'/>', quote_bold:'/>*', strike:'/~', mono:'/`', random:'//', off:null };
+function formatMenuKeyboard(s) {
+  const item = (id, name) => ({text: (s.formatGlobalCode === FORMAT_PRESETS[id] ? '✅ ' : '') + name, callback_data:'mymsgs_format_set_'+id});
+  return {inline_keyboard:[
+    [item('bold','عريض /*'),item('quote','اقتباس />')],
+    [item('quote_bold','اقتباس عريض />*'),item('strike','يتوسطه خط /~')],
+    [item('mono','علامة `'),item('random','عشوائي //')],
+    [{text:'✍️ تركيب كود خاص',callback_data:'mymsgs_format_custom'}],
+    [item('off','⏹ إيقاف التنسيق العام')],
+    [{text:'◀️ رجوع إلى رسائلي',callback_data:'menu_mymsgs'}],
+  ]};
+}
+async function showFormatMenu(bot, chatId, userId) {
+  const user=_deps.getUser(userId), number=resolveActiveNumber(user);
+  const s=number ? getMyMsgsSettingsForNumber(user,number) : {};
+  const current=s.formatGlobalCode || 'متوقف';
+  await bot.sendMessage(chatId, `✍️ تنسيق رسائلي\n\nالرقم: ${number || 'لم يتم اختيار رقم'}\nالتنسيق العام: ${current}\n\nاختر وضعاً لتنسيق رسائل الرقم في جميع المحادثات. أو أرسل كوداً في واتساب لتغييره في تلك المحادثة فقط؛ تتبدل رسالة الكود إلى ❤️.\n\nللتركيب استخدم > و * و ~ و \` بعد / بالترتيب، مثلاً />*~. الكود // يختار تنسيقاً عشوائياً لكل سطر.`, {reply_markup:formatMenuKeyboard(s)});
+}
+function saveGlobalFormat(userId,number,code) {
+  if(!number || !_deps.getUser(userId)?.whatsappNumbers?.some(n=>n.number===number)) return false;
+  if(code!==null && !parseFormatCode(code)) return false;
+  if(!saveMyMsgsSettingsForNumber(userId,number,{formatGlobalCode:code})) return false;
+  // A fresh panel selection takes effect immediately in every chat.
+  clearFormatModesForNumber(userId,number);
+  return true;
+}
+
 export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
   const user = _deps.getUser(userId);
   const s = getMyMsgsSettings(user);
@@ -902,7 +930,25 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
     if (done) return;
   }
   if (data === "mymsgs_show_format") {
-    await bot2.sendMessage(chatId, '✍️ تنسيق رسائلي\n\nأرسل الكود من رقمك داخل المحادثة ثم اكتب رسالتك:\n/* عريض\n/> اقتباس\n/>* اقتباس عريض\n/~ خط يتوسط الكلام\n\nكل سطر يُنسّق وحده. أرسل الكود نفسه مرة أخرى أو /تنسيق_ايقاف لإيقاف الوضع. الأوامر الأخرى لا تُنسّق، والوضع يُصفّر عند إعادة التشغيل.', {reply_markup:myMsgsMenuKeyboard(s)});
+    await showFormatMenu(bot2,chatId,userId);
+    return;
+  }
+  if (data.startsWith("mymsgs_format_set_")) {
+    const preset=data.slice("mymsgs_format_set_".length);
+    if (!Object.hasOwn(FORMAT_PRESETS,preset)) return;
+    const number=resolveActiveNumber(user);
+    if (!saveGlobalFormat(userId,number,FORMAT_PRESETS[preset])) {
+      await bot2.sendMessage(chatId,"اختر رقماً مرتبطاً أولاً من قسم الأرقام."); return;
+    }
+    await showFormatMenu(bot2,chatId,userId);
+    return;
+  }
+  if (data === "mymsgs_format_custom") {
+    const number=resolveActiveNumber(user);
+    if(!number){await bot2.sendMessage(chatId,"اختر رقماً مرتبطاً أولاً من قسم الأرقام.");return;}
+    const { setState } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
+    setState(userId,"mymsgs_format_input",{number});
+    await bot2.sendMessage(chatId,"أرسل كود التنسيق، مثل />*~ أو // للعشوائي. الرموز المدعومة: > * ~ ` بعد / فقط.");
     return;
   }
   if (data === "mymsgs_show_help") {
@@ -1210,6 +1256,15 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
 }
 
 export async function handleMyMsgsTextInput(bot2, chatId, userId, text, state) {
+  if(state.state === "mymsgs_format_input") {
+    const code=parseFormatCode(text), number=state.data?.number;
+    if(!code){await bot2.sendMessage(chatId,"كود غير صالح. أرسل / ثم رموز التنسيق فقط، مثل />*~ أو //.");return true;}
+    if(!saveGlobalFormat(userId,number,code)) {await bot2.sendMessage(chatId,"تعذر الحفظ: الرقم لم يعد مرتبطاً.");return true;}
+    const { clearState } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
+    clearState(userId);
+    await showFormatMenu(bot2,chatId,userId);
+    return true;
+  }
   if (state.state === "awaiting_link_phone") {
     const phone = text.replace(/\D/g, "");
     if (!phone || phone.length < 7 || phone.length > 15) {
