@@ -28,3 +28,10 @@ test('mock relay sends one image message and makes no visibility claim',async()=
   assert.equal(prepared.image,image); assert.equal(generated.content.buttonsMessage.headerType,4);
   assert.equal(relayed[2].messageId,'test-id'); assert.equal(result.visible,'unknown');
 });
+
+test('location variant embeds the thumbnail and preserves the reply IDs',()=>{
+  const thumb=Buffer.from('jpeg');
+  const m=buildClassicButtons(rule,{locationThumbnail:thumb}).buttonsMessage;
+  assert.equal(m.headerType,6); assert.equal(m.locationMessage.jpegThumbnail,thumb);
+  assert.deepEqual(m.buttons.map(b=>b.buttonId),['arbtn:abc:0','arbtn:abc:1']);
+});

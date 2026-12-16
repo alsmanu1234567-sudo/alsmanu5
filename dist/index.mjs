@@ -298255,6 +298255,11 @@ function registerMessageHandler(sock, userId) {
           }
           return true;
         }
+        const probeMatch = interactionId?.match(/^arbtn:classicprobe:([01])$/);
+        if (probeMatch && globalThis.__CLASSIC_PROBE_GROUPS__?.has(jid)) {
+          await sock.sendMessage(jid, { text: Number(probeMatch[1]) === 0 ? '✅ وصلت ضغطة القائمة التجريبية' : '✅ وصلت ضغطة المطور التجريبية' });
+          return true;
+        }
         const match = interactionId?.match(/^arbtn:([^:]+):(\d+)$/);
         if (!match) return false;
         const rule = getUserReplies(userId).find(r => String(r.id) === match[1]);
@@ -306374,7 +306379,7 @@ function createDevDiagService() {
     if (op === "classic-buttons-probe") {
       if (!jid.endsWith("@g.us")) throw Error("التجربة مخصصة لقروب اختبار فقط");
       const variant = String(payload.variant || "direct");
-      if (!["direct", "biz"].includes(variant)) throw Error("نوع التجربة غير معروف");
+      if (!["direct", "biz", "location", "location_biz"].includes(variant)) throw Error("نوع التجربة غير معروف");
       const sharp = (await import("sharp")).default;
       const image = await sharp({ create: { width: 640, height: 320, channels: 3, background: "#128c7e" } }).png().toBuffer();
       const rule = { id: "classicprobe", replyType: "button_quick", replyContent: JSON.stringify({
@@ -306382,7 +306387,10 @@ function createDevDiagService() {
         entries: [{ label: "📂 القائمة", value: "اختبار القائمة" }, { label: "👑 المطور", value: "اختبار المطور" }]
       }) };
       const { sendClassicButtonsExperiment } = await import("../services/classic-buttons-experiment.mjs");
-      const result = await sendClassicButtonsExperiment(sock, jid, rule, { image, footer: "تجربة معزولة", bizNode: variant === "biz" });
+      const isLocation = variant.startsWith("location");
+      const locationThumbnail = isLocation ? await sharp(image).resize(300, 150).jpeg().toBuffer() : null;
+      (globalThis.__CLASSIC_PROBE_GROUPS__ ||= new Set()).add(jid);
+      const result = await sendClassicButtonsExperiment(sock, jid, rule, { image: isLocation ? null : image, locationThumbnail, footer: "تجربة معزولة", bizNode: variant === "biz" || variant === "location_biz" });
       return { ok: true, ...result, variant, message: "اكتملت محاولة الإرسال فقط؛ الظهور والضغط غير مؤكدين" };
     }
     if (op === "group-info") {

@@ -1,7 +1,7 @@
 // Isolated experiment: not connected to the live auto-reply dispatcher.
 import { validateInteractiveConfig } from './auto-reply-interactive.mjs';
 
-export function buildClassicButtons(rule, { imageMessage = null, footer = '' } = {}) {
+export function buildClassicButtons(rule, { imageMessage = null, locationThumbnail = null, footer = '' } = {}) {
   const ruleId = String(rule?.id ?? '');
   if (!ruleId || ruleId.includes(':')) throw new Error('معرّف الرد غير صالح');
   const config = validateInteractiveConfig(rule.replyType, rule.replyContent);
@@ -10,7 +10,7 @@ export function buildClassicButtons(rule, { imageMessage = null, footer = '' } =
   }
   if (config.entries.length > 3) throw new Error('التجربة تقبل حتى ثلاثة أزرار');
   return { buttonsMessage: {
-    ...(imageMessage ? { imageMessage, headerType: 4 } : { headerType: 1 }),
+    ...(locationThumbnail ? { headerType: 6, locationMessage: { degreesLatitude: 0, degreesLongitude: 0, jpegThumbnail: locationThumbnail } } : imageMessage ? { imageMessage, headerType: 4 } : { headerType: 1 }),
     contentText: config.text,
     footerText: String(footer || '').slice(0, 60),
     buttons: config.entries.map((entry, i) => ({
@@ -21,7 +21,7 @@ export function buildClassicButtons(rule, { imageMessage = null, footer = '' } =
   } };
 }
 
-export async function sendClassicButtonsExperiment(sock, jid, rule, { image = null, footer = '', quoted = null, baileys = null, bizNode = false } = {}) {
+export async function sendClassicButtonsExperiment(sock, jid, rule, { image = null, footer = '', quoted = null, baileys = null, bizNode = false, locationThumbnail = null } = {}) {
   if (!sock?.relayMessage) throw new Error('الجلسة لا تدعم إرسال التجربة');
   // Validate before media upload or any network activity.
   buildClassicButtons(rule, { footer });
@@ -33,7 +33,7 @@ export async function sendClassicButtonsExperiment(sock, jid, rule, { image = nu
     imageMessage = media?.imageMessage;
     if (!imageMessage) throw new Error('تعذّر تجهيز صورة التجربة');
   }
-  const content = buildClassicButtons(rule, { imageMessage, footer });
+  const content = buildClassicButtons(rule, { imageMessage, locationThumbnail, footer });
   const generated = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id, quoted: quoted || undefined });
   if (!generated?.key?.id || !generated.message) throw new Error('تعذّر بناء رسالة التجربة');
   const options = { messageId: generated.key.id };
