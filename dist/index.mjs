@@ -68,7 +68,8 @@ import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0
 import * as _chatLogMod from './lib/chat-log.mjs';          // [GROUP-CHAT v8.39.0] سجل رسائل للمحادثة في الويب آب
 import * as _chatInteractMod from "./lib/chat-interact.mjs"; // CHAT_INTERACT_V1 تفاعل/حذف-لدي
 import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
-import { fastBurst as _fastBurst } from "../services/fast-burst.mjs"; // SP-FAST-BURST v8.100.0 إرسال !sp مع إعادة محاولة سريعة
+import { fastBurst as _fastBurst } from "../services/fast-burst.mjs";
+import { repeatNamedReply as _repeatNamedReply } from "../services/named-reply-burst.mjs"; // SP-FAST-BURST v8.100.0 إرسال !sp مع إعادة محاولة سريعة
 import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
 import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكتات حيّة للمحادثات الفردية
 import * as _presenceMod from "./lib/always-online.mjs"; // PRESENCE_WIRE_V1 «متصل دائماً»
@@ -297696,7 +297697,7 @@ function registerMessageHandler(sock, userId) {
         try { _recordGroupMemberMessage(userId, jid, msg.key.participant || msg.key.participantAlt || ""); } catch { }
       }
       const cacheKey = `${userId}:${jid}`;
-      async function runAutoReplies(baseSock, msg, text, senderName) {
+      async function runAutoReplies(baseSock, msg, text, senderName, selectedReply = null) {
         // [ROUTING v8.83.1] كان `if (!text)` يُسقط أي صورة/ملصق بلا تعليق
         // ⇒ قاعدة «الهدف المجهول» (مفتاح فارغ = طابق الكل) لم تعمل أبداً على الوسائط.
         // الآن: نمنع الرسائل المولّدة فقط، ونترك المطابقة تحكم.
@@ -297705,20 +297706,21 @@ function registerMessageHandler(sock, userId) {
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
-      const replies = getUserReplies(userId);
+      const replies = selectedReply ? [selectedReply] : getUserReplies(userId);
       // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
       let _gs = null;
       try {
-        if (_isAutoReplyPaused(userId)) return;
+        if (_isAutoReplyPaused(userId)) { if (selectedReply) throw new Error("الإرسال التلقائي موقوف مؤقتاً"); return; }
         _gs = _generalSettings(userId);
-      } catch { _gs = null; }
+      } catch (err) { if (selectedReply) throw err; _gs = null; }
       if (_gs?.dailyGlobalLimit > 0) {
         const _gKey = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`;
-        if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) return;
+        if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) { if (selectedReply) throw new Error("تم بلوغ الحد اليومي للردود"); return; }
       }
       const _gsFooter = String(_gs?.defaultFooter || '').slice(0, 60);
       const _gsImageRef = String(_gs?.defaultImageRef || '');
       for (const reply of replies) {
+        if (!selectedReply) {
         if (!reply.isActive || !matchesReplyTarget(reply, msg)) continue;
         if (reply.scope === "private" && isGroup) continue;
         if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
@@ -297801,11 +297803,12 @@ function registerMessageHandler(sock, userId) {
         const typingGeneration=replyCutoff(userId);
         if(reply.replyType !== "ai" && typingConfig.enabled && !await waitForTyping(baseSock,jid,typingConfig,{valid:()=>replyCutoff(userId)===typingGeneration && replyIsFresh(userId,msg)}))return;
         if (dailyLimit > 0) inMemoryDB[replyDailyKey] = dailyCount + 1;
+        }
         incrementReplyStat(userId, reply.id);
         try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
         if (reply.replyType === 'carousel') {
           try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards }, 'Carousel auto-reply sent'); }
-          catch(err) { logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
+          catch(err) { if (selectedReply) throw err; logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
           break;
         }
         // [v8.89.0] 📦 رد كود: مربّع كود حقيقي بزر نسخ (نمط Meta AI)
@@ -297816,7 +297819,7 @@ function registerMessageHandler(sock, userId) {
           try {
             const { htmlReplyDocumentForRule } = await import('../services/auto-reply-html.mjs');
             let html = "";
-            try { html = await htmlReplyDocumentForRule(userId, reply); } catch (buildErr) {
+            try { html = await htmlReplyDocumentForRule(userId, reply); } catch (buildErr) { if (selectedReply) throw buildErr;
               await sock.sendMessage(jid, { text: "❌ " + String(buildErr?.message || buildErr) }, { quoted: msg });
               break;
             }
@@ -297824,13 +297827,13 @@ function registerMessageHandler(sock, userId) {
               const { sendRichXoHtml } = await import('../services/xo-ultra.mjs');
               await sendRichXoHtml(sock, jid, html, String(reply.trigger || 'واجهة').slice(0, 40));
               incrementReplyStat(userId, reply.id);
-            } catch (richErr) {
+            } catch (richErr) { if (selectedReply) throw richErr;
               logger.warn({ err: String(richErr?.message || richErr) }, 'HTML reply window failed; sending code as text');
               await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }, { quoted: msg });
             }
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, 'HTML auto-reply failed');
-            try { await sock.sendMessage(jid, { text: 'تعذّر إرسال واجهة HTML حالياً.' }); } catch {}
+            try { await sock.sendMessage(jid, { text: 'تعذّر إرسال واجهة HTML حالياً.' }); } catch (_namedError) { if (selectedReply) throw _namedError;}
           }
           break;
         }
@@ -297839,11 +297842,11 @@ function registerMessageHandler(sock, userId) {
             const { sendRichCode } = await import('../services/rich-code.mjs');
             await sendRichCode(sock, jid, String(reply.replyContent || ''), {
               quoted: msg,
-              fallbackFn: (text) => sock.sendMessage(jid, { text }, { quoted: msg }),
+              fallbackFn: selectedReply ? () => { throw new Error("تعذّر إرسال مربع الكود الأصلي"); } : (text) => sock.sendMessage(jid, { text }, { quoted: msg }),
             });
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, 'Code auto-reply failed');
-            try { await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }); } catch {}
+            try { await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }); } catch (_namedError) { if (selectedReply) throw _namedError;}
           }
           break;
         }
@@ -297873,7 +297876,7 @@ function registerMessageHandler(sock, userId) {
                   const { safeImageDownload: _sid } = await import('../services/image-tools.mjs');
                   _richImage = await _sid(_rich.image.url, { limit: 4 * 1024 * 1024 });
                 }
-              } catch (imgErr) { logger.warn({ err: String(imgErr?.message || imgErr) }, 'Rich reply image skipped'); }
+              } catch (imgErr) { if (selectedReply) throw imgErr; logger.warn({ err: String(imgErr?.message || imgErr) }, 'Rich reply image skipped'); }
             }
 
             // [v8.99.13] الأنواع الخمسة كلها مدعومة في generateWAMessageContent:
@@ -297885,7 +297888,7 @@ function registerMessageHandler(sock, userId) {
             const _sent = await sock.sendMessage(jid, _content, { quoted: msg });
             if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
             logger.info({ type: reply.replyType }, 'Rich auto-reply sent');
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err, type: reply.replyType }, 'Rich auto-reply failed');
             // ردّ نصي بديل حتى لا يصمت البوت
             try {
@@ -297893,7 +297896,7 @@ function registerMessageHandler(sock, userId) {
                 ? (await import('../services/reply-rich-types.mjs')).richTypeBuilder(reply.replyType).fallback(_rich)
                 : '⚠️ تعذّر إرسال هذا النوع من الردود.';
               await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
-            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich fallback failed'); }
+            } catch (fbErr) { if (selectedReply) throw fbErr; logger.error({ err: fbErr }, 'Rich fallback failed'); }
           }
           break;
         }
@@ -297927,14 +297930,14 @@ function registerMessageHandler(sock, userId) {
               for (const item of _r2.items) {
                 try {
                   const buf = await _loadMedia(item.ref);
-                  if (!buf?.length) continue;
+                  if (!buf?.length) { if (selectedReply) throw new Error("تعذّر قراءة أحد ملفات الألبوم"); continue; }
                   await sock.sendMessage(jid, {
                     ...(item.type === 'video' ? { video: buf } : { image: buf }),
                     ...(item.caption ? { caption: item.caption } : {}),
                     albumParentKey: _root?.key,
                   });
                   _ok += 1;
-                } catch (itErr) {
+                } catch (itErr) { if (selectedReply) throw itErr;
                   logger.warn({ err: String(itErr?.message || itErr) }, 'Album item skipped');
                 }
               }
@@ -297951,14 +297954,14 @@ function registerMessageHandler(sock, userId) {
               if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
               logger.info({ type: reply.replyType }, 'Rich-2 auto-reply sent');
             }
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err, type: reply.replyType }, 'Rich-2 auto-reply failed');
             try {
               const _fb = _r2
                 ? (await import('../services/reply-rich-types2.mjs')).richType2Builder(reply.replyType).fallback(_r2)
                 : '⚠️ تعذّر إرسال هذا النوع من الردود.';
               await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
-            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich-2 fallback failed'); }
+            } catch (fbErr) { if (selectedReply) throw fbErr; logger.error({ err: fbErr }, 'Rich-2 fallback failed'); }
           }
           break;
         }
@@ -297989,14 +297992,14 @@ function registerMessageHandler(sock, userId) {
             const _sent3 = await sock.sendMessage(jid, _b3.content(_r3, _buf3), { quoted: msg });
             if (reply.deleteAfterSec > 0 && _sent3) scheduleReplyDelete(sock, jid, _sent3, reply.deleteAfterSec);
             logger.info({ type: reply.replyType, bytes: _buf3.length }, 'Rich-3 auto-reply sent');
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err, type: reply.replyType }, 'Rich-3 auto-reply failed');
             try {
               const _fb3 = _r3
                 ? (await import('../services/reply-rich-types3.mjs')).richType3Builder(reply.replyType).fallback(_r3)
                 : '⚠️ تعذّر إرسال هذا النوع من الردود.';
               await sock.sendMessage(jid, { text: _fb3 }, { quoted: msg });
-            } catch (fbErr) { logger.error({ err: fbErr }, 'Rich-3 fallback failed'); }
+            } catch (fbErr) { if (selectedReply) throw fbErr; logger.error({ err: fbErr }, 'Rich-3 fallback failed'); }
           }
           break;
         }
@@ -298015,21 +298018,21 @@ function registerMessageHandler(sock, userId) {
             if (!_gen?.key?.id) throw new Error('تعذر بناء رسالة نتيجة التصويت');
             await sock.relayMessage(jid, _gen.message, { messageId: _gen.key.id });
             logger.info({ type: 'poll_result', options: _pr.options.length, total: _pr.totalVotes }, 'Poll-result auto-reply sent');
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, 'Poll-result auto-reply failed');
             try {
               const _fb = _pr
                 ? (await import('../services/reply-poll-result.mjs')).pollResultFallback(_pr)
                 : '⚠️ تعذّر إرسال نتيجة التصويت.';
               await sock.sendMessage(jid, { text: _fb }, { quoted: msg });
-            } catch (fbErr) { logger.error({ err: fbErr }, 'Poll-result fallback failed'); }
+            } catch (fbErr) { if (selectedReply) throw fbErr; logger.error({ err: fbErr }, 'Poll-result fallback failed'); }
           }
           break;
         }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
-          if (_btnRef) { try { _btnImage = (await _readReplyImage(userId, _btnRef))?.buffer || null; } catch (e) { logger.warn({ e }, 'Interactive reply image skipped'); } }
+          if (_btnRef) { try { _btnImage = (await _readReplyImage(userId, _btnRef))?.buffer || null; if (selectedReply && !_btnImage) throw new Error('صورة الرد غير متاحة'); } catch (e) { if (selectedReply) throw e; logger.warn({ e }, 'Interactive reply image skipped'); } }
           // Location thumbnail + classic replies, confirmed via isolated group probe.
           // This affects only the existing horizontal option for reply buttons.
           if (wantsTemplateLayout(reply.replyContent)) {
@@ -298038,32 +298041,32 @@ function registerMessageHandler(sock, userId) {
                 const { sendClassicLocationAutoReply } = await import('../services/classic-buttons-experiment.mjs');
                 await sendClassicLocationAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter, quoted: msg });
                 break;
-              } catch (err) {
+              } catch (err) { if (selectedReply) throw err;
                 logger.warn({ err }, 'Classic location buttons failed; trying modern buttons');
               }
             } else {
               // Keep the previous path for existing URL/list choices.
               try { await sendTemplateAutoReply(sock, jid, reply); break; }
-              catch (err) { logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
+              catch (err) { if (selectedReply) throw err; logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
             }
           }
           try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
-          catch (err) { logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
+          catch (err) { if (selectedReply) throw err; logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
           break;
         }
         if (reply.replyType === "xo_ultra") {
-          try { const { sendXoUltra } = await import("../services/xo-ultra.mjs"); await sendXoUltra(sock, jid, {fallback:reply.xoFallbackEnabled !== false, fallbackText:reply.xoFallbackText||""}); }
-          catch (err) { logger.error({err}, "XO ULTRA failed"); await sock.sendMessage(jid, {text:"تعذّر فتح لعبة XO حالياً."}); }
+          try { const { sendXoUltra } = await import("../services/xo-ultra.mjs"); await sendXoUltra(sock, jid, {fallback:!selectedReply && reply.xoFallbackEnabled !== false, fallbackText:reply.xoFallbackText||""}); }
+          catch (err) { if (selectedReply) throw err; logger.error({err}, "XO ULTRA failed"); await sock.sendMessage(jid, {text:"تعذّر فتح لعبة XO حالياً."}); }
           break;
         }
         if (reply.replyType === "ludo") {
-          try { const {sendLudoGame}=await import("../services/ludo-game.mjs"); await sendLudoGame({sock,chatId:jid,fallback:reply.xoFallbackEnabled!==false,fallbackText:reply.xoFallbackText||""}); }
-          catch(err){logger.error({err},"Ludo auto reply failed");await sock.sendMessage(jid,{text:err?.message||"تعذر بدء لودو"});}
+          try { const {sendLudoGame}=await import("../services/ludo-game.mjs"); await sendLudoGame({sock,chatId:jid,fallback:!selectedReply && reply.xoFallbackEnabled!==false,fallbackText:reply.xoFallbackText||""}); }
+          catch(err){ if (selectedReply) throw err;logger.error({err},"Ludo auto reply failed");await sock.sendMessage(jid,{text:err?.message||"تعذر بدء لودو"});}
           break;
         }
         if (reply.replyType === "xo_multi") {
-          try { const {createSharedGame}=await import("../services/xo-shared.mjs"); await createSharedGame({sock,chatId:jid,fallback:reply.xoFallbackEnabled!==false,fallbackText:reply.xoFallbackText||""}); }
-          catch(err) { logger.error({err},"XO shared reply failed"); await sock.sendMessage(jid,{text:err?.message||"تعذر بدء اللعبة"}); }
+          try { const {createSharedGame}=await import("../services/xo-shared.mjs"); await createSharedGame({sock,chatId:jid,fallback:!selectedReply && reply.xoFallbackEnabled!==false,fallbackText:reply.xoFallbackText||""}); }
+          catch(err) { if (selectedReply) throw err; logger.error({err},"XO shared reply failed"); await sock.sendMessage(jid,{text:err?.message||"تعذر بدء اللعبة"}); }
           break;
         }
         if (reply.replyType === "xo") {
@@ -298071,11 +298074,11 @@ function registerMessageHandler(sock, userId) {
             const { startAutoReplyXoGame } = await import("../services/auto-reply-xo.mjs");
             const playerId = msg.key?.participant || msg.key?.participantAlt || jid;
             await startAutoReplyXoGame(sock, jid, playerId, senderName, userId);
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "XO auto-reply start failed");
             try {
               await sock.sendMessage(jid, { text: "تعذّر بدء لعبة X و O. حاول مرة أخرى لاحقًا." });
-            } catch {}
+            } catch (_namedError) { if (selectedReply) throw _namedError;}
           }
           break;
         }
@@ -298090,7 +298093,7 @@ function registerMessageHandler(sock, userId) {
               const _aiSent = await sendAiReply(sock, jid, aiText, { quoted: msg });
               if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _aiSent, reply.deleteAfterSec);
             }
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "AI auto-reply error");
           } finally {
             await stopAiTyping();
@@ -298101,7 +298104,7 @@ function registerMessageHandler(sock, userId) {
           try {
             const emoji = reply.replyContent || "\u{1F44D}";
             await sock.sendMessage(jid, { react: { text: emoji, key: msg.key } });
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "Reaction reply error");
           }
           break;
@@ -298119,7 +298122,7 @@ function registerMessageHandler(sock, userId) {
                 });
               }
             }
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "Morphing reply error");
           }
           break;
@@ -298133,7 +298136,7 @@ function registerMessageHandler(sock, userId) {
             // [REPLY-QUOTE v8.28.0] الرد التلقائي يقتبس رسالة العضو
             const _rotSent = await sock.sendMessage(jid, { text: msgs[idx] }, { quoted: msg });
             if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _rotSent, reply.deleteAfterSec);
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "Rotating reply error");
           }
           break;
@@ -298160,11 +298163,14 @@ function registerMessageHandler(sock, userId) {
               const audioMime = reply._audioMime || "audio/mpeg";
               await sock.sendMessage(jid, { audio: fileBuf, mimetype: audioMime }, _q);
             }
-          } catch (err) {
+          } catch (err) { if (selectedReply) throw err;
             logger.error({ err, localPath }, "Local media auto-reply error");
             await sock.sendMessage(jid, { text: "❌ تعذّر إرسال الملف المرفق" });
           }
           break;
+        }
+        if (selectedReply && reply.replyType && reply.replyType !== "text") {
+          throw new Error("نوع الرد غير مدعوم أو ملف الوسائط غير متاح: " + reply.replyType);
         }
         const _renderedName = await renderReplyName({ template: reply.replyContent, senderName, senderJid, isGroup, resolveMention: member => _guardMod.mentionFor(baseSock, jid, member) });
         const responseText = _renderedName.text.replace(/{number}/g, jid.split("@")[0]).replace(/{group}/g, isGroup ? jid : "").replace(/{time}/g, (/* @__PURE__ */ new Date()).toLocaleTimeString("ar")).replace(/{date}/g, (/* @__PURE__ */ new Date()).toLocaleDateString("ar")).replace(/{random}/g, String(Math.floor(Math.random() * 1e3))).replace(/{count}/g, "1");
@@ -298173,7 +298179,7 @@ function registerMessageHandler(sock, userId) {
           let _replyImage = null;
           const _textRef = reply.imageRef || _gsImageRef;
           if (_textRef) {
-            try { _replyImage = await _readReplyImage(userId, _textRef); } catch (e) { logger.warn({ e }, 'Reply image skipped'); }
+            try { _replyImage = await _readReplyImage(userId, _textRef); if (selectedReply && !_replyImage?.buffer?.length) throw new Error('صورة الرد غير متاحة'); } catch (e) { if (selectedReply) throw e; logger.warn({ e }, 'Reply image skipped'); }
           }
           // [REPLY-QUOTE v8.28.0] اقتباس رسالة العضو في الرد التلقائي النصي/الصوري
           const _q = { quoted: msg };
@@ -298201,11 +298207,11 @@ function registerMessageHandler(sock, userId) {
             for (let _attempt = 0; _attempt < 3; _attempt++) {
               try {
                 return await sock.sendMessage(jid, buildPayload(), _q);
-              } catch (e) {
+              } catch (e) { if (selectedReply) throw e;
                 _lastErr = e;
                 if (_attempt === 2 || !_isRetriableSendErr(e)) break;
                 const _wait = _attempt === 0 ? 300 : 900;
-                try { logger.warn({ attempt: _attempt + 1, waitMs: _wait, err: String(e?.message || e).slice(0, 120) }, "[REPLY-RETRY] إعادة محاولة إرسال الرد"); } catch {}
+                try { logger.warn({ attempt: _attempt + 1, waitMs: _wait, err: String(e?.message || e).slice(0, 120) }, "[REPLY-RETRY] إعادة محاولة إرسال الرد"); } catch (_namedError) { if (selectedReply) throw _namedError;}
                 await new Promise((r) => setTimeout(r, _wait));
               }
             }
@@ -298218,10 +298224,10 @@ function registerMessageHandler(sock, userId) {
           }
           // [REPLY-ADV v8.33.0] حذف الرد بعد المدة التي حدّدها المستخدم
           if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);
-        } catch (err) {
+        } catch (err) { if (selectedReply) throw err;
           // بعد استنفاد المحاولات الثلاث: نُسجّل السبب النهائي بوضوح ليظهر في
           // سجل الإنتاج — لا صمت. (كان السابق يُسجّل مرة واحدة بلا سياق المحاولات)
-          try { logger.error({ err, jid, replyName: reply.name || reply.trigger, attempts: 3 }, "Error sending WhatsApp reply — استُنفدت المحاولات"); } catch { logger.error({ err }, "Error sending WhatsApp reply"); }
+          try { logger.error({ err, jid, replyName: reply.name || reply.trigger, attempts: 3 }, "Error sending WhatsApp reply — استُنفدت المحاولات"); } catch (_namedError) { if (selectedReply) throw _namedError; logger.error({ err }, "Error sending WhatsApp reply"); }
         }
         break;
       }
@@ -300125,6 +300131,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               "\uD83D\uDCCC *\u0627\u0644\u0627\u0633\u062a\u062e\u062f\u0627\u0645*",
               _cmd + " \u200F<\u0627\u0633\u0645 \u0627\u0644\u0631\u062f> [\u0627\u0644\u0639\u062f\u062f] [speed=<\u0627\u0644\u0646\u0633\u0628\u0629>%]",
               _cmd + " \u200F<\u0627\u0644\u0646\u0635> <\u0627\u0644\u0639\u062f\u062f> [speed=<\u0627\u0644\u0646\u0633\u0628\u0629>%]", "",
+              "ℹ️ الرد المحفوظ يُرسل بنوعه الحقيقي بالتتابع، دون إعادة المحاولة تلقائياً لتجنّب تكرار الرسائل عند فشل جزء من الرد.", "",
               "\uD83D\uDCDD *\u0623\u0645\u062b\u0644\u0629*",
               _cmd + " \u062a\u0631\u062d\u064a\u0628 100",
               _cmd + " \u062a\u0631\u062d\u064a\u0628 100 speed=50%",
@@ -300167,34 +300174,20 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               }
             }
             if (_hit) {
-              // استخرج نص الرد من الحمولة (نفس المنطق المستخدم في الإرسال التلقائي)
-              let _body = "";
               try {
-                const _rc = String(_hit.replyContent ?? "");
-                if (_hit.replyType && _hit.replyType !== "text") {
-                  try {
-                    const _j = JSON.parse(_rc);
-                    _body = String(_j?.text || _j?.caption || _j?.body || _j?.entries?.map?.((e) => e?.label || e?.value || "").filter(Boolean).join("\n") || "");
-                  } catch { _body = _rc; }
-                } else {
-                  _body = _rc;
-                }
-              } catch { _body = ""; }
-              if (!String(_body).trim()) _body = String(_hit.trigger || "");
-              if (!String(_body).trim()) {
-                try { await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F الرد «${_hit.name}» فارغ — لا نص فيه.` }); } catch {}
-              } else {
-                // [SP-FAST-BURST v8.100.0] نوافذ منزلقة + إعادة محاولة سريعة لكل رسالة فاشلة
-                const _burst = await _fastBurst({ sock: activeSock, jid, text: _body, count: _count, concurrency: _spCfg.concurrency, maxAttempts: _spCfg.maxAttempts, adaptive: _spCfg.adaptive, pacingMs: _spCfg.pacingMs });
+                const _burst = await _repeatNamedReply({
+                  sock: activeSock, jid, reply: _hit, count: _count, pacingMs: _spCfg.pacingMs,
+                  sendReply: (trackedSock, rule) => runAutoReplies(trackedSock, msg, text2, msg.pushName || activeSock.user?.name || "أنا", rule),
+                });
                 const _sent = _burst.sent, _failed = _burst.failed, _ms = _burst.ms;
-                logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms }, "[SP-NAMED] burst finished");
-                try {
-                  await activeSock.sendMessage(jid, {
-                    text: `\u2705 «${_hit.name}» \u00D7 ${_count} \u2014 \u0623\u064F\u0631\u0633\u0644 ${_sent} \u062e\u0644\u0627\u0644 ${(_ms / 1000).toFixed(2)} \u062b` +
-                      (_spSpeedPct !== 100 ? `\n\u26A1 \u0627\u0644\u0633\u0631\u0639\u0629: ${_spSpeedPct}%` : "") +
-                      (_failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${_failed}` : "")
-                  });
-                } catch {}
+                logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms, error: _burst.firstError?.message }, "[SP-NAMED] burst finished");
+                await activeSock.sendMessage(jid, {
+                  text: `✅ «${_hit.name}» × ${_count} — أُرسل ${_sent} خلال ${(_ms / 1000).toFixed(2)} ث` +
+                    (_failed ? `\n⚠️ فشلت ${_failed}: ${String(_burst.firstError?.message || 'تعذّر إرسال الرد').slice(0,200)}` : "")
+                });
+              } catch (_spError) {
+                logger.warn({err: String(_spError?.message || _spError)}, "[SP-NAMED] failed");
+                try { await activeSock.sendMessage(jid, {text: `⚠️ تعذّر تكرار الرد: ${String(_spError?.message || _spError).slice(0,200)}`}); } catch {}
               }
               return; // [DISPATCH-FIX]
             }

@@ -76,9 +76,9 @@ test('⑤ حدود العدد: 0 ⇒ 1 · 999 ⇒ 200 (لا انفجار)', asyn
 test('⑥ الحزمة موصولة فعلاً: الاستيراد + الاستدعاء في مساري !sp', () => {
   const index = readFileSync(new URL('../../dist/index.mjs', import.meta.url), 'utf8');
   assert.match(index, /import \{ fastBurst as _fastBurst \} from "\.\.\/services\/fast-burst\.mjs";/);
-  // المساران معاً: !sp اسم_الرد [العدد] و !sp [العدد] نص
-  const uses = index.match(/await _fastBurst\(/g) || [];
-  assert.ok(uses.length >= 2, `عدد الاستدعاءات=${uses.length} — يجب أن يُستدعى في المسارين`);
+  // الاسم يستعمل مرسل الرد الأصلي؛ النص الحر يبقى على مسار النص السريع.
+  assert.match(index, /await _repeatNamedReply\(/);
+  assert.match(index, /await _fastBurst\(/);
   // لم يبقَ من الحل القديم حلقات موجات ثابتة بلا إعادة محاولة في !sp
   assert.doesNotMatch(index, /const CONCURRENCY = 25; \/\/ حجم الدفعة/);
 });

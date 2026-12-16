@@ -58,21 +58,23 @@ function jitter(base) { return base + Math.floor(Math.random() * Math.min(Math.m
  * @param {number} [args.pacingMs]      إيقاع ابتدائي قبل كل إرسال (افتراضي 0)
  * @param {boolean} [args.adaptive]     تفعيل AIMD (افتراضي true)
  * @param {(p:object)=>void} [args.onProgress]
+ * @param {(index:number)=>Promise<void>} [args.sendOne] عملية إرسال مخصصة بدل النص
  * @returns {Promise<{ok:boolean,sent:number,failed:number,ms:number,launched:number,
  *                    retried:number,dropped:number,gateStart:number,gatePeak:number,
  *                    gateEnd:number,paceEnd:number,decreases:number,increases:number}>}
  */
 export async function fastBurst({
   sock, jid, text, count = 1, concurrency = 30, maxAttempts = 5,
-  pacingMs = 0, adaptive = true, onProgress = null,
+  pacingMs = 0, adaptive = true, onProgress = null, sendOne = null,
 } = {}) {
   const out = {
     ok: false, sent: 0, failed: 0, ms: 0, launched: 0, retried: 0, dropped: 0,
     gateStart: 0, gatePeak: 0, gateEnd: 0, paceEnd: 0, decreases: 0, increases: 0,
   };
-  if (!sock || typeof sock.sendMessage !== 'function') { out.failed = 1; return out; }
+  const customSend = typeof sendOne === 'function';
+  if (!customSend && (!sock || typeof sock.sendMessage !== 'function')) { out.failed = 1; return out; }
   const body = String(text ?? '');
-  if (!jid || !body) { out.failed = 1; return out; }
+  if (!jid || (!customSend && !body)) { out.failed = 1; return out; }
 
   const total   = Math.max(1, Math.min(200, Math.trunc(Number(count) || 1)));
   const maxConc = Math.max(1, Math.min(50, Math.trunc(Number(concurrency) || 30)));
@@ -140,7 +142,8 @@ export async function fastBurst({
       for (let attempt = 1; attempt <= attempts && !done; attempt++) {
         try {
           if (pace > 0) await sleep(jitter(pace));
-          await sock.sendMessage(jid, { text: body });
+          if (customSend) await sendOne(index);
+          else await sock.sendMessage(jid, { text: body });
           out.sent += 1; done = true;
           consecutiveOk += 1;
 
