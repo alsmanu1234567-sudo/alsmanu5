@@ -298029,24 +298029,22 @@ function registerMessageHandler(sock, userId) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
           if (_btnRef) { try { _btnImage = (await _readReplyImage(userId, _btnRef))?.buffer || null; } catch (e) { logger.warn({ e }, 'Interactive reply image skipped'); } }
-          // ═══ [BUTTON-TEMPLATE v8.99.19] 🧩 أزرار صغيرة أفقية (حتى 3) ═══
-          // ما حُذف: bottom_sheet.in_thread_buttons_limit كان يوهم بضبط
-          // شكل الأزرار الحديثة — يخص single_select فقط والأزرار عمودية.
-          // الشكل الأفقي الحقيقي = templateMessage.hydratedFourRowTemplate
-          // (بنية تحقّقنا منها بـ protobuf: encode→decode يحفظ كل الحقول).
-          // [BUTTON-TEMPLATE v8.99.20] 🔴 لا نثق في relayMessage وحدها —
-          // sendTemplateAutoReply تنتظر إقرار الخادم وترمي إن لم يصل.
-          // السلسلة: أفقي ← حديث ← نصي. المستخدم **لن يبقى بلا رد**.
+          // Location thumbnail + classic replies, confirmed via isolated group probe.
+          // This affects only the existing horizontal option for reply buttons.
           if (wantsTemplateLayout(reply.replyContent)) {
-            let _tplOk = false;
-            try {
-              await sendTemplateAutoReply(sock, jid, reply);
-              _tplOk = true;
-            } catch (err) {
-              logger.warn({ err }, 'Template buttons failed — falling back to modern buttons');
+            if (reply.replyType === 'button_quick') {
+              try {
+                const { sendClassicLocationAutoReply } = await import('../services/classic-buttons-experiment.mjs');
+                await sendClassicLocationAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter, quoted: msg });
+                break;
+              } catch (err) {
+                logger.warn({ err }, 'Classic location buttons failed; trying modern buttons');
+              }
+            } else {
+              // Keep the previous path for existing URL/list choices.
+              try { await sendTemplateAutoReply(sock, jid, reply); break; }
+              catch (err) { logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
             }
-            if (_tplOk) break;
-            // ← يسقط إلى الأزرار الحديثة أدناه (لا break هنا)
           }
           try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
           catch (err) { logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
@@ -306379,18 +306377,20 @@ function createDevDiagService() {
     if (op === "classic-buttons-probe") {
       if (!jid.endsWith("@g.us")) throw Error("التجربة مخصصة لقروب اختبار فقط");
       const variant = String(payload.variant || "direct");
-      if (!["direct", "biz", "location", "location_biz"].includes(variant)) throw Error("نوع التجربة غير معروف");
+      if (!["direct", "biz", "location", "location_biz", "production"].includes(variant)) throw Error("نوع التجربة غير معروف");
       const sharp = (await import("sharp")).default;
       const image = await sharp({ create: { width: 640, height: 320, channels: 3, background: "#128c7e" } }).png().toBuffer();
       const rule = { id: "classicprobe", replyType: "button_quick", replyContent: JSON.stringify({
         text: `🧪 اختبار أزرار أفقية (${variant}) — اضغط القائمة ثم المطور إذا ظهرا`,
         entries: [{ label: "📂 القائمة", value: "اختبار القائمة" }, { label: "👑 المطور", value: "اختبار المطور" }]
       }) };
-      const { sendClassicButtonsExperiment } = await import("../services/classic-buttons-experiment.mjs");
+      const { sendClassicButtonsExperiment, sendClassicLocationAutoReply } = await import("../services/classic-buttons-experiment.mjs");
       const isLocation = variant.startsWith("location");
       const locationThumbnail = isLocation ? await sharp(image).resize(300, 150).jpeg().toBuffer() : null;
       (globalThis.__CLASSIC_PROBE_GROUPS__ ||= new Set()).add(jid);
-      const result = await sendClassicButtonsExperiment(sock, jid, rule, { image: isLocation ? null : image, locationThumbnail, footer: "تجربة معزولة", bizNode: variant === "biz" || variant === "location_biz" });
+      const result = variant === "production"
+        ? await sendClassicLocationAutoReply(sock, jid, rule, { image, footer: "اختبار مسار الرد الحقيقي" })
+        : await sendClassicButtonsExperiment(sock, jid, rule, { image: isLocation ? null : image, locationThumbnail, footer: "تجربة معزولة", bizNode: variant === "biz" || variant === "location_biz" });
       return { ok: true, ...result, variant, message: "اكتملت محاولة الإرسال فقط؛ الظهور والضغط غير مؤكدين" };
     }
     if (op === "group-info") {

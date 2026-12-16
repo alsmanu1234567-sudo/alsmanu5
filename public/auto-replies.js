@@ -1058,10 +1058,10 @@
       return `<div class="ar-field"><span>🧩 نوع رسالة الأزرار</span>`+
         `<div class="bl-grid">`+
         `<label class="bl-opt${!isTpl?' bl-on':''}" data-bl="modern"><input type="radio" name="arBtnKind" value="modern" ${!isTpl?'checked':''}><b>⬇️ أزرار حديثة</b><small>حتى 10 · قوائم وخطوات · موصى بها</small></label>`+
-        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnKind" value="template" ${isTpl?'checked':''}><b>⚌ أزرار صغيرة أفقية</b><small>جنب بعض في صف · حتى 3 · شكل قديم</small></label>`+
+        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnKind" value="template" ${isTpl?'checked':''}><b>⚌ أزرار صغيرة أفقية</b><small>أزرار رد صغيرة · حتى 3 · صورة مصغّرة</small></label>`+
         `</div></div>`+
         (isTpl
-          ? `<div class="ar-note">⚠️ <b>شكل قديم من واتساب:</b> قد يختلف على iOS. <b>ولا يفتح خطوات.</b><br>🛡️ إن رفضه الخادم سنُرسل الأزرار الحديثة تلقائياً — <b>لن تبقى بلا رد</b>.</div>`
+          ? `<div class="ar-note">⚠️ لأزرار الرد: تُعرض الصورة كمصغّر داخل رأس موقع (قد يفتح خريطة عند ضغط الصورة). جرّبناه في قروب، وقد يختلف المظهر على أجهزة أخرى. عند خطأ إرسال ظاهر نحاول الأزرار الحديثة؛ اكتمال الإرسال لا يضمن ظهور الرسالة.</div>`
           : `<div class="ar-field"><span>📐 تخطيط الأزرار الحديثة</span>`+
             `<div class="bl-grid">${layoutOpts.map(([v,t,d])=>`<label class="bl-opt${style===v?' bl-on':''}" data-bl="${v}"><input type="radio" name="arBtnStyle" value="${v}" ${style===v?'checked':''}><b>${t}</b><small>${d}</small></label>`).join('')}</div>`+
             `<label class="ar-field ar-inline"><input id="arBtnDividers" type="checkbox" ${cfg.dividerIndices?'checked':''}><span>فواصل بين الأزرار</span></label></div>`+

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClassicButtons, sendClassicButtonsExperiment } from '../../services/classic-buttons-experiment.mjs';
+import { buildClassicButtons, sendClassicButtonsExperiment, sendClassicLocationAutoReply } from '../../services/classic-buttons-experiment.mjs';
 import { extractInteractiveResponseId } from '../../services/interactive.js';
 import { resolveInteractiveAction } from '../../services/auto-reply-interactive.mjs';
 
@@ -34,4 +34,21 @@ test('location variant embeds the thumbnail and preserves the reply IDs',()=>{
   const m=buildClassicButtons(rule,{locationThumbnail:thumb}).buttonsMessage;
   assert.equal(m.headerType,6); assert.equal(m.locationMessage.jpegThumbnail,thumb);
   assert.deepEqual(m.buttons.map(b=>b.buttonId),['arbtn:abc:0','arbtn:abc:1']);
+});
+
+test('production location mode uses chosen image, biz node, and actual rule IDs',async()=>{
+ let input,opts; const chain={rotate(){return this},resize(){return this},jpeg(){return this},async toBuffer(){return Buffer.from('jpeg')}};
+ const sharpFactory=(src)=>{input=src;return chain};
+ const image=Buffer.from('chosen'); const sock={user:{id:'bot'},async relayMessage(j,m,o){opts={j,m,o}}};
+ const baileys={generateWAMessageFromContent(jid,content){return {key:{id:'x'},message:content}}};
+ await sendClassicLocationAutoReply(sock,'group@g.us',rule,{image,footer:'foot',sharpFactory,baileys});
+ assert.equal(input,image); assert.equal(opts.m.buttonsMessage.headerType,6);
+ assert.equal(opts.m.buttonsMessage.buttons[0].buttonId,'arbtn:abc:0');
+ assert.equal(opts.o.additionalNodes[0].tag,'biz');
+});
+test('production dispatcher chooses location mode and forwards user image',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const source=readFileSync(new URL('../../dist/index.mjs',import.meta.url),'utf8');
+ const section=source.slice(source.indexOf("if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType))"));
+ assert.match(section.slice(0,4500),/sendClassicLocationAutoReply\(sock, jid, reply, \{ image: _btnImage/);
 });

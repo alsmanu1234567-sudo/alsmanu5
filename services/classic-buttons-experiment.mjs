@@ -1,4 +1,4 @@
-// Isolated experiment: not connected to the live auto-reply dispatcher.
+// Classic location-thumbnail buttons; also used by the isolated developer probe.
 import { validateInteractiveConfig } from './auto-reply-interactive.mjs';
 
 export function buildClassicButtons(rule, { imageMessage = null, locationThumbnail = null, footer = '' } = {}) {
@@ -41,4 +41,14 @@ export async function sendClassicButtonsExperiment(sock, jid, rule, { image = nu
   await sock.relayMessage(jid, generated.message, options);
   // Relay completion is not delivery, rendering, or click confirmation.
   return { messageId: generated.key.id, relayCompleted: true, visible: 'unknown' };
+}
+
+/** Uses the location-thumbnail form confirmed in the group probe. */
+export async function sendClassicLocationAutoReply(sock, jid, rule, { image = null, footer = '', quoted = null, baileys = null, sharpFactory = null } = {}) {
+  // Validate before transforming images or emitting any network traffic.
+  buildClassicButtons(rule);
+  const sharp = sharpFactory || (await import('sharp')).default;
+  const source = image || { create: { width: 640, height: 320, channels: 3, background: '#128c7e' } };
+  const locationThumbnail = await sharp(source).rotate().resize(300, 150, { fit: 'cover' }).jpeg({ quality: 80 }).toBuffer();
+  return sendClassicButtonsExperiment(sock, jid, rule, { locationThumbnail, footer, quoted, baileys, bizNode: true });
 }
