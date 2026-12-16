@@ -28,6 +28,7 @@ import { sendInteractiveAutoReply, sendTemplateAutoReply, resolveInteractiveAnsw
 import { wantsTemplateLayout } from '../services/button-template.mjs';
 import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
+import { handleMessageFormat } from '../services/my-message-format.mjs';
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger, isBlockedConversation } from '../services/auto-reply-routing.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
 import { sendAiReply, getAiCardConfig, setAiCardEnabled } from '../services/ai-card.mjs';
@@ -298315,6 +298316,17 @@ function registerMessageHandler(sock, userId) {
         const user2 = getUser(userId);
         const ms = user2.msgSettings || {};
         const text2 = extractText(msg);
+        // Personal formatting only edits original messages from this account.
+        if (!isGeneratedAutoReply(msg.key?.id)) {
+          const formatting = await handleMessageFormat({uid:userId, number:activeSock.user?.id, jid, msg, sock:activeSock});
+          if (formatting.handled) {
+            if (formatting.error) {
+              logger.warn({err:String(formatting.error?.message || formatting.error)}, '[MyMsgs] format edit failed');
+              try { await activeSock.sendMessage(jid,{text:'⚠️ تعذّر تعديل الرسالة للتنسيق. تأكد من اتصال واتساب وحاول مجدداً.'}); } catch {}
+            }
+            return;
+          }
+        }
         const selfInteraction = extractInteractiveResponseId(msg);
         if (selfInteraction) {
           try { if (await handleAutoReplyInteraction(selfInteraction)) return; }

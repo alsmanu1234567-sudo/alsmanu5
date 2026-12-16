@@ -342,6 +342,7 @@ export function myMsgsMenuKeyboard(s) {
       [f(s.profilePicEnabled, "\uD83D\uDCF8 \u0635\u0648\u0631\u0629 \u0627\u0644\u0628\u0631\u0648\u0641\u0627\u064A\u0644", "mymsgs_show_pic"), f(s.exportMembersEnabled, "\uD83D\uDC65 \u062A\u0635\u062F\u064A\u0631 \u0627\u0644\u0623\u0639\u0636\u0627\u0621", "mymsgs_show_gm")],
       [f(s.copyEnabled, "\uD83D\uDD04 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0625\u0631\u0633\u0627\u0644", "mymsgs_show_copy"), f(s.imgEnabled, "\uD83D\uDDBC\uFE0F \u0628\u062D\u062B \u0635\u0648\u0631", "mymsgs_show_img")],
       [f(s.removeBgEnabled !== false, "✂️ إزالة خلفية الصورة", "mymsgs_show_removebg")],
+      [{ text: "✍️ تنسيق رسائلي", callback_data: "mymsgs_show_format" }],
       [f(s.vidEnabled, "\uD83C\uDFAC \u0641\u064A\u062F\u064A\u0648 \u064A\u0648\u062A\u064A\u0648\u0628", "mymsgs_show_vid"), f(s.tiktokEnabled, "\uD83D\uDCF1 \u062A\u064A\u0643 \u062A\u0648\u0643", "mymsgs_show_tiktok")],
       [f(s.reactCopyEnabled ?? false, "\uD83D\uDCE5 \u0646\u0633\u062E \u0628\u0627\u0644\u062A\u0641\u0627\u0639\u0644 (\u0625\u064A\u0645\u0648\u062C\u064A)", "mymsgs_show_reactcopy")],
       [f(s.linkVideoEnabled, "تنزيل فيديوهات من رابط", "mymsgs_show_linkvid")],
@@ -899,6 +900,10 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
   if (data.startsWith("mymsgs_rc_")) {
     const done = await handleReactCopyCallback(bot2, chatId, userId, data);
     if (done) return;
+  }
+  if (data === "mymsgs_show_format") {
+    await bot2.sendMessage(chatId, '✍️ تنسيق رسائلي\n\nأرسل الكود من رقمك داخل المحادثة ثم اكتب رسالتك:\n/* عريض\n/> اقتباس\n/>* اقتباس عريض\n/~ خط يتوسط الكلام\n\nكل سطر يُنسّق وحده. أرسل الكود نفسه مرة أخرى أو /تنسيق_ايقاف لإيقاف الوضع. الأوامر الأخرى لا تُنسّق، والوضع يُصفّر عند إعادة التشغيل.', {reply_markup:myMsgsMenuKeyboard(s)});
+    return;
   }
   if (data === "mymsgs_show_help") {
     await bot2.sendMessage(
