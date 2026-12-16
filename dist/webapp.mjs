@@ -659,7 +659,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/all', parseJson, guard(async (uid, req) => reply().all(uid, req.body?.enabled)));
   app.post('/api/replies/duplicate', parseJson, guard(async (uid, req) => reply().duplicate(uid, req.body?.id)));
   app.post('/api/replies/import', parseJson, guard(async (uid, req) => reply().import(uid, req.body?.replies)));
-  app.post('/api/replies/upload', parseJson, guard(async (uid, req) => await reply().upload(uid, req.body || {})));
+  const parseReplyUpload = (req,res,next) => {
+    if (!req.headers['content-type']?.includes('application/octet-stream') || Buffer.isBuffer(req.body)) return next();
+    const chunks=[]; let total=0, tooLarge=false;
+    req.on('data', chunk => { total+=chunk.length; if(total>40*1024*1024){tooLarge=true;chunks.length=0;} else if(!tooLarge)chunks.push(chunk); });
+    req.on('end',()=>{if(tooLarge)return res.status(413).json({error:'الملف أكبر من 40 ميغابايت'});req.body=Buffer.concat(chunks,total);next();});
+    req.on('error',next);
+  };
+  app.post('/api/replies/upload', parseReplyUpload, parseJson, guard(async (uid, req) => {
+    if (Buffer.isBuffer(req.body)) {
+      let name='file'; try { name=decodeURIComponent(String(req.headers['x-reply-media-name']||'file')); } catch {}
+      return reply().upload(uid,{name,buffer:req.body,type:String(req.headers['x-reply-media-type']||''),mime:String(req.headers['x-reply-media-mime']||'')});
+    }
+    return reply().upload(uid,req.body || {});
+  }));
   // [REPLY-TEST] اختبار فعلي لرد (بطاقة/أزرار/نص) مع إرجاع الطريقة الناجحة أو الخطأ الحقيقي
   app.post('/api/replies/test', parseJson, guard(async (uid, req) => {
     const id = String(req.body?.id || '');

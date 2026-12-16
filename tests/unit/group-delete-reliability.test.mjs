@@ -66,5 +66,40 @@ test('تستمر طلبات حذف الروابط بعد تنفيذ الطرد',
  const first=await g.handleModeration({userId:uid,sock,message:make('before-kick'),cfg});
  assert.equal(first.kicked,true);assert.equal(kicks,1);
  const after=await g.handleModeration({userId:uid,sock,message:make('after-kick'),cfg});
- assert.equal(after.deleteRequested,true);assert.deepEqual(calls.filter(c=>c.payload.delete).map(c=>c.payload.delete.id),['before-kick','after-kick']);
+ assert.equal(after.deleteRequested,true);assert.deepEqual(calls.filter(c=>c.payload.delete).map(c=>c.payload.delete.id),['before-kick','before-kick','after-kick','after-kick']);
+});
+
+test('فحص ما بعد الطرد يعيد طلب حذف آخر رسالة للعضو فقط رغم اختلاف معرفه',async()=>{
+ const {sock,calls}=mock(),group='120363000000000016@g.us',uid='u-last-link';
+ const mk=(id,participant,text,alt='')=>({key:{remoteJid:group,id,participant,participantAlt:alt},message:{conversation:text}});
+ for(const message of [mk('old-link','111222333444555@lid','https://old.example.com'),mk('last-link','249222222222@s.whatsapp.net','https://example.com','111222333444555@lid'),mk('other','249333333333@s.whatsapp.net','https://other.example.com')])
+   await g.handleModeration({userId:uid,sock,message,cfg:{enabled:false}});
+ const result=await g.checkLastLinkAfterKick({userId:uid,sock,groupJid:group,memberJids:['111222333444555@lid']});
+ assert.equal(result.messageId,'last-link');assert.equal(result.deleteRequested,true);
+ assert.deepEqual(calls.filter(c=>c.payload.delete).map(c=>c.payload.delete.id),['last-link']);
+});
+test('لا يحذف رابطاً أقدم إذا كانت آخر رسالة للشخص بلا رابط',async()=>{
+ const {sock,calls}=mock(),group='120363000000000017@g.us',uid='u-last-text';
+ for(const [id,text] of [['old','https://example.com'],['new','hello']])
+   await g.handleModeration({userId:uid,sock,message:{...incoming(group,id,'111222333444555@lid'),message:{conversation:text}},cfg:{enabled:false}});
+ const result=await g.checkLastLinkAfterKick({userId:uid,sock,groupJid:group,memberJids:['111222333444555@lid']});
+ assert.equal(result.link,false);assert.equal(calls.filter(c=>c.payload.delete).length,0);
+});
+test('فحص بعد طرد فاشل لا يعمل',async()=>{
+ const {sock,calls}=mock(),group='120363000000000018@g.us',uid='u-kick-failed';
+ sock.groupParticipantsUpdate=async()=>[{status:'403'}];
+ const cfg={...g.getGroupConfig(uid,group),enabled:true,linkGuard:true,kickOnLimit:true,kickDelaySec:0,maxWarnings:1,cardImages:false};
+ const result=await g.handleModeration({userId:uid,sock,message:{...incoming(group,'failed-kick','111222333444555@lid'),message:{conversation:'https://example.com'}},cfg});
+ assert.equal(result.kicked,false);assert.deepEqual(calls.filter(c=>c.payload.delete).map(c=>c.payload.delete.id),['failed-kick']);
+});
+test('يفحص آخر رسالة وصلت أثناء تنفيذ الطرد لا رسالة المخالفة الأقدم',async()=>{
+ const {sock,calls}=mock(),group='120363000000000019@g.us',uid='u-during-kick';
+ sock.groupParticipantsUpdate=async()=>{
+   await g.handleModeration({userId:uid,sock,message:{...incoming(group,'last-during-kick','111222333444555@lid'),message:{conversation:'https://example.com/new'}},cfg:{enabled:false}});
+   return [{status:'200'}];
+ };
+ const cfg={...g.getGroupConfig(uid,group),enabled:true,linkGuard:true,kickOnLimit:true,kickDelaySec:0,maxWarnings:1,cardImages:false};
+ const result=await g.handleModeration({userId:uid,sock,message:{...incoming(group,'first','111222333444555@lid'),message:{conversation:'https://example.com/old'}},cfg});
+ assert.equal(result.kicked,true);
+ assert.deepEqual(calls.filter(c=>c.payload.delete).map(c=>c.payload.delete.id),['first','last-during-kick']);
 });

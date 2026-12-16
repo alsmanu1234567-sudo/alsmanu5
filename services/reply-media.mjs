@@ -15,7 +15,7 @@ export function replyMediaRoot() {
 }
 /** متوافق مع الاستخدامات القديمة. */
 export const REPLY_MEDIA_ROOT = 'data/auto-reply-media';
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
 
 const MIME_BY_EXT = {
   '.jpg': 'image/jpeg',
@@ -67,7 +67,7 @@ export async function readImageRef(uid, ref) {
   const full = normalized.slice(6);
   const info = await stat(full).catch(() => null);
   if (!info || !info.isFile()) return null;
-  if (info.size > MAX_IMAGE_BYTES) throw new Error('حجم الصورة أكبر من 5 ميغابايت');
+  if (info.size > MAX_IMAGE_BYTES) throw new Error('حجم الصورة أكبر من 40 ميغابايت');
   const buffer = await readFile(full);
   return { buffer, mimetype: imageMime(full) || 'image/jpeg', size: buffer.length, path: full };
 }
@@ -76,7 +76,7 @@ export async function readImageRef(uid, ref) {
 export async function readAbsoluteImage(fullPath) {
   const info = await stat(fullPath).catch(() => null);
   if (!info || !info.isFile()) return null;
-  if (info.size > MAX_IMAGE_BYTES) throw new Error('حجم الصورة أكبر من 5 ميغابايت');
+  if (info.size > MAX_IMAGE_BYTES) throw new Error('حجم الصورة أكبر من 40 ميغابايت');
   const buffer = await readFile(fullPath);
   return { buffer, mimetype: imageMime(fullPath) || 'image/jpeg', size: buffer.length, path: fullPath };
 }

@@ -297915,7 +297915,7 @@ function registerMessageHandler(sock, userId) {
                 return _rf(String(ref).slice(6));
               }
               const { safeImageDownload: _sid } = await import('../services/image-tools.mjs');
-              return _sid(ref, { limit: 16 * 1024 * 1024 });
+              return _sid(ref, { limit: 40 * 1024 * 1024 });
             };
 
             if (reply.replyType === 'album') {
@@ -297981,7 +297981,7 @@ function registerMessageHandler(sock, userId) {
               _buf3 = await _rf3(String(_ref3).slice(6));
             } else {
               const { safeImageDownload: _sid3 } = await import('../services/image-tools.mjs');
-              _buf3 = await _sid3(_ref3, { limit: 16 * 1024 * 1024 });
+              _buf3 = await _sid3(_ref3, { limit: 40 * 1024 * 1024 });
             }
             if (!_buf3?.length) throw new Error('تعذّر قراءة ملف الوسيط');
 
@@ -335569,7 +335569,8 @@ app.use(
   })
 );
 app.use((0, import_cors.default)());
-// Allow the reply media endpoint to receive its documented 4 MB base64 payload.
+// Binary reply uploads avoid base64 inflation; retain legacy JSON support.
+app.use("/api/replies/upload", import_express4.default.raw({ type: "application/octet-stream", limit: "40mb" }));
 app.use("/api/replies/upload", import_express4.default.json({ limit: "6mb" }));
 app.use("/api/status/publish", import_express4.default.json({ limit: "28mb" }));
 app.use("/api/developer", import_express4.default.json({ limit: "1mb" }));

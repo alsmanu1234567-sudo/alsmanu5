@@ -125,6 +125,9 @@ function clearPendingKick(groupJid, ...jids) {
 async function kickImmediately({ userId, sock, groupJid, memberJid, name, reasonText, count, notifyText }) {
   clearPendingKick(groupJid, memberJid);
   try {
+    // Resolve identities before removal, since group metadata may change after it.
+    const aliases = [memberJid];
+    try { const m = await mentionFor(sock, groupJid, memberJid); aliases.push(m.jid, ...m.mentions); } catch {}
     const result = await removeParticipant(sock, groupJid, [memberJid]);
     if (!result.ok) {
       await sock.sendMessage(groupJid, { text: `تعذر الطرد الفوري: ${kickErrorText(result.status)}` }).catch(() => {});
@@ -132,6 +135,10 @@ async function kickImmediately({ userId, sock, groupJid, memberJid, name, reason
     }
     recordKicked(userId, groupJid, { jid: result.jid || memberJid, reason: reasonText, count: Number(count) || 0, name: name || "" });
     noteGuardEvent(userId, groupJid, "kicked", { jid: memberJid, name, reason: reasonText });
+    if (getGroupConfig(userId, groupJid).linkGuard) {
+      try { await checkLastLinkAfterKick({ userId, sock, groupJid, memberJids: [...aliases, result.jid] }); }
+      catch (error) { console.warn('[GROUP-GUARD] post-kick link check failed', String(error?.message || error)); }
+    }
     if (notifyText) await sock.sendMessage(groupJid, { text: notifyText }).catch(() => { });
     return true;
   } catch (error) {
@@ -908,7 +915,9 @@ function rememberMessage(groupJid, message) {
     if (!groupJid?.endsWith("@g.us") || !key?.id || !message.message || message.message.protocolMessage || message.message.reactionMessage) return;
     const list = recentMessages.get(groupJid) || [];
     if (list.some(item => item.id === key.id)) return;
-    list.push({ id: key.id, participant: key.participant || message.participant || "", participantAlt: key.participantAlt || "", fromMe: Boolean(key.fromMe), at: Date.now(), key: { ...key } });
+    const content = unwrapMedia(message.message);
+    const text = content.conversation || content.extendedTextMessage?.text || content.imageMessage?.caption || content.videoMessage?.caption || content.documentMessage?.caption || "";
+    list.push({ id: key.id, participant: key.participant || message.participant || "", participantAlt: key.participantAlt || "", fromMe: Boolean(key.fromMe), at: Date.now(), hasLink: detectLink(text), key: { ...key } });
     if (list.length > RECENT_MAX) list.splice(0, list.length - RECENT_MAX);
     recentMessages.delete(groupJid); recentMessages.set(groupJid, list);
     while (recentMessages.size > RECENT_GROUPS_MAX) recentMessages.delete(recentMessages.keys().next().value);
@@ -1147,6 +1156,10 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
         kicked = true;
         recordKicked(userId, groupJid, { jid: kickedResult.jid || memberJid, reason: reasonText, count, name: memberName });
         noteGuardEvent(userId, groupJid, "kicked", { jid: kickedResult.jid || memberJid, name: memberName, reason: reasonText });
+        if (cfg.linkGuard) {
+          try { await checkLastLinkAfterKick({ userId, sock, groupJid, memberJids: [memberJid, targetJid, kickedResult.jid, ...m.mentions] }); }
+          catch (error) { console.warn('[GROUP-GUARD] post-kick link check failed', String(error?.message || error)); }
+        }
       } catch (error) {
         await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${String(error?.message || error).slice(0, 120)}`, mentions: m.mentions }).catch(() => { });
       }
@@ -1309,6 +1322,27 @@ async function withLinkSanction(key, work) {
   linkSanctions.set(key, current);
   try { return await current; } finally { if (linkSanctions.get(key) === current) linkSanctions.delete(key); }
 }
+// Inspect only the expelled member's latest locally observed message. The
+// cache contains message keys and a boolean, not full private message contents.
+export async function checkLastLinkAfterKick({ userId, sock, groupJid, memberJids = [] }) {
+  const normalize = value => jidOf(value).replace(/:\d+(?=@)/, '');
+  const aliases = new Set(memberJids.map(normalize).filter(Boolean));
+  if (!aliases.size) return { checked: false, reason: 'missing-member' };
+  const latest = [...(recentMessages.get(groupJid) || [])].reverse().find(row =>
+    !row.fromMe && [row.participant, row.participantAlt].some(jid => aliases.has(normalize(jid)))
+  );
+  if (!latest) return { checked: false, reason: 'not-in-cache' };
+  if (!latest.hasLink) return { checked: true, link: false };
+  // Previous sendMessage success confirms a request, not a visible deletion.
+  // Retry the last key even if a prior deletion was requested.
+  const requested = await requestModerationDelete(sock, groupJid, latest.key);
+  if (requested) {
+    markMessagesDeleted(groupJid, [latest.id]);
+    noteGuardEvent(userId, groupJid, 'delete-requested-after-kick', { jid: [...aliases][0], reason: 'link' });
+  } else console.warn('[GROUP-GUARD] post-kick link deletion request failed', { groupJid, messageId: latest.id });
+  return { checked: true, link: true, deleteRequested: requested, messageId: latest.id };
+}
+
 async function requestModerationDelete(sock, groupJid, key) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try { await sock.sendMessage(groupJid, { delete: key }); return true; }

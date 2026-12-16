@@ -215,7 +215,7 @@
       const file = fileInput.files?.[0];
       if (!file) return;
       if (!/^image\//.test(file.type)) { toast('❌ اختر صورة فقط'); fileInput.value = ''; return; }
-      if (file.size > 4 * 1024 * 1024) { toast('❌ الصورة أكبر من 4 ميغابايت'); fileInput.value = ''; return; }
+      if (file.size > MAX_REPLY_FILE_BYTES) { toast('❌ الصورة أكبر من 40 ميغابايت'); fileInput.value = ''; return; }
       generalImageFile = file;
       generalImageCleared = false;
       const preview = $('arGImagePreview');
@@ -289,6 +289,7 @@
   // ═══════════════════════════════════════════════════════════════
   const BTN_KIND={button_quick:'quick',button_url:'url',button_list:'list',card:'card'};
   const BTN_MAX={quick:3,url:3,list:9,card:3};
+  const MAX_REPLY_FILE_BYTES=40*1024*1024;
   let pendingReplyImage=null;      // ملف جديد اختاره المستخدم
   let clearReplyImage=false;       // طلب إزالة الصورة المحفوظة
   let cardFileMap=new WeakMap();   // صورة كل بطاقة اختارها المستخدم
@@ -398,22 +399,34 @@
     inputEl.addEventListener('change',()=>{
       const file=inputEl.files?.[0];if(!file)return;
       if(!/^image\//.test(fileMime(file))){toast('❌ تعذّرت معرفة صيغة الصورة؛ اختر JPG أو PNG أو WebP أو GIF');inputEl.value='';return}
-      if(file.size>4*1024*1024){toast('❌ الصورة أكبر من 4 ميغابايت');inputEl.value='';return}
+      if(file.size>MAX_REPLY_FILE_BYTES){toast('❌ الصورة أكبر من 40 ميغابايت');inputEl.value='';return}
       pendingReplyImage=file;clearReplyImage=false;
       if(preview){preview.hidden=false;preview.innerHTML=`<img alt="معاينة الصورة" src="${URL.createObjectURL(file)}">`}
       if(clear)clear.hidden=false;
     });
     if(clear)clear.onclick=()=>{pendingReplyImage=null;clearReplyImage=String(currentRef||'').startsWith('local:');inputEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
   }
-  async function uploadPickedImage(file){
-    if(file.size>4*1024*1024)throw Error('الصورة أكبر من 4 ميغابايت');
-    const mime=fileMime(file);
-    if(!/^image\//.test(mime))throw Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP أو GIF');
-    const encoded=await readFileBase64(file,'الصورة');
-    if(!encoded)throw Error('تعذّرت قراءة الصورة من المتصفح');
-    const saved=await api('/api/replies/upload',{name:file.name,data:encoded,type:'image',mime});
-    return saved.replyContent;
+  async function uploadReplyFile(file,type='image'){
+    if(!file || !file.size)throw Error('اختر ملفاً غير فارغ');
+    if(file.size>MAX_REPLY_FILE_BYTES)throw Error('الملف أكبر من 40 ميغابايت');
+    const mime=fileMime(file)||'application/octet-stream';
+    if(type==='image'&&!/^image\//.test(mime))throw Error('اختر صورة JPG أو PNG أو WebP أو GIF');
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
+    try {
+      const res=await fetch('/api/replies/upload', {method:'POST',headers:{
+        'content-type':'application/octet-stream','x-webapp-token':TOKEN,
+        'x-reply-media-type':type,'x-reply-media-mime':mime,'x-reply-media-name':encodeURIComponent(file.name||'file')
+      },body:file,signal:controller.signal});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw Error(data.error||`تعذّر رفع الملف (HTTP ${res.status})`);
+      if(!data.replyContent)throw Error('لم يرجع السيرفر مرجع الملف');
+      return data;
+    } catch(error) {
+      if(error.name==='AbortError')throw Error('انتهت مهلة رفع الملف؛ حاول مجدداً');
+      throw error;
+    } finally {clearTimeout(timer)}
   }
+  async function uploadPickedImage(file){return (await uploadReplyFile(file,'image')).replyContent;}
   async function resolveImageRefForSave(currentRef){
     if(pendingReplyImage){return await uploadPickedImage(pendingReplyImage)}
     if(clearReplyImage)return '';
@@ -435,7 +448,7 @@
     if(fileEl)fileEl.addEventListener('change',()=>{
       const file=fileEl.files?.[0];if(!file)return;
       if(!/^image\//.test(fileMime(file))){toast('❌ تعذّرت معرفة صيغة الصورة؛ اختر JPG أو PNG أو WebP أو GIF');fileEl.value='';return}
-      if(file.size>4*1024*1024){toast('❌ الصورة أكبر من 4 ميغابايت');fileEl.value='';return}
+      if(file.size>MAX_REPLY_FILE_BYTES){toast('❌ الصورة أكبر من 40 ميغابايت');fileEl.value='';return}
       if(preview){preview.hidden=false;preview.innerHTML='<img alt="معاينة الصورة" src="'+URL.createObjectURL(file)+'">'}
       if(clear)clear.hidden=false;
       if(hidden)hidden.dataset.pending='1';
@@ -1022,7 +1035,7 @@
         '<div class="ar-note">📈 لقطة نتيجة تصويت: تُعرض كبطاقة نتائج رسمية بأشرطة نسب وأعداد.<br>💡 استخدمها لعرض نتائج استفتاء أو تقرير جاهز — لا تصويت حقيقي هنا.</div>';
     }
     if(type==='xo')return '<div class="ar-note">🎮 يرسل لعبة ضد البوت عند مطابقة المفتاح.</div>';
-    if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
+    if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 40 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
     if(type==='rotating')return area('arRotating','الرسائل المتناوبة',(r.rotatingMessages||[]).join('\n'),'رسالة واحدة في كل سطر، وتُرسل بالتتابع.');
     if(type==='morphing')return area('arContent','النص الأولي',r.replyContent||'')+area('arMorph','التعديلات',(r.morphEdits||[]).map(x=>`${x.delaySeconds}|${x.text}`).join('\n'),'كل سطر: الثواني|النص الجديد');
     // ═══ [BUTTON-LAYOUT v8.99.20] 🎛️ نوع الرسالة + ورقة الخيارات ═══
@@ -1319,7 +1332,7 @@
           let local=(el.querySelector('.al-local')?.value||'').trim();
           const url=(el.querySelector('.al-url')?.value||'').trim();
           const file=el.querySelector('.al-file')?.files?.[0];
-          if(file){local=await uploadPickedImage(file);}
+          if(file){local=(await uploadReplyFile(file,el.querySelector('.al-type')?.value==='video'?'video':'image')).replyContent;}
           const ref=local||url;
           if(!ref)continue;
           items.push({
@@ -1351,7 +1364,7 @@
         b.textContent='جارٍ رفع الفيديو…';
         let local=($('arPtvLocal')?.value||'').trim();
         const file=$('arPtvFile')?.files?.[0];
-        if(file){local=await uploadPickedImage(file);}
+        if(file){local=(await uploadReplyFile(file,'video')).replyContent;}
         const url=($('arPtvUrl')?.value||'').trim();
         const ref=local||url;
         if(!ref)throw Error('أضف ملف فيديو أو رابطاً');
@@ -1375,7 +1388,7 @@
         }[type];
         let local=($(map.local)?.value||'').trim();
         const file=$(map.file)?.files?.[0];
-        if(file){local=await uploadPickedImage(file);}
+        if(file){const mediaType=type==='view_once'?($('arVOType')?.value==='video'?'video':'image'):(['voice_note','audio_once'].includes(type)?'audio':'video');local=(await uploadReplyFile(file,mediaType)).replyContent;}
         const url=($(map.url)?.value||'').trim();
         const ref=local||url;
         if(!ref)throw Error('أضف ملف الوسيط أو رابطاً');
@@ -1430,7 +1443,7 @@
       }
       if(media.includes(type)){
         const file=$('arFile').files?.[0];
-        if(file){if(file.size>4*1024*1024)throw Error('الملف أكبر من 4 ميغابايت');if(type==='sticker'&&!/\.webp$/i.test(file.name))throw Error('اختر ملصق WebP');const encoded=await readFileBase64(file,'الملف');Object.assign(payload,await api('/api/replies/upload',{name:file.name,type,mime:fileMime(file)||'application/octet-stream',data:encoded}));}
+        if(file){if(type==='sticker'&&!/\.webp$/i.test(file.name))throw Error('اختر ملصق WebP');Object.assign(payload,await uploadReplyFile(file,type));}
         else {if(editing.replyType!==type)throw Error('ارفع ملفاً');payload.replyContent=editing.replyContent||'';payload._audioMime=editing._audioMime||'';payload._fileName=editing._fileName||'';}
       }
       await api('/api/replies/save',payload);close();await refresh();render(host,Q);toast('✅ تم حفظ الرد');

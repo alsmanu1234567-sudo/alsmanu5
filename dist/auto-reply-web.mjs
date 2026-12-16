@@ -312,7 +312,7 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
       }
       throw Error('عملية جماعية غير معروفة');
     },
-    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد');
+    async upload(uid,{name,data,type,mime,buffer:rawBuffer}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');let buffer;if(Buffer.isBuffer(rawBuffer)){buffer=rawBuffer;}else{const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو كبير جداً للإرسال القديم');buffer=Buffer.from(encoded,'base64');}if(!buffer.length||buffer.length>40*1024*1024)throw Error('الملف غير صالح أو أكبر من 40 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد');
   // [UPLOAD-SEC v8.83.1] 🔒 SVG يسمح بتشغيل JavaScript وداخل صفحة الويب آب
   // ⇒ خطر XSS حقيقي. الصور المسموحة: jpeg/png/webp/gif فقط.
   if (type === 'image') {
