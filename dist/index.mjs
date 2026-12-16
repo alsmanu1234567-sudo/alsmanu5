@@ -306370,6 +306370,21 @@ function createDevDiagService() {
       _diagPush(_diag.trace, { t: Date.now(), userId: uid, jid, action: "developer-send", stage: "send", message: _diagPreview(text) });
       return { ok: true, message: "تم إرسال الرسالة", id: result?.key?.id || null };
     }
+    // Developer-only, isolated experiment. Does not alter or enable auto-reply rules.
+    if (op === "classic-buttons-probe") {
+      if (!jid.endsWith("@g.us")) throw Error("التجربة مخصصة لقروب اختبار فقط");
+      const variant = String(payload.variant || "direct");
+      if (!["direct", "biz"].includes(variant)) throw Error("نوع التجربة غير معروف");
+      const sharp = (await import("sharp")).default;
+      const image = await sharp({ create: { width: 640, height: 320, channels: 3, background: "#128c7e" } }).png().toBuffer();
+      const rule = { id: "classicprobe", replyType: "button_quick", replyContent: JSON.stringify({
+        text: `🧪 اختبار أزرار أفقية (${variant}) — اضغط القائمة ثم المطور إذا ظهرا`,
+        entries: [{ label: "📂 القائمة", value: "اختبار القائمة" }, { label: "👑 المطور", value: "اختبار المطور" }]
+      }) };
+      const { sendClassicButtonsExperiment } = await import("../services/classic-buttons-experiment.mjs");
+      const result = await sendClassicButtonsExperiment(sock, jid, rule, { image, footer: "تجربة معزولة", bizNode: variant === "biz" });
+      return { ok: true, ...result, variant, message: "اكتملت محاولة الإرسال فقط؛ الظهور والضغط غير مؤكدين" };
+    }
     if (op === "group-info") {
       if (!jid.endsWith("@g.us") || typeof sock.groupMetadata !== "function") throw Error("معلومات المجموعة غير متاحة لهذا JID");
       const g = await sock.groupMetadata(jid);

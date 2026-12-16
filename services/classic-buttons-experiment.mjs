@@ -1,0 +1,44 @@
+// Isolated experiment: not connected to the live auto-reply dispatcher.
+import { validateInteractiveConfig } from './auto-reply-interactive.mjs';
+
+export function buildClassicButtons(rule, { imageMessage = null, footer = '' } = {}) {
+  const ruleId = String(rule?.id ?? '');
+  if (!ruleId || ruleId.includes(':')) throw new Error('معرّف الرد غير صالح');
+  const config = validateInteractiveConfig(rule.replyType, rule.replyContent);
+  if (rule.replyType !== 'button_quick' || config.entries.some(e => e.type !== 'quick')) {
+    throw new Error('التجربة تدعم أزرار الرد فقط، وليس الرابط أو النسخ أو الاتصال');
+  }
+  if (config.entries.length > 3) throw new Error('التجربة تقبل حتى ثلاثة أزرار');
+  return { buttonsMessage: {
+    ...(imageMessage ? { imageMessage, headerType: 4 } : { headerType: 1 }),
+    contentText: config.text,
+    footerText: String(footer || '').slice(0, 60),
+    buttons: config.entries.map((entry, i) => ({
+      buttonId: `arbtn:${ruleId}:${i}`,
+      buttonText: { displayText: entry.label },
+      type: 1,
+    })),
+  } };
+}
+
+export async function sendClassicButtonsExperiment(sock, jid, rule, { image = null, footer = '', quoted = null, baileys = null, bizNode = false } = {}) {
+  if (!sock?.relayMessage) throw new Error('الجلسة لا تدعم إرسال التجربة');
+  // Validate before media upload or any network activity.
+  buildClassicButtons(rule, { footer });
+  const lib = baileys || await import('@whiskeysockets/baileys');
+  let imageMessage = null;
+  if (image) {
+    if (typeof sock.waUploadToServer !== 'function') throw new Error('الجلسة لا تدعم رفع الصورة');
+    const media = await lib.prepareWAMessageMedia({ image }, { upload: sock.waUploadToServer.bind(sock), jid });
+    imageMessage = media?.imageMessage;
+    if (!imageMessage) throw new Error('تعذّر تجهيز صورة التجربة');
+  }
+  const content = buildClassicButtons(rule, { imageMessage, footer });
+  const generated = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id, quoted: quoted || undefined });
+  if (!generated?.key?.id || !generated.message) throw new Error('تعذّر بناء رسالة التجربة');
+  const options = { messageId: generated.key.id };
+  if (bizNode) options.additionalNodes = [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }];
+  await sock.relayMessage(jid, generated.message, options);
+  // Relay completion is not delivery, rendering, or click confirmation.
+  return { messageId: generated.key.id, relayCompleted: true, visible: 'unknown' };
+}
