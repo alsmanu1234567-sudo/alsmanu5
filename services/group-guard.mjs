@@ -2,6 +2,7 @@
 // أوامر المجموعة بالنقطة، كروت الانضمام والمغادرة، وقوائم الأكواد.
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { sendInteractive, listButton, extractInteractiveResponseId } from "./interactive.js";
 import { effectiveGuardWords, normalizePresetKeys } from "./wordlist-presets.mjs";
@@ -59,6 +60,7 @@ const DEFAULTS = {
   wordPresets: [],
   stickerGuard: false,
   imageGuard: false,
+  contactGuard: false,
   // [CARD-IMAGES v8.28.0] تنبيهات التحذير/الطرد بصورة أو نص فقط
   cardImages: true,
   // [CARD-OFF v8.32.0] إيقاف بطاقة نوع معيّن فقط (الحماية تستمر)
@@ -360,7 +362,7 @@ function fileFor(userId) {
 // نصدّر إعدادات المجموعات فقط: الأعلام والنصوص والقوائم — لا التحذيرات ولا قوائم الطرد
 // ولا سجلات الأعضاء (تلك معلومات شخصية لا تُرفع).
 const BACKUP_CONFIG_KEYS = [
-  "enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "cardImages", "cardsOff", "deleteMax", "audioGuard", "buttonGuard", "reactionGuard", "reactionEmojis", "reactionKickSec",
+  "enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "contactGuard", "cardImages", "cardsOff", "deleteMax", "audioGuard", "buttonGuard", "reactionGuard", "reactionEmojis", "reactionKickSec",
   "kickOnLimit", "floodGuard", "repeatGuard", "autoReKick", "dailyReport",
   "maxWarnings", "stickerWarnEvery", "kickDelaySec", "floodCount", "floodWindowSec",
   "dailyReportHour", "words", "blockedDomains", "allowedDomains",
@@ -440,23 +442,19 @@ export function getState(userId) {
   return state;
 }
 
+function flushGuardState(userId) {
+  const key=String(userId);
+  clearTimeout(timers.get(key));timers.delete(key);
+  try {
+    const state=getState(key);state.updatedAt=Date.now();
+    fs.mkdirSync(DATA_DIR,{recursive:true});
+    const file=fileFor(key),tmp=`${file}.tmp`;
+    fs.writeFileSync(tmp,JSON.stringify(state,null,1));fs.renameSync(tmp,file);
+  } catch(error) { console.warn("[GROUP-GUARD] تعذر حفظ إعدادات الحماية",String(error?.message||error)); }
+}
 export function persist(userId) {
-  const key = String(userId);
-  clearTimeout(timers.get(key));
-  timers.set(
-    key,
-    setTimeout(() => {
-      try {
-        const state = getState(key);
-        state.updatedAt = Date.now();
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-        const file = fileFor(key);
-        const tmp = `${file}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
-        fs.renameSync(tmp, file);
-      } catch { }
-    }, 250),
-  );
+  const key=String(userId);clearTimeout(timers.get(key));
+  timers.set(key,setTimeout(()=>flushGuardState(key),250));
 }
 
 // ═══ [PRESENCE v8.66.0] «متصل دائماً» — إعداد على مستوى الحساب (لا مجموعة) ═══
@@ -535,7 +533,7 @@ export function updateGroupConfig(userId, groupJid, patch = {}) {
       }
     } else if (key === "deleteMax") {
       next.deleteMax = Math.max(1, Math.min(300, Number(value) || DEFAULTS.deleteMax));
-    } else if (["enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "cardImages", "audioGuard", "buttonGuard", "reactionGuard", "kickOnLimit", "floodGuard", "repeatGuard", "autoReKick", "dailyReport"].includes(key)) {
+    } else if (["enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "contactGuard", "cardImages", "audioGuard", "buttonGuard", "reactionGuard", "kickOnLimit", "floodGuard", "repeatGuard", "autoReKick", "dailyReport"].includes(key)) {
       next[key] = Boolean(value);
     } else if (key === "reactionEmojis") {
       const list = (Array.isArray(value) ? value : String(value || "").split(/[,\s]+/))
@@ -774,6 +772,8 @@ const COMMANDS = [
   { key: "reactions-on", aliases: ["تفعيل-التفاعل", "تفعيل التفاعل", "تفعيل-الايموجي", "تفعيل الايموجي"], usage: ".تفعيل التفاعل", description: "يسمح بالتفاعلات من جديد", adminOnly: true },
   { key: "buttons-off", aliases: ["منع-الازرار", "منع الازرار", "منع-الأزرار", "منع الأزرار", "منع-القوائم", "منع القوائم"], usage: ".منع الازرار", description: "يحذف رسائل الأزرار والقوائم من غير المشرفين ويعطي مخالفة واحدة لكل رسالة", adminOnly: true },
   { key: "buttons-on", aliases: ["تفعيل-الازرار", "تفعيل الازرار", "تفعيل-الأزرار", "تفعيل الأزرار", "تفعيل-القوائم", "تفعيل القوائم"], usage: ".تفعيل الازرار", description: "يسمح بالأزرار والقوائم من جديد", adminOnly: true },
+  { key: "contacts-off", aliases: ["منع-الارقام", "منع الارقام", "منع-جهات-الاتصال", "منع جهات الاتصال"], usage: ".منع الارقام", description: "حذف بطاقة جهة الاتصال وطرد مرسلها فوراً، دون منع الأرقام المكتوبة كنص.", adminOnly: true },
+  { key: "contacts-on", aliases: ["تفعيل-الارقام", "تفعيل الارقام", "تفعيل-جهات-الاتصال", "تفعيل جهات الاتصال"], usage: ".تفعيل الارقام", description: "السماح ببطاقات جهات الاتصال مجدداً.", adminOnly: true },
   { key: "links-off", aliases: ["منع-الروابط", "منع الروابط"], usage: ".منع الروابط", description: "يحذف أي رابط ويرسل تحذيراً تصاعدياً", adminOnly: true },
   { key: "links-on", aliases: ["تفعيل-الروابط", "تفعيل الروابط"], usage: ".تفعيل الروابط", description: "يوقف حذف الروابط", adminOnly: true },
   { key: "reset", aliases: ["ترك"], usage: ".ترك @العضو  أو  .ترك الكل", description: "يصفر مخالفات عضو واحد أو الجميع", adminOnly: true },
@@ -902,6 +902,7 @@ async function sendCard(sock, groupJid, file, caption, mentions = [], options = 
 // [LID-FIX] بعض الأعضاء معرّفهم LID وليس رقماً — عند المنشن يظهر رقم طويل أو «عضو».
 // نحوّل المعرّف إلى رقم الهاتف الحقيقي من بيانات المجموعة حتى يظهر المنشن أخضر بالاسم.
 const participantsCache = new Map();
+const participantRequests = new WeakMap();
 // [DELETE v8.32.0] آخر رسائل كل مجموعة (مفاتيح فقط) لتنفيذ .حزف بعدد
 const recentMessages = new Map();
 // [DELETE-FIX v8.97.0] كان 120 ⇒ طلب حذف 100+ لا يجد ما يكفي، والحذف الثاني
@@ -909,6 +910,44 @@ const recentMessages = new Map();
 const RECENT_MAX = 5000;
 const RECENT_GROUPS_MAX = 200;
 const RECENT_TOTAL_MAX = 50000;
+// Persist bounded keys for protected groups, never message content.
+const historyLoads = new Set();
+const historyTimers = new Map();
+function historyPath(userId, groupJid) {
+  const user=String(userId).replace(/[^\w.-]/g, "");
+  const hash=createHash("sha256").update(String(groupJid)).digest("hex").slice(0,24);
+  return path.join(DATA_DIR,"message-keys",user,hash+".json");
+}
+function loadGuardHistory(userId, groupJid) {
+  const identity=JSON.stringify([String(userId),groupJid]);
+  if(historyLoads.has(identity)) return;
+  historyLoads.add(identity);
+  try {
+    const data=JSON.parse(fs.readFileSync(historyPath(userId,groupJid),"utf8"));
+    if(data.groupJid!==groupJid || !Array.isArray(data.messages)) return;
+    const valid=data.messages.filter(r=>r?.id && r?.key?.remoteJid===groupJid && r.key.id===r.id).slice(-RECENT_MAX);
+    const merged=[...valid,...(recentMessages.get(groupJid)||[])],seen=new Set();
+    recentMessages.set(groupJid,merged.reverse().filter(row=>{if(seen.has(row.id))return false;seen.add(row.id);return true;}).reverse().slice(-RECENT_MAX));
+    if(Array.isArray(data.deleted)) markMessagesDeleted(groupJid,data.deleted.slice(-3000));
+  } catch { }
+}
+export function flushGuardHistory(userId,groupJid) {
+  const identity=JSON.stringify([String(userId),groupJid]);
+  clearTimeout(historyTimers.get(identity));historyTimers.delete(identity);
+  try {
+    const file=historyPath(userId,groupJid);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+    const data={groupJid,messages:recentMessagesFor(groupJid).slice(-RECENT_MAX),deleted:[...groupDeletedIds(groupJid)].slice(-3000)};
+    const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o600});fs.renameSync(tmp,file);return true;
+  } catch(error) {console.warn("[GROUP-GUARD] تعذر حفظ سجل مفاتيح الرسائل",String(error?.message||error));return false;}
+}
+function scheduleGuardHistory(userId,groupJid) {
+  if(!getGroupConfig(userId,groupJid).enabled) return;
+  const identity=JSON.stringify([String(userId),groupJid]);
+  if(historyTimers.has(identity)) return;
+  const timer=setTimeout(()=>flushGuardHistory(userId,groupJid),500);
+  timer.unref?.();historyTimers.set(identity,timer);
+}
+
 function rememberMessage(groupJid, message) {
   try {
     const key = message?.key;
@@ -936,7 +975,11 @@ function installOutgoingRecorder(sock) {
   const wrapped = async function(jid, content, ...options) {
     const result = await original.call(this, jid, content, ...options);
     if (jid?.endsWith("@g.us") && !content?.delete && !content?.react && result?.key?.id) {
-      rememberMessage(jid, { key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || content });
+      for (const uid of attached.get(sock) || []) {
+        if (getGroupConfig(uid,jid).enabled) loadGuardHistory(uid,jid);
+        rememberMessage(jid, { key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || content });
+        scheduleGuardHistory(uid,jid);
+      }
     }
     return result;
   };
@@ -976,13 +1019,19 @@ async function groupParticipants(sock, groupJid, force = false) {
   const key = `${groupJid}`;
   const cached = participantsCache.get(key);
   if (!force && cached && Date.now() - cached.at < 30_000) return cached.rows;
-  let rows = [];
-  try {
-    const metadata = await sock.groupMetadata(groupJid);
-    rows = Array.isArray(metadata?.participants) ? metadata.participants : [];
-  } catch { }
-  participantsCache.set(key, { at: Date.now(), rows });
-  return rows;
+  let pending = participantRequests.get(sock);
+  if (!pending) { pending = new Map(); participantRequests.set(sock, pending); }
+  if (pending.has(key)) return pending.get(key);
+  const task = (async () => {
+    try {
+      const metadata = await sock.groupMetadata(groupJid);
+      const rows = Array.isArray(metadata?.participants) ? metadata.participants : [];
+      participantsCache.set(key, { at: Date.now(), rows });
+      return rows;
+    } catch { return cached?.rows || []; }
+  })();
+  pending.set(key, task);
+  try { return await task; } finally { if (pending.get(key) === task) pending.delete(key); }
 }
 
 function phoneJidFromRow(row) {
@@ -1382,6 +1431,26 @@ export async function handleModeration({ userId, sock, message, cfg }) {
   if (isWhitelisted(cfg, memberJid, resolvedMember)) return { handled: false };
   // [L7-QUIET] ساعات الهدوء: تتوقف كل الحمايات مؤقتاً
   if (isQuietNow(cfg.quiet)) return { handled: false };
+  if (cfg.contactGuard && (msg.contactMessage || msg.contactsArrayMessage)) {
+    // Never kick if we cannot positively verify the sender is a non-admin.
+    let verified = false;
+    try {
+      const meta = await sock.groupMetadata(groupJid);
+      const ids = [memberJid, key.participantAlt].filter(Boolean).map(bareJidOf);
+      const row = (meta?.participants || []).find(item =>
+        [item.id,item.jid,item.phoneNumber,item.pn,item.lid].some(id => id && ids.includes(bareJidOf(id))));
+      if (row?.admin === "admin" || row?.admin === "superadmin") return {handled:false};
+      verified = Boolean(row);
+    } catch (error) { console.warn("[GROUP-GUARD] تعذر التحقق من صلاحيات مرسل جهة الاتصال", String(error?.message || error)); }
+    if (!verified) {
+      console.warn("[GROUP-GUARD] تعذر التحقق من صفة مرسل جهة الاتصال؛ لم تُتخذ إجراءات", {groupJid, messageId:key.id});
+      return {handled:true, action:"contact-unverified", deleteRequested:false, kicked:false};
+    }
+    const deleted = await requestModerationDelete(sock, groupJid, key);
+    if (deleted) { markMessagesDeleted(groupJid, [key.id]); noteGuardEvent(userId, groupJid, "deleted", {jid:memberJid,reason:"contact"}); }
+    const kicked = await kickImmediately({userId,sock,groupJid,memberJid:resolvedMember || memberJid,name:message?.pushName,reasonText:"إرسال جهة اتصال",count:0});
+    return {handled:true, action:"contact", deleteRequested:deleted, kicked};
+  }
   if (cfg.linkGuard && text && detectLink(text)) {
     const linkDomains = extractDomains(text);
     const domainVerdict = classifyLinkDomains(linkDomains, cfg);
@@ -1569,7 +1638,7 @@ async function sendCodesList(sock, groupJid) {
     { title: "أوامر الأعضاء", rows: list.filter((c) => ["kick", "kickall", "add", "warn", "reset"].includes(c.key)).map(toRow) },
     { title: "أوامر الدردشة", rows: list.filter((c) => ["mute", "open", "admin"].includes(c.key)).map(toRow) },
     { title: "نواب المشرفين", rows: list.filter((c) => c.key.startsWith("deputy-")).map(toRow) },
-    { title: "الفلاتر", rows: list.filter((c) => c.key.startsWith("stickers") || c.key.startsWith("links") || c.key.startsWith("images") || c.key.startsWith("audio")).map(toRow) },
+    { title: "الفلاتر", rows: list.filter((c) => c.key.startsWith("contacts") || c.key.startsWith("stickers") || c.key.startsWith("links") || c.key.startsWith("images") || c.key.startsWith("audio")).map(toRow) },
     { title: "نظام الحماية", rows: list.filter((c) => c.key.startsWith("guard") || c.key === "warnings").map(toRow) },
     { title: "الدرع المتقدم", rows: list.filter((c) => ["shield", "flood", "flood-off", "quiet", "quiet-off", "white", "unwhite", "kicked"].includes(c.key)).map(toRow) },
   ].filter((section) => section.rows.length);
@@ -1725,7 +1794,7 @@ export async function handleCommand({ userId, sock, message, text }) {
       if (countMatch && (!Number.isSafeInteger(requested) || requested < 1)) { await reply("أدخل عدداً صحيحاً أكبر من صفر."); return { handled: true, deleted: 0 }; }
       const deleteKey = async (key) => {
         const ok = await requestModerationDelete(sock, groupJid, key);
-        if (ok) { markMessagesDeleted(groupJid, [key.id]); noteGuardEvent(userId, groupJid, "deleted", { jid: key?.participant || "", reason: "manual-delete" }); }
+        if (ok) { markMessagesDeleted(groupJid, [key.id]); scheduleGuardHistory(userId,groupJid); noteGuardEvent(userId, groupJid, "deleted", { jid: key?.participant || "", reason: "manual-delete" }); }
         return ok;
       };
       if (!requested) {
@@ -1997,6 +2066,13 @@ export async function handleCommand({ userId, sock, message, text }) {
       await reply(on ? "🎤 تم منع الصوت: أي رسالة صوتية من غير المشرفين تُحذف." : "✅ تم السماح بالرسائل الصوتية.");
       return { handled: true };
     }
+    case "contacts-off":
+    case "contacts-on": {
+      const on = parsed.key === "contacts-off";
+      updateGroupConfig(userId, groupJid, on ? { contactGuard: true, enabled: true } : { contactGuard: false });
+      await reply(on ? "🚫 مُنعت بطاقات جهات الاتصال: حذف وطرد فوري لغير المشرفين. الأرقام المكتوبة لا تتأثر." : "✅ سُمح ببطاقات جهات الاتصال.");
+      return { handled: true };
+    }
     case "links-off":
     case "links-on": {
       const on = parsed.key === "links-off";
@@ -2017,7 +2093,7 @@ export async function handleCommand({ userId, sock, message, text }) {
       const yes = (value) => (value ? "✅" : "⛔");
       const lines = [
         "🛡️ *حالة الدرع المتقدم*",
-        `${yes(cfg.enabled)} الحماية العامة · ${yes(cfg.linkGuard)} روابط · ${yes(cfg.wordGuard)} كلمات · ${yes(cfg.stickerGuard)} ملصقات · ${yes(cfg.imageGuard)} صور · ${yes(cfg.audioGuard)} صوت · ${yes(cfg.buttonGuard)} أزرار وقوائم · ${yes(cfg.reactionGuard)} تفاعل ممنوع (${(cfg.reactionEmojis || []).join(" ") || "🖕"} · ${cfg.reactionKickSec ?? 30}ث)`,
+        `${yes(cfg.enabled)} الحماية العامة · ${yes(cfg.linkGuard)} روابط · ${yes(cfg.wordGuard)} كلمات · ${yes(cfg.stickerGuard)} ملصقات · ${yes(cfg.imageGuard)} صور · ${yes(cfg.contactGuard)} جهات اتصال · ${yes(cfg.audioGuard)} صوت · ${yes(cfg.buttonGuard)} أزرار وقوائم · ${yes(cfg.reactionGuard)} تفاعل ممنوع (${(cfg.reactionEmojis || []).join(" ") || "🖕"} · ${cfg.reactionKickSec ?? 30}ث)`,
         `${yes(cfg.floodGuard)} منع الإغراق (${cfg.floodCount}/${cfg.floodWindowSec}ث) · ${yes(cfg.repeatGuard)} تكرار الرسالة · ${yes(cfg.autoReKick)} منع العودة بعد الطرد`,
         `${yes(cfg.quiet?.enabled)} ساعات هدوء (${cfg.quiet?.from} → ${cfg.quiet?.to}) · 🤍 القائمة البيضاء: ${(cfg.whitelist || []).length}`,
         "",
@@ -2438,6 +2514,11 @@ export function detachGroupGuard({ userId, sock } = {}) {
   if (!sock) return false;
   let removed = false;
   const wanted = userId == null ? null : String(userId);
+  for (const uid of [...timers.keys()]) if (wanted == null || uid === wanted) flushGuardState(uid);
+  for (const identity of [...historyTimers.keys()]) {
+    const [uid, groupJid] = JSON.parse(identity);
+    if (wanted == null || uid === wanted) flushGuardHistory(uid,groupJid);
+  }
   const keys = wanted == null ? [...guardSockets.keys()] : [wanted];
   for (const key of keys) {
     const set = guardSockets.get(key);
@@ -2577,7 +2658,9 @@ export function attachGroupGuard({ userId, sock, logger }) {
         _guardSeenMessages.delete(seenKey); _guardSeenMessages.set(seenKey, Date.now());
         while (_guardSeenMessages.size > 20000) _guardSeenMessages.delete(_guardSeenMessages.keys().next().value);
       }
+      if (getGroupConfig(userId,groupJid).enabled) loadGuardHistory(userId,groupJid);
       rememberMessage(groupJid, message);
+      scheduleGuardHistory(userId,groupJid);
       const msg = unwrapMedia(message.message || {});
       const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || msg.documentMessage?.caption || "";
       let selectedCode = "";
@@ -2628,8 +2711,27 @@ export function attachGroupGuard({ userId, sock, logger }) {
           } catch (error) {
             try { logger?.warn?.({ err: String(error?.message || error).slice(0, 160) }, "[REACTION-GUARD] فشل المعالجة"); } catch { }
           }
-          await handleModeration({ userId, sock, message, cfg });
+          const result = await handleModeration({ userId, sock, message, cfg });
+          if (result?.deleteRequested === false && result.action !== "contact-unverified") {
+            // Retry only the failed revoke, not warnings or removals.
+            void (async () => {
+              for (const delay of [1000,3000]) {
+                await new Promise(resolve=>setTimeout(resolve,delay));
+                if (!getGroupConfig(userId,groupJid).enabled) break;
+                if (await requestModerationDelete(sock,groupJid,message.key)) {
+                  markMessagesDeleted(groupJid,[message.key?.id]);
+                  noteGuardEvent(userId,groupJid,"deleted",{jid:message.key?.participant||"",reason:"retry-delete"});
+                  scheduleGuardHistory(userId,groupJid);
+                  return;
+                }
+              }
+              _guardSeenMessages.delete(seenKey);
+              logger?.warn?.({groupJid,id:message.key?.id},"[GROUP-GUARD] فشلت جميع محاولات حذف الرسالة");
+            })().catch(error=>{_guardSeenMessages.delete(seenKey);logger?.warn?.({err:String(error?.message||error)},"[GROUP-GUARD] فشل إعادة الحذف");});
+          } else if (result?.deleteRequested === false) _guardSeenMessages.delete(seenKey);
+          scheduleGuardHistory(userId,groupJid);
         } catch (error) {
+          _guardSeenMessages.delete(seenKey);
           logger?.warn?.({ err: String(error?.message || error).slice(0, 200) }, "[GROUP-GUARD] فشل تنفيذ الحماية");
         }
       })();

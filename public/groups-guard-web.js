@@ -431,6 +431,7 @@
             ${toggleRow("linkGuard", "منع الروابط", "حذف الرابط + تحذير تصاعدي", config.linkGuard)}
             ${toggleRow("wordGuard", "الكلمات الممنوعة", "حذف الرسالة + تحذير عند وجود كلمة ممنوعة", config.wordGuard)}
             ${toggleRow("stickerGuard", "منع الملصقات", "حذف الملصقات من غير المشرفين", config.stickerGuard)}
+            ${toggleRow("contactGuard", "منع جهات الاتصال", "حذف بطاقة جهة الاتصال وطرد مرسلها فوراً؛ الأرقام المكتوبة كنص لا تتأثر", config.contactGuard)}
             ${toggleRow("imageGuard", "منع الصور", "حذف أي صورة يرسلها غير المشرفين مع تنبيه", config.imageGuard)}
             ${toggleRow("audioGuard", "منع الصوت", "حذف الرسائل الصوتية والفويس من غير المشرفين", config.audioGuard)}
             ${toggleRow("buttonGuard", "منع الأزرار والقوائم", "حذف رسائل الأزرار/القوائم من غير المشرفين — مخالفة واحدة لكل رسالة", config.buttonGuard)}
