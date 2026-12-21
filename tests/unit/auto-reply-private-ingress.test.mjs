@@ -9,6 +9,7 @@ import { unwrapViewOnce } from '../../dist/lib/view-once.mjs';
 import { setInteractiveBaileysForTests, extractInteractiveResponseId } from '../../services/interactive.js';
 import { sendInteractiveAutoReply, formatInteractiveFallback } from '../../services/auto-reply-interactive.mjs';
 import { wantsTemplateLayout } from '../../services/button-template.mjs';
+import {testSavedReply,listReplyTrace} from '../../services/developer/reply-diagnostics.mjs';
 
 // Execute the actual bundled dispatcher, with its external dependencies injected.
 const source=await readFile(new URL('../../dist/index.mjs',import.meta.url),'utf8');
@@ -24,7 +25,7 @@ function harness({settings={},rule={},uid=`ingress-${++seq}`}={}) {
  const sent=[], relayed=[], errors=[]; const ev=new EventEmitter();
  const sock={ev,user:{id:'111@s.whatsapp.net'},sendMessage:async(j,c,o)=>{sent.push({j,c,o});return {key:{id:`out${sent.length}`}}},relayMessage:async(j,m,o)=>{relayed.push({j,m,o});ev.emit('messages.update',[{key:{id:o.messageId},update:{status:2}}]);return {}}};
  const logger={info(){},warn(){},error(...args){errors.push(args)}};
- const deps={userId:uid, logger, BOT_START_TS:Math.floor(Date.now()/1000),inMemoryDB:{},botRef:null,
+ const deps={userId:uid, logger, recordReplyTrace(){}, BOT_START_TS:Math.floor(Date.now()/1000),inMemoryDB:{},botRef:null,
   _isViewOnceIngress:()=>false,_chatLogMod:{recordMessage(){}},_voGroupSubject:()=>'',_viewOnceMod:{unwrapViewOnce},_voTracePush(){},
   getUser:()=>user,getUserNumbers:()=>[],saveUser(){},_recordGroupMemberMessage(){},cachePush(){},addContact(){},
   extractText:m=>m.message?.conversation || m.message?.imageMessage?.caption || '',extractInteractiveResponseId,
@@ -35,7 +36,7 @@ function harness({settings={},rule={},uid=`ingress-${++seq}`}={}) {
  const dispatch=create(deps);
  process.env.WA_HA_QUEUE='0';
  setupMsgPipeline(sock,uid,async()=>{},async(msg,id,s)=>{try {await dispatch(s,id,msg)} catch(e){errors.push(String(e));throw e}});
- return {sock,sent,relayed,errors,uid,replies,close:()=>teardownSocket(sock,uid)};
+ return {sock,sent,relayed,errors,uid,replies,dispatch,close:()=>teardownSocket(sock,uid)};
 }
 function msg(jid,id='m1',body={conversation:'hi'}) {return {key:{remoteJid:jid,id,fromMe:false,...(jid.endsWith('@g.us')?{participant:'444@s.whatsapp.net'}:{})},messageTimestamp:Math.floor(Date.now()/1000),message:body};}
 async function emit(h,m,type='notify') {h.sock.ev.emit('messages.upsert',{type,messages:[m]});await tick();}
@@ -97,4 +98,22 @@ test('التفاعل والرد المتناوب يستخدمان نفس مسا�
  for(const rule of [{replyType:'reaction',replyContent:'👍'},{replyType:'rotating',rotatingMessages:['one','two']}]){
   const h=harness({rule});try{await emit(h,msg('444@s.whatsapp.net','x1'));await emit(h,msg('123@g.us','x2'));assert.deepEqual(h.errors,[]);assert.equal(h.sent.length,2);if(rule.replyType==='reaction')assert.ok(h.sent.every(x=>x.c.react?.text==='👍'));else assert.deepEqual(h.sent.map(x=>x.c.text),['one','two']);}finally{h.close()}
  }
+});
+
+
+test('اختبار الرد المحفوظ يستخدم المعالج الحقيقي ولا يقتبس رسالة وهمية',async()=>{
+ const h=harness();try{
+   const out=await testSavedReply({sock:h.sock,to:'4441234567',reply:h.replies[0],confirm:true,timeoutMs:10,
+     invoke:(s,j,r)=>h.dispatch(s,h.uid,{key:{remoteJid:j,fromMe:false,id:'DEV_TEST'},message:{conversation:'hi'},messageTimestamp:Math.floor(Date.now()/1000)},{reply:r})});
+   assert.equal(h.sent.length,1);assert.equal(h.sent[0].c.text,'hello');assert.equal(h.sent[0].o.quoted,undefined);
+   assert.equal(out.outcome,'unknown');assert.equal(out.attempts.length,1);assert.deepEqual(h.errors,[]);
+ }finally{h.close()}
+});
+
+
+test('التتبّع يربط استلام الرسالة ببداية معالجتها دون تغيير الإرسال',async()=>{
+ const h=harness();try {await emit(h,msg('444@s.whatsapp.net','trace-test'));
+ const rows=listReplyTrace(h.uid).filter(x=>x.messageId==='trace-test');
+ assert.ok(rows.some(x=>x.phase==='ingress'));assert.ok(rows.some(x=>x.phase==='queue-start'));assert.equal(h.sent.length,1);
+ }finally{h.close()}
 });

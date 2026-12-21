@@ -23,6 +23,7 @@ import {waitForTyping,typingSettings,startTyping} from '../services/reply-typing
 import {deleteSentMessages} from '../services/fast-message-delete.mjs';
 import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isMessageProcessingPaused,getProcessingDiagnostics,clearMessageCutoff} from '../engine/message-cutoff.mjs';
 import {evaluateIncoming} from '../services/messages-settings.mjs';
+import {recordReplyTrace, listReplyTrace, testSavedReply} from '../services/developer/reply-diagnostics.mjs';
 import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, sendTemplateAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { wantsTemplateLayout } from '../services/button-template.mjs';
@@ -296902,6 +296903,7 @@ function extractText(msg) {
   const inner = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m;
   return inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption || inner.videoMessage?.caption || inner.documentMessage?.caption || inner.buttonsResponseMessage?.selectedDisplayText || inner.listResponseMessage?.title || "";
 }
+const _replyDiagnosticDispatchers = new WeakMap();
 const _registeredHandlerSocks = new WeakSet();
 const _registeredCallSocks = new WeakSet(); // [FIX-DUP-LISTENERS] call listener أيضاً idempotent
 const setupMsgPipeline_registered = new Set(); // [PIPELINE-FIX]
@@ -297543,6 +297545,9 @@ function registerMessageHandler(sock, userId) {
       }
     } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] معالجة messages.update فشلت"); } catch { } }
   });
+  // Keep an internal reference to this socket's real reply dispatcher for
+  // explicitly confirmed developer tests. WeakMap never extends socket life.
+  _replyDiagnosticDispatchers.set(sock, _dispatchIncomingMsg);
   // [PIPELINE-FIX] تحميل الـ pipeline مرة واحدة ثم تسجيله
   _ensurePipeline().then(() => {
     if (_socketLifecycle.get(sock)?.cleaned) return;
@@ -297625,10 +297630,17 @@ function registerMessageHandler(sock, userId) {
     return res;
   }
 
-  async function _dispatchIncomingMsg(sock2, uid, msg) {
+  async function _dispatchIncomingMsg(sock2, uid, msg, diagnostic = null) {
       const sock = sock2;
       const jid = msg.key.remoteJid || "";
       if (!jid) return; // [DISPATCH-FIX]
+      const directTest = Boolean(diagnostic?.reply);
+      const replyTrace = (phase, detail = '', rule = null) => recordReplyTrace(userId, {
+        phase, detail, jid, messageId:msg.key?.id, fromMe:msg.key?.fromMe,
+        ruleId:rule?.id, replyType:rule?.replyType,
+      });
+      if (!directTest) {
+      replyTrace('dispatch', 'وصل إلى معالج الرسائل');
       // A WhatsApp echo of our own automatic reply must not be treated as a
       // new command or trigger another rule.
       if (msg.key?.fromMe && isGeneratedAutoReply(msg.key.id)) return;
@@ -297687,13 +297699,14 @@ function registerMessageHandler(sock, userId) {
         return; // [DISPATCH-FIX]
       }
       const msgTs = Number(msg.messageTimestamp) || 0;
-      if (msgTs > 0 && msgTs < BOT_START_TS - 60) return; // [DISPATCH-FIX]
+      if (msgTs > 0 && msgTs < BOT_START_TS - 60) { replyTrace('dispatch-skip','الرسالة أقدم من بدء البوت'); return; } // [DISPATCH-FIX]
       const _statsUser=getUser(userId);
       if(_statsUser.msgSettings?.trackStats!==false){
         const stats=_statsUser.messageStats||(_statsUser.messageStats={received:0,sent:0});
         const field=msg.key.fromMe?'sent':'received';stats[field]=(Number(stats[field])||0)+1;stats.lastActivity=Date.now();
         if(((stats.received||0)+(stats.sent||0))%20===0)saveUser(userId,{messageStats:stats});
       }
+      } // ordinary ingress only; manual tests do not create a fake chat entry
       const isGroup = jid.endsWith("@g.us");
       // [MEMBERS-COUNTS] عدّ رسائل كل عضو داخل المجموعة (لقائمة الأعضاء في إعدادات المجموعة)
       if (isGroup && !msg.key.fromMe) {
@@ -297715,26 +297728,27 @@ function registerMessageHandler(sock, userId) {
       // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
       let _gs = null;
       try {
-        if (_isAutoReplyPaused(userId)) { if (selectedReply) throw new Error("الإرسال التلقائي موقوف مؤقتاً"); return; }
+        if (_isAutoReplyPaused(userId)) { replyTrace('policy-stop','الإرسال التلقائي موقوف مؤقتاً'); if (selectedReply) throw new Error("الإرسال التلقائي موقوف مؤقتاً"); return; }
         _gs = _generalSettings(userId);
       } catch (err) { if (selectedReply) throw err; _gs = null; }
       if (_gs?.dailyGlobalLimit > 0) {
         const _gKey = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`;
-        if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) { if (selectedReply) throw new Error("تم بلوغ الحد اليومي للردود"); return; }
+        if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) { replyTrace('policy-stop','الحد اليومي العام'); if (selectedReply) throw new Error("تم بلوغ الحد اليومي للردود"); return; }
       }
       const _gsFooter = String(_gs?.defaultFooter || '').slice(0, 60);
       const _gsImageRef = String(_gs?.defaultImageRef || '');
       for (const reply of replies) {
         if (!selectedReply) {
-        if (!reply.isActive || !matchesReplyTarget(reply, msg)) continue;
-        if (reply.scope === "private" && isGroup) continue;
-        if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
+        if (!reply.isActive) { replyTrace('rule-skip', 'الرد متوقف', reply); continue; }
+        if (!matchesReplyTarget(reply, msg)) { replyTrace('rule-skip', 'الهدف غير مطابق', reply); continue; }
+        if (reply.scope === "private" && isGroup) { replyTrace('rule-skip', 'النطاق خاص فقط', reply); continue; }
+        if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) { replyTrace('rule-skip', 'النطاق مجموعات فقط', reply); continue; }
         // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
-        if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
+        if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) { replyTrace('rule-skip', 'مجموعة مستثناة', reply); continue; }
         // [BLOCK-TARGETS v8.97.0] إيقاف شخص أو مجموعة لهذا الرد تحديداً.
         // أعمّ من excludeGroups: يعمل في الخاص والمجموعات ويقارن بالأرقام فقط
         // حتى لا تفشل المقارنة بسبب لاحقة الجهاز `:12` أو صيغة الرقم.
-        if (isBlockedConversation(reply, msg)) continue;
+        if (isBlockedConversation(reply, msg)) { replyTrace('rule-skip', 'المحادثة مستثناة', reply); continue; }
         // [ROUTING v8.83.1] 🐛 المنطق المكرّر كان يفوّت حالة «هدف مجهول بلا مفتاح»
         // التي تعني «طابق أي رسالة». الآن نستخدم المطابق المشترك نفسه المستخدم
         // في التشخيص والاختبارات ⇒ سلوك واحد لا نسختان.
@@ -297767,7 +297781,8 @@ function registerMessageHandler(sock, userId) {
         }
         // القرار المشترك هو المرجع الأخير: حالات «الهدف المجهول» لا يعرفها المحرك المكرّر
         if (_sharedMatch) matched = true;
-        if (!matched) continue;
+        if (!matched) { replyTrace('rule-skip', 'كلمة المفتاح لا تطابق', reply); continue; }
+        replyTrace('matched', 'تطابق الهدف والنطاق والكلمة', reply);
         if (reply.scheduleFrom && reply.scheduleTo) {
           const now = /* @__PURE__ */ new Date();
           const [fh, fm] = reply.scheduleFrom.split(":").map(Number);
@@ -297775,12 +297790,12 @@ function registerMessageHandler(sock, userId) {
           const nowMins = now.getHours() * 60 + now.getMinutes();
           const fromMins = fh * 60 + fm;
           const toMins = th * 60 + tm;
-          if (fromMins <= toMins ? (nowMins < fromMins || nowMins > toMins) : (nowMins < fromMins && nowMins > toMins)) continue;
+          if (fromMins <= toMins ? (nowMins < fromMins || nowMins > toMins) : (nowMins < fromMins && nowMins > toMins)) { replyTrace('rule-skip', 'خارج الجدول', reply); continue; }
         }
         if (reply.langFilter) {
           const isArabic = /[\u0600-\u06FF]/.test(text);
-          if (reply.langFilter === "arabic" && !isArabic) continue;
-          if (reply.langFilter === "english" && isArabic) continue;
+          if (reply.langFilter === "arabic" && !isArabic) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
+          if (reply.langFilter === "english" && isArabic) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
         }
         const numCfg = _findNumBySock(getUserNumbers(userId));
         if (numCfg?.randomDelayEnabled) {
@@ -297790,7 +297805,7 @@ function registerMessageHandler(sock, userId) {
         const replyDailyKey = `reply_daily_${reply.id}_${(/* @__PURE__ */ new Date()).toDateString()}`;
         const dailyCount = inMemoryDB[replyDailyKey] || 0;
         const dailyLimit = reply.dailyLimit || 0;
-        if (dailyLimit > 0 && dailyCount >= dailyLimit) continue;
+        if (dailyLimit > 0 && dailyCount >= dailyLimit) { replyTrace('rule-skip', 'الحد اليومي للرد', reply); continue; }
 
         // حد أقصى لكل شخص كل مدة (افتراضي 8 ساعات — قابلة للتعديل لكل رد)
         const perUserLim = reply.perUserLimit || 0;
@@ -297800,7 +297815,7 @@ function registerMessageHandler(sock, userId) {
           const now8h = Date.now();
           const windowMs = Math.max(1, Number(reply.perUserWindowHours) || 8) * 3600 * 1000;
           if (now8h > puData.resetAt) { puData.count = 0; puData.resetAt = now8h + windowMs; }
-          if (puData.count >= perUserLim) continue;
+          if (puData.count >= perUserLim) { replyTrace('rule-skip', 'حد هذا الشخص', reply); continue; }
           puData.count++;
           inMemoryDB[puKey] = puData;
         }
@@ -297809,8 +297824,11 @@ function registerMessageHandler(sock, userId) {
         if(reply.replyType !== "ai" && typingConfig.enabled && !await waitForTyping(baseSock,jid,typingConfig,{valid:()=>replyCutoff(userId)===typingGeneration && replyIsFresh(userId,msg)}))return;
         if (dailyLimit > 0) inMemoryDB[replyDailyKey] = dailyCount + 1;
         }
-        incrementReplyStat(userId, reply.id);
-        try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
+        replyTrace('send-start', directTest ? 'اختبار يدوي' : 'بدء تجهيز الرد', reply);
+        if (!directTest) {
+          incrementReplyStat(userId, reply.id);
+          try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
+        }
         if (reply.replyType === 'carousel') {
           try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards, serverStatus: _car?.serverStatus || 'unknown' }, 'Carousel auto-reply relayed (not proof of display)'); }
           catch(err) { if (selectedReply) throw err; logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
@@ -297894,7 +297912,7 @@ function registerMessageHandler(sock, userId) {
               ? _b.content(_rich, _richImage)
               : _b.content(_rich);
             const _sent = await sock.sendMessage(jid, _content, { quoted: msg });
-            if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+            if (!directTest && reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
             logger.info({ type: reply.replyType }, 'Rich auto-reply sent');
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err, type: reply.replyType }, 'Rich auto-reply failed');
@@ -297955,11 +297973,11 @@ function registerMessageHandler(sock, userId) {
               const buf = await _loadMedia(_r2.ref);
               if (!buf?.length) throw new Error('تعذّر قراءة ملف الفيديو');
               const _sent = await sock.sendMessage(jid, _b2.content(_r2, buf), { quoted: msg });
-              if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+              if (!directTest && reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
               logger.info({ type: 'ptv' }, 'PTV auto-reply sent');
             } else {
               const _sent = await sock.sendMessage(jid, _b2.content(_r2, null), { quoted: msg });
-              if (reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
+              if (!directTest && reply.deleteAfterSec > 0 && _sent) scheduleReplyDelete(sock, jid, _sent, reply.deleteAfterSec);
               logger.info({ type: reply.replyType }, 'Rich-2 auto-reply sent');
             }
           } catch (err) { if (selectedReply) throw err;
@@ -297998,7 +298016,7 @@ function registerMessageHandler(sock, userId) {
             if (!_buf3?.length) throw new Error('تعذّر قراءة ملف الوسيط');
 
             const _sent3 = await sock.sendMessage(jid, _b3.content(_r3, _buf3), { quoted: msg });
-            if (reply.deleteAfterSec > 0 && _sent3) scheduleReplyDelete(sock, jid, _sent3, reply.deleteAfterSec);
+            if (!directTest && reply.deleteAfterSec > 0 && _sent3) scheduleReplyDelete(sock, jid, _sent3, reply.deleteAfterSec);
             logger.info({ type: reply.replyType, bytes: _buf3.length }, 'Rich-3 auto-reply sent');
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err, type: reply.replyType }, 'Rich-3 auto-reply failed');
@@ -298047,22 +298065,24 @@ function registerMessageHandler(sock, userId) {
             if (reply.replyType === 'button_quick') {
               try {
                 const { sendClassicLocationAutoReply } = await import('../services/classic-buttons-experiment.mjs');
-                await sendClassicLocationAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter, quoted: msg });
+                const classic = await sendClassicLocationAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter, quoted: directTest ? undefined : msg });
+                replyTrace('send-result', `classic: ${classic?.serverStatus || 'unknown'}`, reply);
                 break;
-              } catch (err) { if (selectedReply) throw err;
+              } catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err;
                 logger.warn({ err }, 'Classic location buttons failed; trying modern buttons');
               }
             } else {
               // Keep the previous path for existing URL/list choices.
-              try { await sendTemplateAutoReply(sock, jid, reply); break; }
-              catch (err) { if (selectedReply) throw err; logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
+              try { const templateResult = await sendTemplateAutoReply(sock, jid, reply); replyTrace('send-result', `template: ${templateResult?.serverStatus || 'unknown'}`, reply); break; }
+              catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err; logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
             }
           }
           try {
             const result = await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter });
+            replyTrace('send-result', `interactive: ${result?.serverStatus || 'unknown'}`, reply);
             if (result?.serverStatus === 'unknown' && !isGroup) logger.warn({ jid, replyId: reply.id }, '[AUTO-REPLY] interactive relay has no server acknowledgement yet');
           }
-          catch (err) { if (selectedReply) throw err; logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
+          catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err; logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
           break;
         }
         if (reply.replyType === "xo_ultra") {
@@ -298102,7 +298122,7 @@ function registerMessageHandler(sock, userId) {
             if (aiText) {
               // [AI-CARD] صورة كرت الذكاء + نص الرد في رسالة واحدة، مع اقتباس رسالة العضو
               const _aiSent = await sendAiReply(sock, jid, aiText, { quoted: msg });
-              if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _aiSent, reply.deleteAfterSec);
+              if (!directTest && reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _aiSent, reply.deleteAfterSec);
             }
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "AI auto-reply error");
@@ -298146,7 +298166,7 @@ function registerMessageHandler(sock, userId) {
           try {
             // [REPLY-QUOTE v8.28.0] الرد التلقائي يقتبس رسالة العضو
             const _rotSent = await sock.sendMessage(jid, { text: msgs[idx] }, { quoted: msg });
-            if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _rotSent, reply.deleteAfterSec);
+            if (!directTest && reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _rotSent, reply.deleteAfterSec);
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, "Rotating reply error");
           }
@@ -298233,15 +298253,21 @@ function registerMessageHandler(sock, userId) {
           } else {
             _sentReply = await _sendWithRetry(() => ({ text: responseText, mentions: _renderedName.mentions }));
           }
+          replyTrace('send-result', 'اكتمل استدعاء الإرسال؛ لا يؤكد التسليم', reply);
           // [REPLY-ADV v8.33.0] حذف الرد بعد المدة التي حدّدها المستخدم
-          if (reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);
-        } catch (err) { if (selectedReply) throw err;
+          if (!directTest && reply.deleteAfterSec > 0) scheduleReplyDelete(sock, jid, _sentReply, reply.deleteAfterSec);
+        } catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err;
           // بعد استنفاد المحاولات الثلاث: نُسجّل السبب النهائي بوضوح ليظهر في
           // سجل الإنتاج — لا صمت. (كان السابق يُسجّل مرة واحدة بلا سياق المحاولات)
           try { logger.error({ err, jid, replyName: reply.name || reply.trigger, attempts: 3 }, "Error sending WhatsApp reply — استُنفدت المحاولات"); } catch (_namedError) { if (selectedReply) throw _namedError; logger.error({ err }, "Error sending WhatsApp reply"); }
         }
         break;
       }
+      }
+      if (directTest) {
+        replyTrace('manual-test', 'اختبار يدوي مؤكد يتجاوز مطابقة الهدف والكلمة', diagnostic.reply);
+        await runAutoReplies(sock, msg, String(diagnostic.reply.trigger || ''), 'اختبار المطور', diagnostic.reply);
+        return;
       }
       async function handleAutoReplyInteraction(interactionId) {
         if (interactionId?.startsWith('mxo:')) {
@@ -301133,8 +301159,8 @@ ${msg.message.videoMessage.caption}` : ""}`;
           }
         }
       }
-      if (policy.stopReplies) return;
-      if (!text) return; // [DISPATCH-FIX]
+      if (policy.stopReplies) { replyTrace('policy-stop', policy.ignored?'تجاهل':policy.spam?'منع سبام':policy.filter?'فلتر كلمات':policy.autoText?'رد ترحيب أو غياب':'الوضع الصامت'); return; }
+      if (!text) { replyTrace('policy-stop', 'لا يوجد نص للمطابقة'); return; } // [DISPATCH-FIX]
       if(policy.delayMs && !policy.autoText)await new Promise(r=>setTimeout(r,policy.delayMs));
       const relays = getBridgeRelays(userId);
       if (relays.length > 0 && sock) {
@@ -306534,7 +306560,9 @@ function createDevDiagService() {
       })(),
       numbers: (user?.whatsappNumbers || []).map((n) => ({ number: n.number, status: n.status, sessionId: n.sessionId, active: String(n.number || "").replace(/\D/g, "") === String(sock?.user?.id || "").split(":")[0].split("@")[0] })),
       processing: { paused: d.paused, cutoff: d.cutoff || 0, cutoffAgeMs: d.cutoffAgeMs || 0, incoming: d.incoming, pausedDrops: d.pausedDrops, staleDrops: d.staleDrops, lastIncomingAt: d.lastIncomingAt, lastDropAt: d.lastDropAt },
-      pipeline: { received: pipeline.received || 0, commands: pipeline.commands || 0, notify: pipeline.notify || 0, newsletter: pipeline.newsletter || 0, dropped: pipeline.dropped || 0, handlerErrors: pipeline.handlerErrors || 0, silentSocket: Boolean(pipeline.silentSocket), lastSkip: pipeline.lastSkip || null, lastConn: pipeline.lastConn || null, lanes: pipeline.lanes || null, inflight: pipeline.commandsInflight || 0 },
+      replyRules: getUserReplies(uid).map(r => ({id:String(r.id||''),name:String(r.name||r.trigger||r.id||'').slice(0,120),type:String(r.replyType||'text'),active:!!r.isActive,scope:String(r.scope||'both')})),
+      replyTrace: listReplyTrace(uid),
+      pipeline: { ha:pipeline.ha || null, received: pipeline.received || 0, commands: pipeline.commands || 0, notify: pipeline.notify || 0, newsletter: pipeline.newsletter || 0, dropped: pipeline.dropped || 0, handlerErrors: pipeline.handlerErrors || 0, silentSocket: Boolean(pipeline.silentSocket), lastSkip: pipeline.lastSkip || null, lastConn: pipeline.lastConn || null, lanes: pipeline.lanes || null, inflight: pipeline.commandsInflight || 0 },
       sessions: sessionsList,
       conn: _diag.conn.slice(-40).reverse(),
       trace: _diag.trace.slice(-60).reverse()
@@ -306582,6 +306610,15 @@ function createDevDiagService() {
         try { inMemoryDB.groupsCache.set(String(uid), Object.values(groups || {}).map((g) => ({ id: g.id, subject: g.subject }))); } catch { }
         return { ok: true, message: `تم تحديث ${count} مجموعة من واتساب` };
       }
+      case "saved-reply-test": {
+        if (!sock || sockState(sock) !== 'open') throw Error('لا يوجد سوكت واتساب مفتوح');
+        const dispatch = _replyDiagnosticDispatchers.get(sock);
+        if (!dispatch) throw Error('مسار الرد لهذه الجلسة غير جاهز');
+        const reply = getUserReplies(uid).find(r => String(r.id) === String(payload.replyId||''));
+        if (!reply) throw Error('الرد المحدد غير موجود');
+        return testSavedReply({sock,to:payload.to,reply,confirm:payload.confirm,
+          invoke:(tracked,jid,rule)=>dispatch(tracked,uid,{key:{remoteJid:jid,fromMe:false,id:'DEVTEST_'+Date.now()},message:{conversation:String(rule.trigger||'')},messageTimestamp:Math.floor(Date.now()/1000),pushName:'اختبار المطور'},{reply:rule})});
+      }
       case "send-test": {
         const to = String(payload.to || "").replace(/\D/g, "");
         const text = String(payload.text || "✅ رسالة اختبار من لوحة التشخيص").slice(0, 500);
@@ -306610,7 +306647,10 @@ function createDevDiagService() {
         const onUpdate = (ev) => {
           const list = Array.isArray(ev) ? ev : [ev];
           for (const u of list) {
-            if (u?.key?.id === sentId) { acked = true; ackStatus = u.update?.status ?? null; }
+            if (u?.key?.id === sentId) {
+              const status=u.update?.status;
+              if (status === 0 || status === 'ERROR' || (typeof status === 'number' && status >= 2) || ['SERVER_ACK','DELIVERY_ACK','READ','PLAYED'].includes(status)) { acked = true; ackStatus = status; }
+            }
           }
         };
         let sentId = null;
@@ -306701,10 +306741,10 @@ function createDevDiagService() {
           const deadline = Date.now() + 8000;
           while (Date.now() < deadline && !acked) { await new Promise((r) => setTimeout(r, 250)); }
           return {
-            ok: acked,
+            ok: acked && ackStatus !== 0 && ackStatus !== 'ERROR',
             message: acked
-              ? `✅ ${variant}: وصل إقرار من الخادم (status=${ackStatus})`
-              : `❌ ${variant}: **لا إقرار خلال 8 ثوانٍ** ⇒ الخادم رفض الرسالة صامتاً`,
+              ? (ackStatus === 0 || ackStatus === 'ERROR' ? `❌ ${variant}: ظهر خطأ صريح (status=${ackStatus})` : `✅ ${variant}: وصل تأكيد (status=${ackStatus})، لا يثبت ظهور المحتوى`)
+              : `⚠️ ${variant}: لا إقرار خلال 8 ثوانٍ؛ النتيجة غير معروفة وليست رفضاً مؤكداً`,
             variant, id: sentId, acked, ackStatus, ms: Date.now() - t0,
           };
         } finally {

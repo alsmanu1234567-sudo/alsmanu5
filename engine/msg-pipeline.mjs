@@ -1,3 +1,4 @@
+import {recordReplyTrace} from '../services/developer/reply-diagnostics.mjs';
 import { getMessageCutoff, isMessageAfterCutoff, guardMessageSocket, noteIncoming, getProcessingDiagnostics, isMessageProcessingPaused } from "./message-cutoff.mjs";
 
 /**
@@ -226,6 +227,10 @@ function _ensureHaQueue() {
         // السوكت لم يعد موجوداً (أُغلق/استُبدل) ⇒ لا نُعالج برسالة قديمة.
         // لكن **لا نُسقط**: نُبقيها في spool لتُستأنف عند السوكت التالي.
         if (!ctx) {
+          if (!item._replyTraceSocketGone) {
+            item._replyTraceSocketGone=true;
+            recordReplyTrace(item.userId,{phase:'queue-wait',jid:item.jid,messageId:item.payload?.msg?.key?.id,detail:'socket-gone: مهمة تنتظر سوكتها الأصلي'});
+          }
           const err = new Error("socket-gone");
           err._retryLater = true;
           throw err;
@@ -438,7 +443,9 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
     if (_hasFreshOwn) {
       _stats.ownFromAppend = (_stats.ownFromAppend || 0) + _ownFromMe.length;
     }
+    for (const m of messages) recordReplyTrace(userId, {phase:'ingress', jid:m?.key?.remoteJid, messageId:m?.key?.id, fromMe:m?.key?.fromMe, detail:String(type || 'unknown')});
     if (type !== "notify" && !isNewsletter && !_hasFreshOwn) {
+      for (const m of messages) recordReplyTrace(userId, {phase:'ingress-skip', jid:m?.key?.remoteJid, messageId:m?.key?.id, detail:'نوع حدث غير معالج: '+type});
       _stats.lastSkip = {
         type,
         count: messages.length,
@@ -475,7 +482,7 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
       if (type === "notify" || messageIsNewsletter || isOwnCommand) {
         // نُمرّر النوع "notify" للأوامر الخاصة حتى ينفّذها المسار المباشر
         _routeMessage(sock, userId, msg, isOwnCommand && type !== "notify" ? "notify" : type, messageIsNewsletter, applyForward, mainHandler, socketId);
-      }
+      } else recordReplyTrace(userId, {phase:'ingress-skip',jid:msg?.key?.remoteJid,messageId:msg?.key?.id,detail:'نوع حدث غير معالج: '+type});
     }
   };
 
@@ -595,6 +602,7 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   const jid = msg.key?.remoteJid || "";
   noteIncoming(userId);
   if (!jid || !isMessageAfterCutoff(userId, msg)) {
+    recordReplyTrace(userId, {phase:'route-skip',jid,messageId:msg?.key?.id,detail:!jid?'لا معرّف محادثة':getProcessingDiagnostics(userId).paused?'المعالجة موقوفة':'الرسالة أقدم من نقطة القطع'});
     // ═══ [v8.98.9] 🔴 أثر تشخيصي — كان الإسقاط صامتاً تماماً ═══
     // «البوت متصل ولا يقرأ» كان سببه هذا السطر: رسالة تُسقط بلا خطأ ولا سجل.
     // الآن نكتب كل إسقاط على stderr مع السبب (قطع/توقف) والعمر — فيظهر فوراً.
@@ -644,10 +652,12 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
     else { _stats.notify++; us.notify++; }
 
     // لا await هنا: المستمع يعود فوراً (استقبال سريع) — الإدخال نفسه microtask
+    recordReplyTrace(userId,{phase:'queue-submit',jid,messageId:msg?.key?.id,detail:'HA'});
     void haQ.push({
       userId, jid, id: String(msg.key?.id || ""), priority: prio,
       payload: { socketId, msg },
     }).then((r) => {
+      recordReplyTrace(userId,{phase:r.accepted?'queue-accepted':'queue-rejected',jid,messageId:msg?.key?.id,detail:String(r.reason||'HA')});
       if (!r.accepted) {
         // رفض صريح (امتلاء استحال معه الاستيعاب) — يُسجَّل ولا ندّعي النجاح
         _stats.dropped++; us.dropped++;
@@ -656,6 +666,7 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
         );
       }
     }).catch((err) => {
+      recordReplyTrace(userId,{phase:'queue-error',jid,messageId:msg?.key?.id,detail:String(err?.message||err)});
       _stats.dropped++; us.dropped++;
       process.stderr.write(`[HA-QUEUE] خطأ إدخال: ${err?.message}\n`);
     });
@@ -683,9 +694,11 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
 // ── معالجة رسالة واحدة ───────────────────────────────────────────
 
 async function _processMsg(sock, userId, msg, applyForward, mainHandler, signal = null) {
+  recordReplyTrace(userId,{phase:'queue-start',jid:msg?.key?.remoteJid,messageId:msg?.key?.id,detail:'بدأت المعالجة'});
   // [HA-v8.99.0] احترام الإلغاء: إن أُلغيت المهمة لا نبدأ عملاً ثقيلاً
   if (signal?.aborted) throw new Error("aborted-before-start");
   if (!isMessageAfterCutoff(userId, msg)) {
+    recordReplyTrace(userId,{phase:'queue-skip',jid:msg?.key?.remoteJid,messageId:msg?.key?.id,detail:'المعالجة موقوفة أو تجاوزت نقطة القطع أثناء الانتظار'});
     try { const _d = getProcessingDiagnostics(userId); process.stderr.write("[MSG-DROP] (process) paused=" + _d.paused + " cutoff=" + (_d.cutoff || 0) + "\n"); } catch { }
     return;
   }
@@ -701,7 +714,7 @@ async function _processMsg(sock, userId, msg, applyForward, mainHandler, signal 
     await mainHandler(msg, userId, guardedSock);
     noteHandlerEnd(userId);
   }
-  catch (err) { noteHandlerEnd(userId, err); _logHandlerError(userId, 'mainHandler', err); }
+  catch (err) { recordReplyTrace(userId,{phase:'handler-error',jid:msg?.key?.remoteJid,messageId:msg?.key?.id,detail:String(err?.message||err)}); noteHandlerEnd(userId, err); _logHandlerError(userId, 'mainHandler', err); }
 }
 
 // ── إحصائيات ─────────────────────────────────────────────────────

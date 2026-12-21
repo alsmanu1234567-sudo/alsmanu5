@@ -219,28 +219,37 @@ async function mlStream(path,onEvent){
    <button class="secondary" data-rd="rescan-sockets">🧷 فحص وإصلاح السوكتات</button>
    <button class="secondary" data-rd="clear-trace">♻️ تفريغ السجل</button>
   </div><div id="rd-checks" class="list"></div></section>
-  <section class="card"><h3>✉️ إرسال رسالة اختبار من الرقم المتصل</h3><div class="row"><input id="rd-to" placeholder="الرقم الدولي بدون +" dir="ltr" style="max-width:220px"><input id="rd-text" class="grow" value="✅ اختبار من لوحة التشخيص"><button class="primary" id="rd-send">إرسال</button></div><div class="note">إن وصلت الرسالة فالإرسال سليم والمشكلة في استقبال/توجيه الوارد.</div></section>
+  <section class="card"><h3>✉️ إرسال رسالة اختبار من الرقم المتصل</h3><div class="row"><input id="rd-to" placeholder="الرقم الدولي بدون +" dir="ltr" style="max-width:220px"><input id="rd-text" class="grow" value="✅ اختبار من لوحة التشخيص"><button class="primary" id="rd-send">إرسال</button></div><div class="note">وصول النص لا يضمن وصول الأزرار أو نجاح الرد التلقائي.</div></section>
+  <section class="card"><h3>🔬 اختبار رد محفوظ وتتبّع الوارد</h3><p class="note">التتبّع يبدأ بعد تثبيت هذه النسخة ولا يتضمن نص الرسائل. استخدم معرّف المحادثة @lid عند الحاجة؛ الرقم لا يتحول إليه تلقائياً. السجل مؤقت ويختفي عند إعادة التشغيل وقد يحذف أقدم الأحداث.</p><div class="row"><select id="rd-rule" class="grow"><option value="">اختر الرد المحفوظ</option></select><input id="rd-target" placeholder="رقم دولي للاختبار" dir="ltr"><button class="secondary" id="rd-rule-refresh">تحديث التتبّع بلا إرسال</button><button class="primary" id="rd-rule-send">إرسال الرد المحدد</button></div><p class="warn">الإرسال اليدوي يتجاوز مطابقة الكلمة والهدف والنطاق وبعض شروط القاعدة، ولا يثبت أن الرد التلقائي سيعمل. قد يتكون الرد من عدة رسائل؛ أنواع الألعاب والتفاعلات وغيرها ذات الحالة غير مدعومة. لن تُقتبس رسالة وهمية.</p><pre class="result" id="rd-rule-result">لم يُرسل اختبار.</pre><label>تصفية التتبّع بمعرّف المحادثة أو الرسالة (اختياري)</label><input id="rd-filter" placeholder="مثلاً 999...@lid أو معرّف الرسالة" dir="ltr"><pre class="result" id="rd-rule-trace" style="max-height:350px">لا أحداث بعد</pre></section>
   <section class="card"><h3>📈 سجل الاتصال</h3><pre class="result" id="rd-conn" style="max-height:220px">—</pre></section>
   <section class="card"><h3>🔎 تتبّع الرسائل الواردة</h3><pre class="result" id="rd-trace" style="max-height:240px">—</pre></section>`;
   const draw=d=>{
    diagData=d;const [word,color]=diagWord[d.socket.state]||['⚪ غير معروف','#ff9dab'];
-   const lane=d.pipeline.lanes?.notify||{};
+   const ha=d.pipeline.ha;const lane=d.pipeline.lanes?.notify||{};
    el('rd-body').innerHTML=`<div class="grid">
     <div class="card"><div class="label">حالة واتساب</div><div class="metric" style="color:${color};font-size:20px">${word}</div><div class="note">الرقم: ${esc(d.socket.me||'—')}</div></div>
     <div class="card"><div class="label">المعالجة</div><div class="metric" style="color:${d.processing.paused?'#ff9dab':'#a6ffde'};font-size:20px">${d.processing.paused?'⏸ متوقفة':'✅ تعمل'}</div><div class="note">آخر رسالة: ${d.processing.lastIncomingAt?diagAgo(d.processing.lastIncomingAt)+' مضت':'لا شيء بعد'}</div></div>
     <div class="card"><div class="label">استُقبلت / تجاهُلت</div><div class="metric">${d.processing.incoming}</div><div class="note">توقف ${d.processing.pausedDrops} · قطع ${d.processing.staleDrops}</div></div>
-    <div class="card"><div class="label">الطابور</div><div class="metric">${lane.pending||0}</div><div class="note">تعمل ${lane.running||0} · مُهمَلة ${d.pipeline.dropped} · أخطاء ${d.pipeline.handlerErrors}</div></div>
+    <div class="card"><div class="label">الطابور ${ha?'HA':'القديم'}</div><div class="metric">${ha?ha.depth||0:lane.pending||0}</div><div class="note">تعمل ${ha?ha.running||0:lane.running||0} · مُهمَلة ${d.pipeline.dropped} · أخطاء ${d.pipeline.handlerErrors}${ha?.lastErrorMsg?' · آخر خطأ '+esc(ha.lastErrorMsg):''}</div></div>
     <div class="card"><div class="label">نقطة القطع</div><div class="metric" style="font-size:18px">${d.processing.cutoff?diagAgo(d.processing.cutoffAgeMs)+' مضت':'لا توجد'}</div><div class="note">${d.processing.cutoff?new Date(d.processing.cutoff).toLocaleString('ar'):'كل الرسائل مقبولة'}</div></div>
     <div class="card"><div class="label">البوت</div><div class="metric" style="font-size:18px">${d.bot.rssMB} MB</div><div class="note">PID ${d.bot.pid} · ${Math.floor(d.bot.uptimeSec/60)} دقيقة · ${esc(d.bot.node)}</div></div>
    </div>
    <div class="note" style="margin-top:10px">الجلسات: ${d.sessions.length?d.sessions.map(x=>`<code>${esc(x.key)}</code> ${esc(x.readyState)}${x.cancelled?' (ملغاة)':''}`).join(' · '):'لا توجد'}</div>`;
    el('rd-conn').textContent=d.conn.length?d.conn.map(e=>`${diagClock(e.t)}  ${e.connection||'—'}  ${e.statusCode??''}  ${e.reason?('· '+e.reason):''}`).join('\n'):'لا أحداث بعد';
+   const selected=v('rd-rule'); const rules=d.replyRules||[];
+   el('rd-rule').innerHTML='<option value="">اختر الرد المحفوظ</option>'+rules.map(r=>`<option value="${esc(r.id)}">${esc(r.name)} · ${esc(r.type)} · ${r.active?'مفعّل':'متوقف'}</option>`).join('');
+   el('rd-rule').value=selected;
+   const filter=v('rd-filter').trim().toLowerCase();const events=(d.replyTrace||[]).filter(e=>!filter||String(e.jid||'').toLowerCase().includes(filter)||String(e.messageId||'').toLowerCase().includes(filter));
+   el('rd-rule-trace').textContent=events.length?events.map(e=>`${new Date(e.at).toLocaleTimeString('ar')} · ${e.jid||'—'} · ${e.messageId||'—'} · ${e.phase} · ${e.ruleId||''} ${e.detail||''}`).join('\n'):'لا أحداث مطابقة في السجل المؤقت';
    el('rd-trace').textContent=d.trace.length?d.trace.map(e=>`${diagClock(e.t)}  ${(e.jid||'—').slice(0,32)}  ${e.fromMe?'من نفسي':'واردة'}  →  ${e.action}${e.stage?' ('+e.stage+')':''}${e.message?' · '+e.message:''}`).join('\n'):'لا تتبّع بعد — أرسل رسالة واتساب ثم حدّث';
   };
   const load=async()=>{try{draw(await api('reply-diag/overview'));el('rd-auto').textContent='تحديث تلقائي: مفعّل'}catch(e){el('rd-auto').textContent='تعذر التحديث: '+e.message}};
   const loop=()=>{clearTimeout(diagTimer);diagTimer=setTimeout(async()=>{if(page!=='replydiag')return;await load();loop()},3000)};
   el('rd-refresh').onclick=e=>action(e.currentTarget,load);
   el('rd-copy').onclick=e=>action(e.currentTarget,async()=>{await navigator.clipboard.writeText(JSON.stringify(diagData,null,2));alert('تم نسخ التقرير؛ راجعه قبل مشاركته')});
+  el('rd-filter').oninput=()=>{if(diagData)draw(diagData)};
+  el('rd-rule-refresh').onclick=e=>action(e.currentTarget,load);
+  el('rd-rule-send').onclick=e=>action(e.currentTarget,async()=>{const to=v('rd-target').trim(),replyId=v('rd-rule');if(!replyId||!/^\+?\d{7,15}$/.test(to))throw Error('اختر الرد وأدخل الرقم الدولي');if(!confirm('إرسال الرد المختار فعلياً إلى '+to+'؟ قد يتضمن عدة رسائل ويتجاوز مطابقة القاعدة.'))return;el('rd-rule-result').textContent='جارٍ التنفيذ…';try{const r=await api('reply-diag/action',{name:'saved-reply-test',payload:{to,replyId,confirm:true}});el('rd-rule-result').textContent=JSON.stringify(r,null,2);await load()}catch(err){el('rd-rule-result').textContent=err.message}});
   el('rd-send').onclick=e=>action(e.currentTarget,async()=>{const to=v('rd-to').replace(/\D/g,'');if(!to)return alert('أدخل الرقم');const r=await api('reply-diag/action',{name:'send-test',payload:{to,text:v('rd-text')}});el('rd-msg').textContent=r.message;await load()});
   view.querySelectorAll('[data-rd]').forEach(b=>b.onclick=()=>action(b,async()=>{
    const act=b.dataset.rd;
