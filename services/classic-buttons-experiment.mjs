@@ -1,3 +1,4 @@
+import { observeRelayAck } from './relay-ack.mjs';
 // Classic location-thumbnail buttons; also used by the isolated developer probe.
 import { validateInteractiveConfig } from './auto-reply-interactive.mjs';
 
@@ -38,9 +39,13 @@ export async function sendClassicButtonsExperiment(sock, jid, rule, { image = nu
   if (!generated?.key?.id || !generated.message) throw new Error('تعذّر بناء رسالة التجربة');
   const options = { messageId: generated.key.id };
   if (bizNode) options.additionalNodes = [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }];
-  await sock.relayMessage(jid, generated.message, options);
-  // Relay completion is not delivery, rendering, or click confirmation.
-  return { messageId: generated.key.id, relayCompleted: true, visible: 'unknown' };
+  const watch = /@(s\.whatsapp\.net|c\.us|lid)$/i.test(String(jid)) ? observeRelayAck(sock, generated.key.id) : null;
+  try { await sock.relayMessage(jid, generated.message, options); }
+  catch (error) { watch?.cancel(); throw error; }
+  const ack = watch ? await watch.result : {status:'unknown'};
+  if (ack.status === 'rejected') throw new Error(`WhatsApp rejected classic buttons${ack.code ? ` (${ack.code})` : ''}`);
+  // Server acceptance is not delivery, rendering, or click confirmation.
+  return { messageId: generated.key.id, relayCompleted: true, visible: 'unknown', serverStatus: ack.status };
 }
 
 /** Uses the location-thumbnail form confirmed in the group probe. */

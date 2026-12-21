@@ -297629,6 +297629,9 @@ function registerMessageHandler(sock, userId) {
       const sock = sock2;
       const jid = msg.key.remoteJid || "";
       if (!jid) return; // [DISPATCH-FIX]
+      // A WhatsApp echo of our own automatic reply must not be treated as a
+      // new command or trigger another rule.
+      if (msg.key?.fromMe && isGeneratedAutoReply(msg.key.id)) return;
       // ── [VIEW-ONCE-EARLY v8.38.0] أول شيء يحدث: لا يوجد أي return قبله يمكنه ابتلاع «عرض مرة واحدة» ──
       try {
         if (msg.message) {
@@ -297702,7 +297705,9 @@ function registerMessageHandler(sock, userId) {
         // ⇒ قاعدة «الهدف المجهول» (مفتاح فارغ = طابق الكل) لم تعمل أبداً على الوسائط.
         // الآن: نمنع الرسائل المولّدة فقط، ونترك المطابقة تحكم.
         if (isGeneratedAutoReply(msg.key?.id)) return;
-        const sock = msg.key?.fromMe ? protectAutoReplySocket(baseSock) : baseSock;
+        // Mark every automatic response, not just responses to our own messages,
+        // so a fromMe echo cannot trigger the same rule again.
+        const sock = protectAutoReplySocket(baseSock);
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
@@ -297807,7 +297812,7 @@ function registerMessageHandler(sock, userId) {
         incrementReplyStat(userId, reply.id);
         try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
         if (reply.replyType === 'carousel') {
-          try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards }, 'Carousel auto-reply sent'); }
+          try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards, serverStatus: _car?.serverStatus || 'unknown' }, 'Carousel auto-reply relayed (not proof of display)'); }
           catch(err) { if (selectedReply) throw err; logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
           break;
         }
@@ -297825,7 +297830,8 @@ function registerMessageHandler(sock, userId) {
             }
             try {
               const { sendRichXoHtml } = await import('../services/xo-ultra.mjs');
-              await sendRichXoHtml(sock, jid, html, String(reply.trigger || 'واجهة').slice(0, 40));
+              const htmlResult = await sendRichXoHtml(sock, jid, html, String(reply.trigger || 'واجهة').slice(0, 40));
+              if (htmlResult?.serverStatus === 'unknown' && !isGroup) logger.warn({ jid, replyId: reply.id }, '[AUTO-REPLY] HTML relay has no server acknowledgement yet');
               incrementReplyStat(userId, reply.id);
             } catch (richErr) { if (selectedReply) throw richErr;
               logger.warn({ err: String(richErr?.message || richErr) }, 'HTML reply window failed; sending code as text');
@@ -297840,10 +297846,12 @@ function registerMessageHandler(sock, userId) {
         if (reply.replyType === 'code') {
           try {
             const { sendRichCode } = await import('../services/rich-code.mjs');
-            await sendRichCode(sock, jid, String(reply.replyContent || ''), {
+            const codeResult = await sendRichCode(sock, jid, String(reply.replyContent || ''), {
               quoted: msg,
               fallbackFn: selectedReply ? () => { throw new Error("تعذّر إرسال مربع الكود الأصلي"); } : (text) => sock.sendMessage(jid, { text }, { quoted: msg }),
             });
+            if (!codeResult.sent) throw new Error(codeResult.error || "تعذّر إرسال مربع الكود");
+            if (codeResult.serverStatus === 'unknown' && !isGroup) logger.warn({jid, replyId:reply.id}, '[AUTO-REPLY] code relay has no server acknowledgement yet');
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, 'Code auto-reply failed');
             try { await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }); } catch (_namedError) { if (selectedReply) throw _namedError;}
@@ -298050,7 +298058,10 @@ function registerMessageHandler(sock, userId) {
               catch (err) { if (selectedReply) throw err; logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
             }
           }
-          try { await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter }); }
+          try {
+            const result = await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter });
+            if (result?.serverStatus === 'unknown' && !isGroup) logger.warn({ jid, replyId: reply.id }, '[AUTO-REPLY] interactive relay has no server acknowledgement yet');
+          }
           catch (err) { if (selectedReply) throw err; logger.error({err}, 'Interactive auto-reply failed'); try { await sock.sendMessage(jid, {text:formatInteractiveFallback(reply)}); } catch (fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Interactive fallback failed'); } }
           break;
         }

@@ -1,3 +1,4 @@
+import { observeRelayAck } from './relay-ack.mjs';
 /**
  * services/auto-reply-carousel.mjs
  * ─────────────────────────
@@ -309,11 +310,16 @@ async function relayOnce({ sock, jid, lib, message, extraNodes = [], flowName = 
   const { generateWAMessageFromContent } = lib;
   const generated = generateWAMessageFromContent(jid, message, { userJid: sock.user?.id });
   if (!generated?.key?.id || !generated?.message) throw new Error('تعذر إنشاء رسالة واتساب');
-  await sock.relayMessage(jid, generated.message, {
-    messageId: generated.key.id,
-    additionalNodes: [...extraNodes, ...additionalNodesFor(jid, flowName)],
-  });
-  return generated.key.id;
+  const watch = /@(s\.whatsapp\.net|c\.us|lid)$/i.test(String(jid)) ? observeRelayAck(sock, generated.key.id) : null;
+  try {
+    await sock.relayMessage(jid, generated.message, {
+      messageId: generated.key.id,
+      additionalNodes: [...extraNodes, ...additionalNodesFor(jid, flowName)],
+    });
+  } catch (error) { watch?.cancel(); throw error; }
+  const ack = watch ? await watch.result : {status:'unknown'};
+  if (ack.status === 'rejected') throw new Error(`WhatsApp rejected carousel${ack.code ? ` (${ack.code})` : ''}`);
+  return { messageId: generated.key.id, serverStatus: ack.status };
 }
 
 /**
@@ -350,8 +356,8 @@ export async function sendCarouselAutoReply(sock, jid, rule, { baileys, download
   const errors = [];
   for (const strategy of ['viewOnceMessage', 'viewOnceMessageV2', 'direct']) {
     try {
-      const messageId = await relayOnce({ sock, jid, lib, message: wrapFor(strategy, outer), flowName: firstFlow });
-      return { sent: true, strategy: `carousel:${strategy}`, messageId, cards: prepared.length };
+      const {messageId, serverStatus} = await relayOnce({ sock, jid, lib, message: wrapFor(strategy, outer), flowName: firstFlow });
+      return { sent: true, strategy: `carousel:${strategy}`, messageId, serverStatus, cards: prepared.length };
     } catch (error) {
       errors.push(`${strategy}: ${String(error?.message || error).slice(0, 140)}`);
     }

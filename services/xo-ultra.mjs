@@ -1,7 +1,8 @@
 // XO ULTRA HTML game adapted from BOT-STEAM / Steam-v2/xo.js.
 // The WhatsApp rich-response format is undocumented and may not render on all clients.
 import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { observeRelayAck } from './relay-ack.mjs';
 import { webappBaseUrl, isSafePublicBase } from '../dist/webapp-auth.mjs';
 
 let htmlPromise;
@@ -21,9 +22,16 @@ export async function sendRichXoHtml(sock, chatId, html, title = '❌⭕ XO ULTR
   const section = { __typename:'GenAIUnifiedResponseSection', view_model:{ __typename:'GenAISingleLayoutViewModel', primitive:{ __typename:'GenAIaeacdsnwHtmlPrimitive', payload:html, trusted_sources:[] } } };
   const unifiedResponse = { response_id:randomUUID(), sections:[section], embedded_screens:[{id:'xo-ultra',title:'اللعبة',content:[{__typename:'FOAEmbeddedScreenContentTabbed',tabs:[{id:'xo-game',tab_header:'اللعبة',sections:[section]}]}]}] };
   if(typeof sock?.relayMessage !== 'function') throw new Error('relayMessage unavailable');
+  const privateChat = /@(s\.whatsapp\.net|c\.us|lid)$/i.test(String(chatId));
+  const messageId = privateChat ? randomBytes(10).toString('hex').toUpperCase() : undefined;
+  const watch = privateChat ? observeRelayAck(sock, messageId) : null;
+  try {
     await sock.relayMessage(chatId, {
       messageContextInfo:{deviceListMetadata:{},deviceListMetadataVersion:2},
       botForwardedMessage:{message:{richResponseMessage:{messageType:1,submessages:[{messageType:2,messageText:title}],unifiedResponse:{data:Buffer.from(JSON.stringify(unifiedResponse)).toString('base64')},contextInfo:{forwardingScore:1,isForwarded:true,forwardedAiBotMessageInfo:{botJid:'867051314767696@bot'},forwardOrigin:4}}}}
-    }, {additionalNodes:[{tag:'biz',attrs:{actual_actors:'2',host_storage:'2',privacy_mode_ts:String(Math.floor(Date.now()/1000))},content:[{tag:'interactive',attrs:{type:'native_flow',v:'1'},content:[{tag:'native_flow',attrs:{v:'9',name:'mixed'}}]}]}]});
-  return {richSent:true};
+    }, {...(messageId ? {messageId} : {}),additionalNodes:[{tag:'biz',attrs:{actual_actors:'2',host_storage:'2',privacy_mode_ts:String(Math.floor(Date.now()/1000))},content:[{tag:'interactive',attrs:{type:'native_flow',v:'1'},content:[{tag:'native_flow',attrs:{v:'9',name:'mixed'}}]}]}]});
+  } catch (error) { watch?.cancel(); throw error; }
+  const ack = watch ? await watch.result : {status:'unknown'};
+  if (ack.status === 'rejected') throw new Error(`WhatsApp rejected HTML${ack.code ? ` (${ack.code})` : ''}`);
+  return {richSent:true,serverStatus:ack.status};
 }

@@ -1,3 +1,5 @@
+import { observeRelayAck } from './relay-ack.mjs';
+
 let baileysForTests = null;
 
 export function setInteractiveBaileysForTests(baileys) {
@@ -223,7 +225,27 @@ export async function sendInteractive(sock, chatId, options = {}) {
   if (!String(chatId).endsWith("@g.us")) {
     additionalNodes.unshift({ tag: "bot", attrs: { biz_bot: "1" } });
   }
-  const messageId = generated.key.id;
-  await sock.relayMessage(chatId, generated.message, { messageId, additionalNodes });
-  return { sent: true, interactive: true, messageId };
+  // Group sends stay unchanged. For private chats, observe explicit asynchronous
+  // server rejections. Only then try the same format without the private-only
+  // bot node; never resend merely because an acknowledgement is missing.
+  const privateChat = /@(s\.whatsapp\.net|c\.us|lid)$/i.test(String(chatId));
+  const sendOnce = async (built, nodes) => {
+    const messageId = built.key.id;
+    const watch = privateChat ? observeRelayAck(sock, messageId) : null;
+    try { await sock.relayMessage(chatId, built.message, { messageId, additionalNodes: nodes }); }
+    catch (error) { watch?.cancel(); throw error; }
+    return {messageId, ack: watch ? await watch.result : {status:'unknown'}};
+  };
+  let attempt = await sendOnce(generated, additionalNodes);
+  let retried = false;
+  if (privateChat && attempt.ack.status === 'rejected') {
+    const retry = generateWAMessageFromContent(chatId, {
+      viewOnceMessage: { message: { messageContextInfo: {deviceListMetadata:{},deviceListMetadataVersion:2}, interactiveMessage } },
+    }, {userJid:sock.user?.id, quoted:options.quoted || undefined});
+    if (!retry?.message || !retry?.key?.id || retry.key.id === attempt.messageId) throw new Error('Could not create a new interactive message after rejection');
+    retried = true;
+    attempt = await sendOnce(retry, [buildBizNode()]);
+  }
+  if (attempt.ack.status === 'rejected') throw new Error(`WhatsApp rejected interactive message${attempt.ack.code ? ` (${attempt.ack.code})` : ''}`);
+  return { sent:true, interactive:true, messageId:attempt.messageId, serverStatus:attempt.ack.status, retried };
 }

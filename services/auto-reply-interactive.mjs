@@ -1,3 +1,4 @@
+import { observeRelayAck } from './relay-ack.mjs';
 /**
  * services/auto-reply-interactive.mjs
  * ─────────────────────────
@@ -234,9 +235,8 @@ export function formatInteractiveFallback(rule, { stepKey = null } = {}) {
 //    dist/index.mjs:13192456 «await sendNode(stanza)» ثم تعود. أي أن
 //    الخادم قد يرفض الرسالة ويعود الإرسال «ناجحاً» ⇒ لا استثناء ⇒
 //    لا بديل نصي ⇒ المستخدم يرى «لم يأتِ أي رد».
-// ✅ الحل: نُرسل ثم **ننتظر إقراراً فعلياً** (message-receipt/ack).
-//    بلا إقرار خلال 6 ثوانٍ ⇒ نعتبر الإرسال فاشلاً ونرمي ⇒ يسقط إلى
-//    الأزرار الحديثة ⇒ ثم البديل النصي. المستخدم **لن يبقى بلا رد أبداً**.
+// نميّز قبول الخادم عن رفضه وعن انعدام التأكيد. لا تعني مهلة التأكيد
+// رفضاً، لذا لا نعيد الإرسال عند انتهائها حتى لا نكرر الرسالة.
 function _tplBizNode(flowName = 'quick_reply') {
   const name = ['quick_reply', 'cta_url', 'cta_copy', 'cta_call', 'single_select'].includes(flowName)
     ? flowName : 'quick_reply';
@@ -267,34 +267,6 @@ function _tplWrap(strategy, templateMessage) {
  * ينتظر إقراراً فعلياً من الخادم لمدة محددة.
  * يعود true إن وصل أي ack/receipt للرسالة.
  */
-function _awaitAck(sock, messageId, ms = 6000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (ok) => { if (!done) { done = true; cleanup(); resolve(ok); } };
-    const onUpdate = (updates) => {
-      for (const u of (Array.isArray(updates) ? updates : [updates])) {
-        if (!u) continue;
-        const id = u.key?.id;
-        if (id && id === messageId) return finish(true);
-      }
-    };
-    const onReceipt = (receipts) => {
-      for (const r of (Array.isArray(receipts) ? receipts : [receipts])) {
-        if (!r) continue;
-        if (r.key?.id === messageId) return finish(true);
-      }
-    };
-    const cleanup = () => {
-      try { sock.ev?.off?.('messages.update', onUpdate); } catch {}
-      try { sock.ev?.off?.('message-receipt.update', onReceipt); } catch {}
-      clearTimeout(timer);
-    };
-    const timer = setTimeout(() => finish(false), ms);
-    try { sock.ev?.on?.('messages.update', onUpdate); } catch {}
-    try { sock.ev?.on?.('message-receipt.update', onReceipt); } catch {}
-  });
-}
-
 /**
  * يرسل الأزرار الأفقية (حتى 3) — ويؤكّد الوصول بإقرار الخادم.
  * يرمي عند أول فشل مؤكَّد ⇒ المستدعي يسقط إلى الأزرار الحديثة.
@@ -322,14 +294,17 @@ export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null
       const messageId = generated.key.id;
 
       // نُصغي **قبل** الإرسال حتى لا يفوتنا ack سريع
-      const ackPromise = _awaitAck(sock, messageId, ackTimeout);
-      await sock.relayMessage(chatId, generated.message, {
-        messageId,
-        additionalNodes: _tplNodes(chatId, firstFlow),
-      });
-      const acked = await ackPromise;
-      if (!acked) throw new Error('لا إقرار من الخادم خلال ' + Math.round(ackTimeout / 1000) + ' ثانية');
-      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, acked: true };
+      const watch = observeRelayAck(sock, messageId, ackTimeout);
+      try {
+        await sock.relayMessage(chatId, generated.message, {
+          messageId,
+          additionalNodes: _tplNodes(chatId, firstFlow),
+        });
+      } catch (error) { watch.cancel(); throw error; }
+      const ack = await watch.result;
+      if (ack.status === 'rejected') throw new Error(`رفض الخادم${ack.code ? ` (${ack.code})` : ''}`);
+      // A timeout is not a rejection: retrying could duplicate a delivered message.
+      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, acked: ack.status === 'accepted', serverStatus: ack.status };
     } catch (error) {
       errors.push(`${strategy}: ${String(error?.message || error).slice(0, 120)}`);
     }

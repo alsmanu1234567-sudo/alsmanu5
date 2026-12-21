@@ -50,7 +50,8 @@ test("⑤ نص بلا كود ⇒ لا رسالة غنية", () => {
 test("⑥ الإرسال الغني يصل غنياً", async () => {
   let relayed = null;
   const sock = { user: { id: "1@s.whatsapp.net" }, relayMessage: async (j, m) => { relayed = m; }, sendMessage: async () => {} };
-  const r = await sendRichCode(sock, "x@s.whatsapp.net", "```python\nprint(1)\n```");
+  const baileys = {proto:{Message:{create:x=>x}},generateWAMessageFromContent:(_j,c)=>({key:{id:'rich-test'},message:c})};
+  const r = await sendRichCode(sock, "x@s.whatsapp.net", "```python\nprint(1)\n```", {baileys});
   assert.equal(r.sent, true);
   assert.equal(r.rich, true);
   assert.ok(relayed?.richResponseMessage, "وصل كـ richResponseMessage");
@@ -63,7 +64,8 @@ test("⑦ لو رفض العميل الغني ⇒ نص عادي بدل الضي�
     relayMessage: async () => { throw new Error("رفض"); },
     sendMessage: async (j, p) => { plain = p; },
   };
-  const r = await sendRichCode(sock, "x", "```python\nprint(1)\n```");
+  const baileys = {proto:{Message:{create:x=>x}},generateWAMessageFromContent:(_j,c)=>({key:{id:'rich-test'},message:c})};
+  const r = await sendRichCode(sock, "x", "```python\nprint(1)\n```", {baileys});
   assert.equal(r.sent, true);
   assert.equal(r.rich, false, "لم يصل غنياً — وقع على النص");
   assert.match(r.strategy, /fallback/);

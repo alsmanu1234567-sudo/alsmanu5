@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { observeRelayAck } from './relay-ack.mjs';
+
 // services/rich-code.mjs — [v8.89.0]
 // ═══════════════════════════════════════════════════════════════════
 // مربّع الكود الحقيقي في واتساب (نفس شكل Meta AI في الصورة التي أرسلها
@@ -100,6 +103,18 @@ export function buildRichResponse(markdown = "") {
   return { messageType: 0, submessages };
 }
 
+
+// The code-reply editor accepts plain source as well as fenced Markdown.
+export function buildCodeReplyResponse(input = "") {
+  const rich = buildRichResponse(input);
+  if (rich) return rich;
+  const code = String(input || "").trim();
+  if (!code) return null;
+  return { messageType: 0, submessages: [{ messageType: 5, codeMetadata: {
+    codeLanguage: "text", codeBlocks: [{codeContent:code.slice(0,MAX_CODE_BYTES),highlightType:3}],
+  } }] };
+}
+
 /**
  * نسخة نصية احتياطية: تحافظ على كل الكود والتعليق.
  * تُستخدم لو رفض العميل الرسالة الغنية.
@@ -123,25 +138,28 @@ export function hasCodeBlock(markdown = "") {
  * @param {object} opts { quoted, fallbackFn }
  * @returns {Promise<{sent:boolean, rich:boolean, blocks:number, strategy:string}>}
  */
-export async function sendRichCode(sock, jid, markdown, { quoted = null, fallbackFn = null } = {}) {
-  const rich = buildRichResponse(markdown);
+export async function sendRichCode(sock, jid, markdown, { quoted = null, fallbackFn = null, baileys = null } = {}) {
+  const rich = buildCodeReplyResponse(markdown);
   if (!rich) return { sent: false, rich: false, blocks: 0, strategy: "no-code" };
   const blocks = rich.submessages.filter((s) => s.messageType === 5).length;
   try {
     if (typeof sock?.relayMessage !== "function") throw new Error("السوكت لا يدعم الرسائل الغنية");
-    const { proto, generateWAMessageFromContent } = await import("@whiskeysockets/baileys");
+    const { proto, generateWAMessageFromContent } = baileys || await import("@whiskeysockets/baileys");
     const content = proto.Message.create({ richResponseMessage: rich });
     const generated = generateWAMessageFromContent(jid, { richResponseMessage: rich }, {
       userJid: sock.user?.id,
       quoted: quoted || undefined,
     });
-    if (generated?.message && generated?.key?.id) {
-      await sock.relayMessage(jid, generated.message, { messageId: generated.key.id });
-      return { sent: true, rich: true, blocks, strategy: "rich" };
-    }
-    // بعض النسخ تحتاج الكائن الخام
-    await sock.relayMessage(jid, content ? { richResponseMessage: rich } : {}, {});
-    return { sent: true, rich: true, blocks, strategy: "rich-raw" };
+    const privateChat = /@(s\.whatsapp\.net|c\.us|lid)$/i.test(String(jid));
+    const built = generated?.message && generated?.key?.id;
+    const messageId = built ? generated.key.id : (privateChat ? randomBytes(10).toString('hex').toUpperCase() : undefined);
+    const watch = privateChat ? observeRelayAck(sock,messageId) : null;
+    try {
+      await sock.relayMessage(jid, built ? generated.message : (content ? { richResponseMessage: rich } : {}), messageId ? {messageId} : {});
+    } catch (error) { watch?.cancel(); throw error; }
+    const ack = watch ? await watch.result : {status:'unknown'};
+    if (ack.status === 'rejected') throw new Error(`WhatsApp rejected rich code${ack.code ? ` (${ack.code})` : ''}`);
+    return { sent:true, rich:true, blocks, strategy:built ? "rich" : "rich-raw", serverStatus:ack.status };
   } catch (err) {
     // لا نُسقط الرسالة: نص عادي فيه الكود كاملاً
     try {
