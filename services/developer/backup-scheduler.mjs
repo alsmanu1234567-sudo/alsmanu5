@@ -179,7 +179,7 @@ export async function runScheduledBackup({ backup, schedule } = {}) {
   try {
     pruned = await pruneOldBackups({ backup, repo: state.repo, dir: state.dir, branch: state.branch, keep: state.keep });
   } catch { }
-  return { ok: true, path: result.path, bytes: result.bytes, sha: result.sha, pruned, counts: result.counts };
+  return { ok: true, path: result.path, bytes: result.bytes, sha: result.sha, pruned, counts: result.counts, media: result.media || null };
 }
 
 /** يحذف أقدم النسخ حتى يبقى `keep` فقط */
@@ -228,8 +228,8 @@ export function startBackupScheduler({ backup, logger = null, now = Date.now, ti
       writeSchedule({
         ...state,
         lastRunAt: now(),
-        lastStatus: "نجحت",
-        lastError: "",
+        lastStatus: result.media?.warnings?.length ? "نجحت بتحذيرات" : "نجحت",
+        lastError: result.media?.warnings?.length ? `تحذير: ${result.media.warnings.join(" · ")}`.slice(0,300) : "",
         lastPath: result.path || "",
         lastBytes: result.bytes || 0,
         runs: (Number(state.runs) || 0) + 1,

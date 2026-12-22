@@ -136,7 +136,7 @@ export function createBackupService({
       if (!state.repo) throw Error("اختر المستودع أولاً في إعدادات النسخ التلقائي");
       const result = await runScheduledBackup({ backup: this, schedule: state });
       const nextRunAt = state.enabled ? computeNextRun(state, new Date()) : 0;
-      writeSchedule({ ...state, lastRunAt: Date.now(), lastStatus: "نجحت", lastError: "", lastPath: result.path, lastBytes: result.bytes, runs: (Number(state.runs) || 0) + 1, nextRunAt });
+      writeSchedule({ ...state, lastRunAt: Date.now(), lastStatus: result.media?.warnings?.length ? "نجحت بتحذيرات" : "نجحت", lastError: result.media?.warnings?.length ? `تحذير: ${result.media.warnings.join(" · ")}`.slice(0,300) : "", lastPath: result.path, lastBytes: result.bytes, runs: (Number(state.runs) || 0) + 1, nextRunAt });
       return result;
     },
 

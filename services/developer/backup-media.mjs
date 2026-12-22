@@ -26,7 +26,7 @@ function readOwned(root, requested, {allowRootSymlink=false} = {}) {
     actual=fs.realpathSync(resolved);
     st=fs.statSync(actual);
   } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') {
+    if (e.code === 'ENOENT') {
       const error=Error('ملف وسيط مفقود: '+path.basename(resolved));error.code='BACKUP_MEDIA_MISSING';throw error;
     }
     if (e.code === 'EACCES' || e.code === 'EPERM') throw Error('لا توجد صلاحية لقراءة ملف الوسيط: '+path.basename(resolved));
@@ -101,7 +101,16 @@ export function packBackupMedia(snapshot) {
       if (next.pictureFile) {
         const name=String(next.pictureFile);
         if (!/^[a-zA-Z0-9_-]+\.img$/.test(name)) throw Error('اسم صورة قناة غير صالح');
-        next.pictureFile=store(channelMediaRoot(),path.join(channelMediaRoot(),name),true);
+        try {
+          next.pictureFile=store(channelMediaRoot(),path.join(channelMediaRoot(),name),true);
+        } catch (error) {
+          if (error.code !== 'BACKUP_MEDIA_MISSING') throw error;
+          delete next.pictureFile;
+          // Do not restore a local URL whose backing file was not included.
+          if (typeof next.picture === 'string' && next.picture.startsWith('/api/fw/channel/image/')) delete next.picture;
+          warnings.push(`تُخطّيت صورة قناة مفقودة (${String(next.name || next.id || 'قناة').slice(0,120)}): ${name}`);
+          if (next.picture) warnings.push('صورة قناة برابط فقط؛ قد لا تبقى متاحة عند الاستعادة');
+        }
       } else if (next.picture) warnings.push('صورة قناة برابط فقط؛ قد لا تبقى متاحة عند الاستعادة');
       return next;
     });

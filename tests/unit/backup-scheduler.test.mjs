@@ -132,3 +132,22 @@ test('المجدول الحقيقي: يقرأ الإعدادات ويشغّل ا
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('المجدول يحفظ تحذيرات الصور المفقودة ولا يعرض النسخة كأنها بلا نقص', async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { startBackupScheduler, readSchedule, writeSchedule } = await import('../../services/developer/backup-scheduler.mjs');
+  const root=mkdtempSync(join(tmpdir(),'sched-warnings-'));mkdirSync(join(root,'bot-data'));
+  const before=process.env.BOT_BASE_DIR;process.env.BOT_BASE_DIR=root;
+  let scheduler;
+  try {
+    writeSchedule({enabled:true,repo:'owner/repo'});
+    const backup={githubPush:async (_id,args)=>({path:args.path,bytes:20,media:{warnings:['تُخطّيت صورة قناة مفقودة: a.img']}}),githubList:async()=>({files:[]})};
+    scheduler=startBackupScheduler({backup,tickMs:60000});
+    const result=await scheduler.runNow({manual:true});
+    assert.match(result.media.warnings[0],/a\.img/);
+    assert.equal(readSchedule().lastStatus,'نجحت بتحذيرات');
+    assert.match(readSchedule().lastError,/a\.img/);
+  } finally {scheduler?.stop();if(before===undefined)delete process.env.BOT_BASE_DIR;else process.env.BOT_BASE_DIR=before;rmSync(root,{recursive:true,force:true});}
+});
