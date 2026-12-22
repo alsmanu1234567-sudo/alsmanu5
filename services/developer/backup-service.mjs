@@ -5,6 +5,7 @@ import {
   AREAS, ALL_AREAS, buildSnapshot, restoreSnapshot, validateSnapshot, countSnapshot,
   backupFileName, MAX_SNAPSHOT_BYTES,
 } from "./settings-backup.mjs";
+import {packBackupMedia,hydrateBackupMedia} from './backup-media.mjs';
 import { pushBackup, pullBackup, listBackups, deleteBackup, validRepo, DEFAULT_BACKUP_DIR } from "./github-backup.mjs";
 import {
   readSchedule, writeSchedule, computeNextRun, describeSchedule, runScheduledBackup, pruneOldBackups,
@@ -40,7 +41,7 @@ export function createBackupService({
     return [...set];
   };
 
-  const snapshotFor = (areas) => buildSnapshot({
+  const snapshotFor = (areas, complete = false) => buildSnapshot({
     userIds: userIds(),
     getUser,
     getReplies,
@@ -50,14 +51,16 @@ export function createBackupService({
     getPersons,
     getOperational,
     areas: (areas && areas.length ? areas : ALL_AREAS),
+    complete,
   });
+  const completeSnapshotFor = areas => packBackupMedia(snapshotFor(areas, true));
 
   return {
     areas() { return Object.entries(AREAS).map(([id, label]) => ({ id, label })); },
 
     overview() {
       const ids = userIds();
-      const all = snapshotFor(ALL_AREAS);
+      const all = snapshotFor(ALL_AREAS, true);
       return {
         users: ids.length,
         areas: this.areas(),
@@ -71,7 +74,7 @@ export function createBackupService({
 
     /** ينشئ نسخة قابلة للتنزيل */
     snapshot(_uid, { areas } = {}) {
-      const snapshot = snapshotFor(areas);
+      const snapshot = completeSnapshotFor(areas);
       const check = validateSnapshot(snapshot);
       if (!check.ok) throw Error(check.errors.join(" · "));
       return { fileName: backupFileName(new Date()), counts: check.counts, areas: check.areas, snapshot };
@@ -81,7 +84,7 @@ export function createBackupService({
     restore(_uid, { snapshot, areas, mode = "merge", onlyExistingUsers = true } = {}) {
       const check = validateSnapshot(snapshot);
       if (!check.ok) throw Error(check.errors.join(" · "));
-      const report = restoreSnapshot(check.snapshot, {
+      const report = restoreSnapshot(hydrateBackupMedia(check.snapshot), {
         getUser, saveUser, getReplies, setReplies,
         importGuard: guardImport,
         importForwarding,
@@ -150,18 +153,18 @@ export function createBackupService({
 
     /** رفع نسخة إلى المستودع المختار */
     async githubPush(_uid, { repo, path, branch, areas, message } = {}) {
-      const snapshot = snapshotFor(areas);
+      const snapshot = completeSnapshotFor(areas);
       const check = validateSnapshot(snapshot);
       if (!check.ok) throw Error(check.errors.join(" · "));
       const result = await pushBackup({ github, repo: validRepo(repo), path, branch, snapshot, message });
-      return { ...result, counts: check.counts, areas: check.areas };
+      return { ...result, counts: check.counts, areas: check.areas, media: snapshot.mediaSummary };
     },
 
     /** جلب نسخة من المستودع المختار واستعادتها */
     async githubPull(_uid, { repo, path, branch, mode = "merge", areas, restore = true } = {}) {
       const pulled = await pullBackup({ github, repo, path, branch });
       if (!restore) return { ...pulled, restored: null };
-      const report = restoreSnapshot(pulled.snapshot, {
+      const report = restoreSnapshot(hydrateBackupMedia(pulled.snapshot), {
         getUser, saveUser, getReplies, setReplies,
         importGuard: guardImport,
         importForwarding,
@@ -182,7 +185,8 @@ export function createBackupService({
           `(${report.skippedUsers.slice(0, 3).join(" · ")}). أعد المحاولة بعد إضافة المستخدمين، أو استخدم الاستعادة الكاملة.`
         );
       }
-      return { ...pulled, restored: report };
+      const {snapshot, ...summary} = pulled;
+      return { ...summary, media: snapshot.mediaSummary || null, restored: report };
     },
 
     githubList(_uid, { repo, dir, branch } = {}) {

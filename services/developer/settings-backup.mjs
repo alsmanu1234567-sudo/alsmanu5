@@ -15,6 +15,8 @@ import { createHash } from "node:crypto";
 
 export const BACKUP_FORMAT = "fw-settings-backup";
 export const BACKUP_VERSION = 1;
+export const COMPLETE_BACKUP_VERSION = 2;
+export const MAX_COMPLETE_BACKUP_BYTES = 128 * 1024 * 1024;
 export const MAX_SNAPSHOT_BYTES = 800 * 1024;
 
 // [v8.87.0] توسيع التغطية: 8 أقسام ⇒ 16 (انظر backup-areas.mjs)
@@ -86,6 +88,24 @@ export function scrub(value, depth = 0) {
     return out;
   }
   return undefined;
+}
+
+// Full user-owned configuration without silent truncation. Session material and
+// API credentials are never included, even in a private backup.
+export function cloneComplete(value, depth = 0) {
+  if (depth > 64) throw Error('بيانات الإعدادات متداخلة أكثر من الحد الآمن');
+  if (value == null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (Array.isArray(value)) return value.map(item => cloneComplete(item, depth + 1));
+  if (typeof value !== 'object') return null;
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (['__proto__','prototype','constructor'].includes(key)) continue;
+    if (/credential|creds|session|password|passwd|private.?key|api.?key|nvidia.?key|authorization|secret|token|^(?:auth|otp|pin|cookie)$/i.test(key)) continue;
+    out[key] = cloneComplete(item, depth + 1);
+  }
+  return out;
 }
 
 function pick(source, fields) {
@@ -341,7 +361,7 @@ export function countSnapshot(snapshot) {
  * يبني النسخة.
  * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, getForwarding?:Function, getAutoJoin?:Function, getPersons?:Function, getOperational?:Function, areas?:string[]}} input
  */
-export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS } = {}) {
+export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS, complete = false } = {}) {
   const selected = new Set(areas.filter((area) => ALL_AREAS.includes(area)));
   const users = {};
   for (const rawId of userIds) {
@@ -352,11 +372,11 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
 
     if (selected.has("replies")) {
       const replies = typeof getReplies === "function" ? getReplies(userId) : [];
-      const clean = Array.isArray(replies) ? scrub(replies) : [];
+      const clean = Array.isArray(replies) ? (complete ? cloneComplete(replies) : scrub(replies)) : [];
       if (clean.length) row.replies = clean;
     }
     if (selected.has("messages")) {
-      const messages = pick(user, USER_FIELDS.messages);
+      const messages = complete ? Object.fromEntries(USER_FIELDS.messages.filter(k => user[k] !== undefined).map(k => [k, cloneComplete(user[k])])) : pick(user, USER_FIELDS.messages);
       if (Object.keys(messages).length) row.messages = messages;
     }
     if (selected.has("ai")) {
@@ -369,11 +389,19 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
     }
     if (selected.has("groupGuard")) {
       const guard = typeof getGuard === "function" ? getGuard(userId) : null;
-      if (guard && typeof guard === "object" && Object.keys(guard).length) row.groupGuard = scrub(guard);
+      if (guard && typeof guard === "object" && Object.keys(guard).length) row.groupGuard = complete ? cloneComplete(guard) : scrub(guard);
     }
     if (selected.has("forwarding")) {
       const configured = typeof getForwarding === "function" ? getForwarding(userId) : null;
-      const portable = portableForwarding(configured);
+      const portable = complete && configured ? cloneComplete(configured) : portableForwarding(configured);
+      if (complete && portable) {
+        for (const rule of portable.rules || []) {
+          if (rule.sourceNumber || rule.needsNumberBinding) { rule.enabled = false; rule.needsNumberBinding = true; }
+          delete rule.sourceNumber;
+          delete rule.ownerUid;
+        }
+        for (const chat of [...(portable.groups || []), ...(portable.channels || [])]) { delete chat.phoneNumber; delete chat.ownerUid; }
+      }
       if (portable) row.forwarding = portable;
     }
     if (selected.has("autoJoin")) {
@@ -407,7 +435,7 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
   }
   const snapshot = {
     format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
+    version: complete ? COMPLETE_BACKUP_VERSION : BACKUP_VERSION,
     createdAt: new Date().toISOString(),
     areas: [...selected],
     counts: { users: Object.keys(users).length },
@@ -434,10 +462,11 @@ export function validateSnapshot(raw) {
   }
   if (!snapshot || typeof snapshot !== "object") return { ok: false, errors: ["النسخة فارغة أو غير صالحة"], snapshot: null };
   if (snapshot.format !== BACKUP_FORMAT) errors.push("الملف ليس نسخة إعدادات من هذا البوت");
-  if (Number(snapshot.version) !== BACKUP_VERSION) errors.push(`إصدار النسخة غير مدعوم (${snapshot.version})`);
+  if (![BACKUP_VERSION, COMPLETE_BACKUP_VERSION].includes(Number(snapshot.version))) errors.push(`إصدار النسخة غير مدعوم (${snapshot.version})`);
   if (!snapshot.users || typeof snapshot.users !== "object" || Array.isArray(snapshot.users)) errors.push("لا توجد بيانات مستخدمين");
   const bytes = Buffer.byteLength(JSON.stringify(snapshot));
-  if (bytes > MAX_SNAPSHOT_BYTES * 4) errors.push("حجم النسخة كبير جداً");
+  if (bytes > (Number(snapshot.version) === COMPLETE_BACKUP_VERSION ? MAX_COMPLETE_BACKUP_BYTES : MAX_SNAPSHOT_BYTES * 4)) errors.push("حجم النسخة كبير جداً");
+  if (Number(snapshot.version) === COMPLETE_BACKUP_VERSION && snapshot.checksum !== checksum(snapshot)) errors.push("بصمة النسخة غير مطابقة؛ لم تتم الاستعادة");
   const requested = Array.isArray(snapshot.areas) ? snapshot.areas.filter((a) => ALL_AREAS.includes(a)) : [];
   if (!requested.length) errors.push("لا توجد أقسام صالحة في النسخة");
   if (errors.length) return { ok: false, errors, snapshot: null };
@@ -502,7 +531,7 @@ export function restoreSnapshot(snapshot, {
     }
     try {
       if (Array.isArray(row.replies) && typeof setReplies === "function") {
-        const replies = scrub(row.replies);
+        const replies = Number(snapshot.version) === COMPLETE_BACKUP_VERSION ? cloneComplete(row.replies) : scrub(row.replies);
         if (mode === "replace") setReplies(userId, replies);
         else {
           const current = typeof getReplies === "function" ? getReplies(userId) : [];
@@ -536,7 +565,7 @@ export function restoreSnapshot(snapshot, {
         report.groups += Number(result?.applied) || 0;
       }
       if (row.forwarding && typeof importForwarding === "function") {
-        const result = importForwarding(userId, scrub(row.forwarding), { replace: mode === "replace" });
+        const result = importForwarding(userId, Number(snapshot.version) === COMPLETE_BACKUP_VERSION ? cloneComplete(row.forwarding) : scrub(row.forwarding), { replace: mode === "replace" });
         report.forwarding += Number(result?.rules || result?.applied || 0);
       }
       if (row.autoJoin) {
@@ -655,7 +684,7 @@ export function mergeReplies(current = [], incoming = []) {
     seen.add(k);
     merged.push(reply);
   }
-  return merged.slice(0, 500);
+  return merged;
 }
 
 /** اسم ملف افتراضي للنسخة */

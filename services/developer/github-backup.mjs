@@ -5,7 +5,8 @@
 //   github.fetch(path, options) ← ghFetch
 //   github.repos()              ← قائمة المستودعات
 // لا يكتب أي أسرار في النسخة، ويحصر الكتابة في مجلد `backups/` افتراضياً.
-import { validateSnapshot, MAX_SNAPSHOT_BYTES } from "./settings-backup.mjs";
+import { validateSnapshot, MAX_SNAPSHOT_BYTES, MAX_COMPLETE_BACKUP_BYTES } from "./settings-backup.mjs";
+import {pushChunked,pullChunked} from './github-chunked-backup.mjs';
 
 export const DEFAULT_BACKUP_DIR = "backups";
 export const MAX_GITHUB_BYTES = 900 * 1024;
@@ -55,7 +56,13 @@ export async function pushBackup({ github, repo, path, branch, snapshot, message
 
   const content = JSON.stringify(snapshot, null, 1);
   const bytes = Buffer.byteLength(content);
-  if (bytes > MAX_GITHUB_BYTES || bytes > MAX_SNAPSHOT_BYTES * 4) {
+  let metadata = null;
+  if (Number(snapshot.version) === 2) {
+    metadata = await github.fetch(`/repos/${fullRepo}`);
+    if (metadata?.private !== true) throw Error('النسخة تحتوي بيانات المستخدمين ومرفقاتهم؛ اختر مستودع GitHub خاصاً');
+    if (bytes > MAX_COMPLETE_BACKUP_BYTES) throw Error('النسخة تتجاوز الحد 128MB');
+    if (bytes > MAX_GITHUB_BYTES) return pushChunked({github,repo:fullRepo,target,branch:ref,content,message,metadata});
+  } else if (bytes > MAX_GITHUB_BYTES || bytes > MAX_SNAPSHOT_BYTES * 4) {
     throw Error(`النسخة كبيرة (${Math.round(bytes / 1024)}KB) — قلّل الأقسام أو أزل بعض المستخدمين ثم أعد المحاولة`);
   }
 
@@ -101,9 +108,13 @@ export async function pullBackup({ github, repo, path, branch } = {}) {
   if (Number(data.size) > MAX_GITHUB_BYTES) throw Error("الملف أكبر من الحد المسموح");
   if (data.encoding !== "base64" || typeof data.content !== "string") throw Error("صيغة محتوى الملف غير مدعومة");
 
-  const text = Buffer.from(String(data.content).replace(/\s+/g, ""), "base64").toString("utf8");
+  let text = Buffer.from(String(data.content).replace(/\s+/g, ""), "base64").toString("utf8");
   let parsed;
   try { parsed = JSON.parse(text); } catch { throw Error("الملف ليس JSON صالحاً"); }
+  if (parsed?.format === 'fw-settings-chunked') {
+    text = await pullChunked({github,repo:fullRepo,target,manifest:parsed});
+    try { parsed = JSON.parse(text); } catch { throw Error('محتوى أجزاء النسخة ليس JSON صالحاً'); }
+  }
   const check = validateSnapshot(parsed);
   if (!check.ok) throw Error(check.errors.join(" · "));
   return { snapshot: check.snapshot, areas: check.areas, counts: check.counts, meta: { repo: fullRepo, path: target, sha: data.sha, size: Number(data.size) || text.length } };

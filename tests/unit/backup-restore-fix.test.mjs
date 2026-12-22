@@ -54,7 +54,7 @@ test("⑤ الحذف يطلب تأكيداً صريحاً في الواجهة", 
 
 test("⑥ الحذف يتحقق من sha (لا حذف عشوائي)", () => {
   const at = gh.indexOf("export async function deleteBackup");
-  const block = gh.slice(at, at + 700);
+  const block = gh.slice(at, gh.indexOf("\n}", at) + 2);
   assert.match(block, /\^\[a-f0-9\]\{40\}\$/, "sha إلزامي (40 خانة hex)");
   assert.match(block, /sha\) غير صالح|sha.*غير صالح/, "رسالة رفض واضحة");
 });

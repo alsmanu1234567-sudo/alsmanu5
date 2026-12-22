@@ -262,8 +262,9 @@ function saveRules(rules) {
       }
     }
   } catch { }
-  _atomicWrite(RULES_FILE, JSON.stringify(next, null, 2));
+  const saved = _atomicWrite(RULES_FILE, JSON.stringify(next, null, 2));
   _cacheInvalidate();
+  return saved;
 }
 function loadChats() {
   const main = _readChatsFile(CHATS_FILE);
@@ -279,10 +280,11 @@ function loadChats() {
 }
 function saveChats(chats) {
   const text = JSON.stringify(chats, null, 2);
-  _atomicWrite(CHATS_FILE, text);
+  const saved = _atomicWrite(CHATS_FILE, text);
   // نسخة احتياطية دائماً ⇒ تلف الملف لم يعد يعني فقدان القنوات
   try { _atomicWrite(_chatsBackupFile(), text); } catch { }
   _cacheInvalidate();
+  return saved;
 }
 
 // [FIX-PER-USER] ترحيل البيانات القديمة (بلا ownerUid) إلى المطوّر — مرة واحدة
@@ -4228,7 +4230,10 @@ export function importForwarding(uid, data, { replace = false } = {}) {
     haveRule.add(id);
     out.rules++;
   }
-  if (out.rules || replace) saveRules(rules);
+  if (replace) {
+    if (!_atomicWrite(RULES_FILE, JSON.stringify(rules, null, 2))) throw Error("تعذر حفظ قواعد التحويل المستعادة");
+    _cacheInvalidate();
+  } else if (out.rules && !saveRules(rules)) throw Error("تعذر حفظ قواعد التحويل المستعادة");
 
   // ── المجموعات والقنوات المعروفة (لاختيارها في الواجهة) ──
   if (inGroups.length || inChannels.length || replace) {
@@ -4256,12 +4261,22 @@ export function importForwarding(uid, data, { replace = false } = {}) {
     for (const c of inChannels) {
       if (!c || !c.id) continue;
       const key = `${uid}|${c.id}`;
-      if (haveChan.has(key)) continue;
-      chats.channels.push({ id: String(c.id), name: String(c.name || c.id), ownerUid: uid });
+      const safe = { id:String(c.id), name:String(c.name || c.id), ownerUid:uid };
+      for (const field of ["picture", "pictureFile", "description", "inviteCode", "slug", "channelKey"]) {
+        if (typeof c[field] === "string") safe[field] = c[field];
+      }
+      for (const field of ["subscribers", "followers"]) if (Number.isFinite(Number(c[field]))) safe[field] = Number(c[field]);
+      if (c.phoneNumber) safe.phoneNumber = normalizePhone(c.phoneNumber);
+      if (haveChan.has(key)) {
+        const old=chats.channels.find(x=>String(x.ownerUid)===uid && String(x.id)===String(c.id));
+        if (old) for (const [k,v] of Object.entries(safe)) if (old[k] == null || old[k] === "") old[k]=v;
+        continue;
+      }
+      chats.channels.push(safe);
       haveChan.add(key);
       out.channels++;
     }
-    saveChats(chats);
+    if (!saveChats(chats)) throw Error("تعذر حفظ القنوات والمجموعات المستعادة");
   }
   return out;
 }

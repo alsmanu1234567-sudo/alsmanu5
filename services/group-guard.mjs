@@ -365,7 +365,7 @@ const BACKUP_CONFIG_KEYS = [
   "enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "contactGuard", "cardImages", "cardsOff", "deleteMax", "audioGuard", "buttonGuard", "reactionGuard", "reactionEmojis", "reactionKickSec",
   "kickOnLimit", "floodGuard", "repeatGuard", "autoReKick", "dailyReport",
   "maxWarnings", "stickerWarnEvery", "kickDelaySec", "floodCount", "floodWindowSec",
-  "dailyReportHour", "words", "blockedDomains", "allowedDomains",
+  "dailyReportHour", "words", "wordPresets", "blockedDomains", "allowedDomains",
   "welcome", "goodbye", "quiet", "cards",
 ];
 

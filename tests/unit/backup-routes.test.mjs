@@ -27,6 +27,7 @@ function harness() {
       hasToken: () => true,
       repos: () => [{ full_name: 'owner/repo', private: false, default_branch: 'main' }],
       fetch: async (path, opts = {}) => {
+        if (path === '/repos/owner/repo' && !opts.method) return { private: true, default_branch: 'main' };
         if (!opts.method) return { sha: 'a'.repeat(40), type: 'file' };
         return { content: { sha: 'b'.repeat(40), html_url: 'https://github.com/owner/repo/blob/main/backups/x.json' }, commit: { branch: 'main' } };
       },

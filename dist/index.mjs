@@ -125057,7 +125057,7 @@ function getUserReplies(userId) {
 }
 // [SETTINGS-BACKUP] كتابة قائمة الردود كاملة عند استعادة نسخة احتياطية
 function setUserReplies(userId, replies) {
-  const list = Array.isArray(replies) ? replies.slice(0, 500) : [];
+  const list = Array.isArray(replies) ? replies : [];
   inMemoryDB.autoReplies.set(String(userId), list);
   persistReplies();
   return list.length;
@@ -335724,7 +335724,7 @@ try {
   init_channel_guard();
   const adminService=createAdminService({getAllUsers,saveUser,addPoints,workerManager,inMemoryDB,tiers:TIER_MAX_NUMBERS,tierNames:TIER_NAMES,tierCosts:TIER_COSTS,getDynamicPrice,setDynamicPrice,getBot:()=>bot,channelGuard:{get:getGuardConfig,enabled:setGuardEnabled,add:addGuardChannel,remove:removeGuardChannel,message:setGuardMessage}});
   let _fwModRef = null;
-  const _fwModLazy = () => _fwModRef;
+  const _fwModLazy = () => { if (!_fwModRef) throw Error("قسم التحويلات غير متاح؛ لم تكتمل عملية النسخ"); return _fwModRef; };
   try { _fwModRef = await import("./forward.mjs"); } catch { }
   const { createUserActivity } = await import("../services/developer/user-activity.mjs");
   const userActivity = createUserActivity({
@@ -335752,8 +335752,8 @@ try {
     guardUsers: listGuardUserIds,
     // [FIX-BACKUP v8.92.2] الوصلة المفقودة: بدونهما كان القسم «تحويلات»
     // يُحذف من كل نسخة احتياطية وتُستعاد فارغة (القيم الافتراضية في backup-service).
-    getForwarding: (uid) => { try { return _fwModLazy().exportForwarding(uid); } catch { return null; } },
-    importForwarding: (uid, data, opts) => { try { return _fwModLazy().importForwarding(uid, data, opts); } catch { return { rules: 0 }; } },
+    getForwarding: (uid) => _fwModLazy().exportForwarding(uid),
+    importForwarding: (uid, data, opts) => _fwModLazy().importForwarding(uid, data, opts),
     // [FIX-BACKUP v8.92.2] نفس عطل التحويلات: `operational` (إعدادات الأشخاص
     // وإحصاءات الحزم وقوائم جهات الاتصال المخصّصة) كانت **تُحذف من النسخة**
     // لأن getOperational لم يكن مُمرَّراً ⇒ يُفقد عند الاستعادة بصمت.
