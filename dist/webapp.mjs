@@ -106,7 +106,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
+export function registerWebApp(app, { scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -648,6 +648,13 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/ai/memory/clear',parseJson,guard(async uid=>aiWeb().clear(uid)));
   app.post('/api/ai/meta',parseJson,guard(async(uid,req)=>aiWeb().metaAi(uid,!!req.body?.enabled)));
   app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
+
+  const schedule = () => { if (!scheduleService) throw Error('خدمة الجدولة غير جاهزة'); return scheduleService; };
+  app.get('/schedule-web.js',(_req,res)=>{ servePublicJs(res, 'schedule-web.js'); });
+  app.get('/api/schedule/overview',guard(async uid=>schedule().overview(uid)));
+  app.post('/api/schedule/save',parseJson,guard(async(uid,req)=>schedule().save(uid,req.body||{})));
+  app.post('/api/schedule/pause',parseJson,guard(async(uid,req)=>schedule().pause(uid,req.body?.id)));
+  app.post('/api/schedule/delete',parseJson,guard(async(uid,req)=>schedule().remove(uid,req.body?.id)));
 
   const reply = () => { if (!replyService) throw new Error('خدمة الردود غير جاهزة'); return replyService; };
   app.get('/auto-replies.js',(_req,res)=>{ servePublicJs(res, 'auto-replies.js'); });
@@ -2235,6 +2242,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
+<script defer src="/schedule-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/number-info-web.js?v=8.94.2"></script>
 <script defer src="/my-msgs-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
@@ -2393,6 +2401,7 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="groups">👥 المجموعات</button>
   <button class="tab" data-tab="chats">💬 الشات</button>
   <button class="tab" data-tab="replies">💬 الردود</button>
+  <button class="tab" data-tab="schedule">⏰ الجدولة</button>
   <button class="tab" data-tab="ai">✦ الذكاء</button>
   <button class="tab" data-tab="messages">💬 الرسائل</button>
   <button class="tab" data-tab="mymsgs">📨 رسائلي</button>
@@ -2685,14 +2694,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "schedule", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="chats" ? "ابحث باسم الشخص أو رقمه…" : TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
-    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
+    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="schedule" ? "الجدولة والمواعيد" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="chats" ? "💬 الشات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="schedule" ? "⏰ جدولة الرسائل " : TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="chats" ? "💬 الشات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -2735,6 +2744,7 @@ function render(){
   if (TAB === "dashboard") return renderDashboard(v);
   if (TAB === "rules") return renderRules(v);
   if (TAB === "channels") return renderChannels(v);
+  if (TAB === "schedule") return window.ScheduleUI ? window.ScheduleUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل الجدولة…</div>');
   if (TAB === "messages") return window.MessagesUI ? window.MessagesUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل الرسائل…</div>');
   if (TAB === "mymsgs") return window.MyMsgsUI ? window.MyMsgsUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل رسائلي…</div>');
   if (TAB === "ai") return window.AiUI ? window.AiUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الذكاء…</div>');
@@ -2747,7 +2757,7 @@ function render(){
 
 function renderDashboard(v){
  const active=ST.rules.filter(r=>r.isActive!==false && r.enabled!==false).length;
- const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات',ST.groups.length+' مجموعة'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
+ const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات',ST.groups.length+' مجموعة'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['schedule','⏰ الجدولة','رسائل وردود مجدولة'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
  const q=Q.trim().toLowerCase(), visible=entries.filter(x=>!q||x.slice(1).join(' ').toLowerCase().includes(q));
  v.innerHTML='<div class="msg-hero"><div><h2>لوحة التحكم</h2><p>حالة واتساب: '+(ST.waConnected?'متصل':'غير متصل')+' · ملخص البيانات المحمّلة</p></div><button class="btn btn-s" onclick="load()">↻ تحديث</button></div><div class="msg-grid">'+visible.map(x=>'<button type="button" class="msg-panel dash-card" data-go="'+x[0]+'"><strong>'+esc(x[1])+'</strong><small>'+esc(x[2])+'</small></button>').join('')+'</div>'+(visible.length?'':'<div class="empty">لا توجد أقسام مطابقة</div>');
  v.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>{Q='';document.getElementById('srchIn').value='';selectTab(button.dataset.go)}));

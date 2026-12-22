@@ -297735,7 +297735,7 @@ function registerMessageHandler(sock, userId) {
       } // ordinary ingress only; manual tests do not create a fake chat entry
       const isGroup = jid.endsWith("@g.us");
       // [MEMBERS-COUNTS] عدّ رسائل كل عضو داخل المجموعة (لقائمة الأعضاء في إعدادات المجموعة)
-      if (isGroup && !msg.key.fromMe) {
+      if (isGroup && !msg.key.fromMe && !directTest) {
         try { _recordGroupMemberMessage(userId, jid, msg.key.participant || msg.key.participantAlt || ""); } catch { }
       }
       const cacheKey = `${userId}:${jid}`;
@@ -330337,7 +330337,12 @@ async function handleBridgeCallback(bot2, chatId, userId, data) { _bridgeMod.set
 // src/bot/features/schedule/index.ts — فُصِل في dist/schedule.mjs [PATCH_SCHEDULE_SPLIT_APPLIED]
 async function handleScheduleCallback(bot2, chatId, userId, data) { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard }); return _scheduleMod.handleScheduleCallback(bot2, chatId, userId, data); }
 // [SCHED-FIX] تهيئة deps للجدولة + معالج النص وحلقة الإرسال
-function _initScheduleDeps() { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard }); }
+function _initScheduleDeps() { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard, getUserReplies,
+  sendScheduledReply: async ({sock,userId,recipient,reply,item}) => {
+    const {dispatchScheduledReply}=await import("../services/scheduled-reply-dispatch.mjs");
+    return dispatchScheduledReply({sock,userId,recipient,reply,item,findDispatcher:s=>_replyDiagnosticDispatchers.get(s)});
+  },
+}); }
 // src/bot/features/reports/index.ts — فُصِل في dist/reports.mjs [PATCH_REPORTS_SPLIT_APPLIED]
 init_database();
 init_state();
@@ -335796,6 +335801,7 @@ try {
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
   const { registerWebApp } = await import("./webapp.mjs");
   const { createAutoReplyWebService } = await import("./auto-reply-web.mjs");
+  const { createScheduleWebService } = await import("../services/schedule-web.mjs");
   const { createAiWebService } = await import("./ai-web.mjs");
   const { createMyMsgsWebService } = await import("./my-msgs-web.mjs");
   const { createMessagesWebService } = await import("../services/messages-settings.mjs");
@@ -335830,7 +335836,7 @@ try {
     await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
     return result;
   };
-  registerWebApp(app, { sessionBridge: {
+  registerWebApp(app, { scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies}), sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
       // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
       // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار

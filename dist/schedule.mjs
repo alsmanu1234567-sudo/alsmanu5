@@ -1,7 +1,17 @@
 
 // [SCHED-FIX-V2] العثور على أي سوكت متصل للمستخدم — يدعم مفاتيح الأرقام المتعددة userId_+phone
-function _findSock(inMemoryDB, userId) {
+function _findSock(inMemoryDB, userId, sourceNumber = "") {
   if (!inMemoryDB?.sessions) return null;
+  const wanted = String(sourceNumber || "").replace(/\D/g, "");
+  if (wanted) {
+    for (const [k, entry] of inMemoryDB.sessions.entries()) {
+      if (String(k)!==String(userId) && String(k)!==`sess_${userId}` && !String(k).startsWith(`${userId}_`)) continue;
+      const sock=entry?.sock || entry;
+      const actual=String(sock?.user?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+      if (actual===wanted && typeof sock?.sendMessage==='function') return sock;
+    }
+    return null;
+  }
   const direct = inMemoryDB.sessions.get(userId) || inMemoryDB.sessions.get(`sess_${userId}`);
   if (direct?.sendMessage) return direct;
   if (direct?.sock?.sendMessage) return direct.sock;
@@ -522,7 +532,7 @@ export async function processDueSchedules(bot2, now = Date.now()) {
         if (item?.status !== "pending") continue;
         const dueAt = typeof item.sendAt === "number" ? item.sendAt : new Date(item.sendAt).getTime();
         if (!Number.isFinite(dueAt) || dueAt > now) continue;
-        const sock = _findSock(inMemoryDB, userId);
+        const sock = _findSock(inMemoryDB, userId, item.sourceNumber);
         if (!sock?.sendMessage) {
           item._retries = (Number(item._retries) || 0) + 1;
           if (item._retries > 12) {
@@ -537,6 +547,13 @@ export async function processDueSchedules(bot2, now = Date.now()) {
         }
 
         try {
+          // Web jobs bind a specific sender. Persist the in-flight state so a
+          // concurrent edit/delete cannot recreate a job while it is sending.
+          if (item.sourceNumber) {
+            item.status = "sending";
+            item.startedAt = now;
+            saveUser?.(userId, { scheduledMessages: list });
+          }
           const recipients = _itemRecipients(item);
           if (!recipients.length) throw new Error("لا يوجد مستلم صالح");
           const deliveredRecipients = new Set(Array.isArray(item.deliveredRecipients) ? item.deliveredRecipients : []);
@@ -546,7 +563,12 @@ export async function processDueSchedules(bot2, now = Date.now()) {
             const message = item.templateVariables
               ? _templateVariables(item.message || "", item, recipient, now)
               : String(item.message || "");
-            await sock.sendMessage(recipient, { text: message });
+            if (item.kind === "reply") {
+              const reply = typeof _deps.getUserReplies === "function" ? (_deps.getUserReplies(userId) || []).find(r => String(r.id) === String(item.replyId)) : null;
+              if (!reply) throw Error("الرد المجدول غير موجود؛ اختره من جديد");
+              if (typeof _deps.sendScheduledReply !== "function") throw Error("محرك إرسال الرد المجدول غير جاهز");
+              await _deps.sendScheduledReply({sock,userId,recipient,reply,item});
+            } else await sock.sendMessage(recipient, { text: message });
             deliveredRecipients.add(recipient);
             if (recipients.length > 1) {
               item.deliveredRecipients = [...deliveredRecipients];
@@ -572,6 +594,7 @@ export async function processDueSchedules(bot2, now = Date.now()) {
               item.failedAt = now;
               } else {
                 item.sendAt = next;
+                item.status = "pending";
                 item.lastSentAt = now;
                 item.lastError = null;
                 item._retries = 0;
@@ -607,8 +630,24 @@ export async function processDueSchedules(bot2, now = Date.now()) {
   }
 }
 
+export function recoverInterruptedSchedules() {
+  const {getAllUsers,getUser,saveUser}=_deps;
+  if(typeof getAllUsers!=="function" || typeof saveUser!=="function")return;
+  for(const entry of getAllUsers() || []) {
+    const uid=String(entry?.telegramId || "");if(!uid)continue;
+    const user=typeof getUser==='function'?getUser(uid):entry;
+    const list=Array.isArray(user?.scheduledMessages)?user.scheduledMessages:[];
+    let changed=false;
+    for(const item of list) if(item?.status==='sending' && item.sourceNumber) {
+      item.status='failed';item.error='انقطع التنفيذ؛ قد تكون الرسالة أُرسلت. تحقق قبل إعادة الجدولة';changed=true;
+    }
+    if(changed)saveUser(uid,{scheduledMessages:list});
+  }
+}
+
 export function startScheduleLoop(bot2) {
   if (_loopTimer) return;
+  recoverInterruptedSchedules();
   const runScheduleTick = () => processDueSchedules(bot2).catch(() => {});
   _loopTimer = setInterval(runScheduleTick, 5000);
   _loopTimer.unref?.();
