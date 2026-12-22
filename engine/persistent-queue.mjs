@@ -54,6 +54,9 @@ const LIMITS = {
   // إعادة المحاولة
   maxAttempts: Number(process.env.WA_Q_MAX_ATTEMPTS) || 3,
   retryBaseMs: Number(process.env.WA_Q_RETRY_BASE_MS) || 500,
+  // A missing original socket may never return: keep the task on disk but
+  // avoid retrying it four times per second forever.
+  orphanRetryMs: Math.max(1000, Math.min(300000, Number(process.env.WA_Q_ORPHAN_RETRY_MS) || 30000)),
   // كم مرة نحاول كتابة spool قبل الاستسلام (لا ندّعي النجاح)
   spoolRetries: 3,
 };
@@ -122,6 +125,7 @@ export class PersistentQueue {
       scaleUps: 0,
       totalWaitMs: 0,
       totalRunMs: 0,
+      totalBackoffMs: 0,
       maxQueueDepth: 0,
       lastErrorAt: 0,
       lastErrorMsg: null,
@@ -344,7 +348,9 @@ export class PersistentQueue {
         } catch { allow = true; }
         if (allow && !this._stopped) {
           this.stats.retried++;
-          const delay = LIMITS.retryBaseMs * Math.pow(2, item.attempts - 1);
+          const delay = item._lastError?._retryLater
+            ? LIMITS.orphanRetryMs
+            : LIMITS.retryBaseMs * Math.pow(2, item.attempts - 1);
           this.stats.totalBackoffMs += delay;
           await new Promise((r) => {
             const t = setTimeout(r, delay);

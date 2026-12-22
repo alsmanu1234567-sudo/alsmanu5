@@ -24,6 +24,7 @@ import {deleteSentMessages} from '../services/fast-message-delete.mjs';
 import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isMessageProcessingPaused,getProcessingDiagnostics,clearMessageCutoff} from '../engine/message-cutoff.mjs';
 import {evaluateIncoming} from '../services/messages-settings.mjs';
 import {recordReplyTrace, listReplyTrace, testSavedReply} from '../services/developer/reply-diagnostics.mjs';
+import {scheduleConflict401} from '../services/wa-conflict-recovery.mjs';
 import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, sendTemplateAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { wantsTemplateLayout } from '../services/button-template.mjs';
@@ -295243,6 +295244,25 @@ function _sockIsStale(sessKey, sock) {
   return !!(cur?.sock && cur.sock !== sock);
 }
 
+function _handleConflict401(cur, sessKey, userId, chatId, error, reconnect) {
+  const plan = scheduleConflict401({
+    session:cur, error,
+    isCurrent:()=>sessions.get(sessKey) === cur && !_isCancelledKey(sessKey),
+    reconnect,
+    notify:()=>botRef && chatId ? botRef.sendMessage(chatId,
+      "⚠️ تكرر تعارض اتصال واتساب بعد عدة محاولات، لذلك أوقفنا المحاولة التلقائية مؤقتاً دون حذف الجلسة. افحص الأجهزة المرتبطة وأعد الربط عند الحاجة.").catch(()=>{}) : null,
+  });
+  if (!plan.handled) return false;
+  sessions.set(sessKey,cur);
+  if (plan.paused) {
+    workerManager.setWorkerStatus(userId, "stopped");
+    try { logger.warn({ userId, sessKey }, "[WA] تعارض 401 متكرر — توقفت المحاولات وحُفظت الجلسة"); } catch { }
+  } else {
+    try { logger.warn({ userId, sessKey, attempt:plan.attempt, delay:plan.delayMs }, "[WA] تعارض 401 في جلسة متصلة سابقاً — محاولة آمنة مؤجلة"); } catch { }
+  }
+  return true;
+}
+
 async function _connectQr(sessKey, chatId, userId) {
   userId = userId || _userIdFromSessKey(sessKey); // [MULTI-NUM] المعرّف الحقيق�� لتيليجرام
   const s = sessions.get(sessKey);
@@ -295367,6 +295387,8 @@ async function _connectQr(sessKey, chatId, userId) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
         logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "QR connection closed");
+        if (_handleConflict401(cur, sessKey, userId, chatId, lastDisconnect?.error,
+          () => _connectQr(sessKey, chatId, userId))) return;
         if (statusCode === DR.loggedOut || statusCode === 401) {
           // [FIX_8H_SESSION] لا نحذف ملفات الجلسة فوراً — نحفظها ونُخطر المستخدم
           // عند إعادة الاتصال ستُستخدم الملفات المحفوظة أولاً، فإن فشلت يعاد الربط يدوياً
@@ -296248,6 +296270,8 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         workerManager.setWhatsAppConnected(userId, false);
         logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "Pairing connection closed");
+        if (_handleConflict401(cur, sessKey, userId, chatId, lastDisconnect?.error,
+          () => _connectPairing(sessKey, chatId, cleanPhone, false, userId))) return;
         if (statusCode === 401 || statusCode === 403) {
           const _pairRejectStatus = Number(statusCode || 401);
           const _pairRejectRaw = String(lastDisconnect?.error?.message || "").slice(0, 180);
@@ -296944,6 +296968,8 @@ async function _waSupervisorTick() {
   const now = Date.now();
   for (const [key, st0] of [...sessions.entries()]) {
     if (!st0 || st0.cancelled) continue;
+    // Respect a pending bounded conflict retry or an exhausted retry budget.
+    if (st0.autoReconnectPaused || Number(st0.nextAutoReconnectAt || 0) > now) continue;
     if (_isCancelledKey(key)) { sessions.delete(key); continue; } // [FIX-CANCEL-RESURRECT]
     const ready = st0.sock?.ws?.readyState;
     // [WA-ALIVE-FIX] «open» المسجّل من connection.update هو الحقيقة، وليس readyState
