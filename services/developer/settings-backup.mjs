@@ -363,6 +363,9 @@ export function countSnapshot(snapshot) {
  */
 export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS, complete = false } = {}) {
   const selected = new Set(areas.filter((area) => ALL_AREAS.includes(area)));
+  // Scheduled jobs may refer to saved replies, so include their backing rules
+  // (and media) whenever the complete scheduled section is selected.
+  if (complete && selected.has("scheduled")) selected.add("replies");
   const users = {};
   for (const rawId of userIds) {
     const userId = String(rawId);
@@ -427,6 +430,7 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
       .filter((a) => selected.has(a));
     if (_extraWanted.length) {
       const extra = buildExtraRow(user);
+      if (complete && selected.has("scheduled") && Array.isArray(user.scheduledMessages) && user.scheduledMessages.length) extra.scheduled = cloneComplete(user.scheduledMessages);
       for (const area of _extraWanted) {
         if (extra[area] != null) row[area] = extra[area];
       }
@@ -633,10 +637,22 @@ export function restoreSnapshot(snapshot, {
           return [...base, ...inc.filter((x) => !seen.has(key(x)))];
         };
         if (Array.isArray(row.scheduled)) {
-          _extraPatch.scheduledMessages = mode === "replace"
-            ? row.scheduled
-            : _mergeArr(user?.scheduledMessages, row.scheduled);
-          report.scheduled = (report.scheduled || 0) + row.scheduled.length;
+          const complete = Number(snapshot.version) === COMPLETE_BACKUP_VERSION;
+          // Never fire restored pending jobs automatically: the account, target
+          // or time may have changed while the backup was elsewhere.
+          const restored = complete ? cloneComplete(row.scheduled).map(item => {
+            if (item && typeof item === "object" && ["pending", "sending"].includes(item.status)) {
+              return { ...item, status: "paused", restoreNotice: "راجع المستلم والوقت والرقم قبل إعادة التفعيل" };
+            }
+            return item;
+          }) : row.scheduled;
+          if (mode === "replace") _extraPatch.scheduledMessages = restored;
+          else if (complete) {
+            const current = Array.isArray(user?.scheduledMessages) ? user.scheduledMessages : [];
+            const ids = new Set(current.map(item => String(item?.id || "")).filter(Boolean));
+            _extraPatch.scheduledMessages = [...current, ...restored.filter(item => !item?.id || !ids.has(String(item.id)))];
+          } else _extraPatch.scheduledMessages = _mergeArr(user?.scheduledMessages, restored);
+          report.scheduled = (report.scheduled || 0) + restored.length;
         }
         if (row.prices && typeof row.prices === "object") {
           _extraPatch.dynamicPrices = mode === "replace"
