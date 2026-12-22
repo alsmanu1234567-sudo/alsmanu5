@@ -2588,12 +2588,14 @@ async function load(){
       (ST.waConnected ? "واتساب متصل" : "واتساب غير متصل") +
       " · " + ST.rules.length + " قاعدة · " + ST.channels.length + " قناة · " + ST.groups.length + " مجموعة";
     // لا نعيد رسم الأقسام التي تحتوي نماذج يحررها المستخدم؛ إعادة الرسم التلقائي
-    // كل 30 ثانية كانت تمسح مدخلات «رسائلي» وخصوصاً إعدادات النسخ بالتفاعل.
-    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
+    // كانت تمسح المدخلات غير المحفوظة، بما فيها نموذج الجدولة.
+    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status" || TAB === "schedule" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
   } catch(e){
     document.getElementById("subTitle").textContent = "⚠️ " + e.message;
     if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
-    else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
+    else if (TAB === "schedule") {
+      // لا نحذف نموذج الجدولة عند فشل تحديث الملخص العام مؤقتاً.
+    } else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
       // إبقاء مدخلات «رسائلي» كما هي حتى عند فشل تحديث الملخص العام مؤقتاً.
     } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
@@ -4438,7 +4440,7 @@ async function delRule(){
 }
 
 load();
-setInterval(()=>{if(!document.hidden)load()}, 30000);
+setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
 <script defer src="/group-chat-web.js?v=8.94.2"></script>
