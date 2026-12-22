@@ -15,18 +15,42 @@ const hash = b => createHash('sha256').update(b).digest('hex');
 const inside=(root,file)=>file===root || file.startsWith(root+path.sep);
 const extFor=p=>{const e=path.extname(p).slice(1).toLowerCase();return /^[a-z0-9]{1,10}$/.test(e)?e:'bin'};
 
-function readOwned(root, requested) {
+function readOwned(root, requested, {allowRootSymlink=false} = {}) {
   const resolved=path.resolve(requested);
   const absRoot=path.resolve(root);
   if (!inside(absRoot,resolved) || absRoot===resolved) throw Error('مرجع وسيط خارج مجلد المستخدم؛ لم تنشأ النسخة');
   let actualRoot,actual,st;
-  try { if (fs.lstatSync(absRoot).isSymbolicLink()) throw Error('unsafe root'); actualRoot=fs.realpathSync(absRoot); actual=fs.realpathSync(resolved); st=fs.statSync(actual); }
-  catch { throw Error('ملف وسيط مفقود: '+path.basename(resolved)); }
+  try {
+    if (!allowRootSymlink && fs.lstatSync(absRoot).isSymbolicLink()) throw Error('مجلد وسائط المستخدم رابط غير آمن');
+    actualRoot=fs.realpathSync(absRoot);
+    actual=fs.realpathSync(resolved);
+    st=fs.statSync(actual);
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') {
+      const error=Error('ملف وسيط مفقود: '+path.basename(resolved));error.code='BACKUP_MEDIA_MISSING';throw error;
+    }
+    if (e.code === 'EACCES' || e.code === 'EPERM') throw Error('لا توجد صلاحية لقراءة ملف الوسيط: '+path.basename(resolved));
+    throw e;
+  }
   if (!inside(actualRoot,actual) || !st.isFile()) throw Error('مرجع الوسيط غير آمن');
   if (st.size>MAX_FILE) throw Error('ملف وسيط أكبر من الحد 40MB: '+path.basename(resolved));
   const bytes=fs.readFileSync(actual);
   if (bytes.length!==st.size) throw Error('تغيّر ملف الوسيط أثناء إنشاء النسخة؛ حاول مجدداً');
   return bytes;
+}
+
+// Some deployments persisted channel-images at project root / external root,
+// while the running image endpoint used data/channel-images. Read only the
+// exact referenced filename from these known roots; never search arbitrary paths.
+function readChannelBackupImage(name) {
+  const roots=[channelMediaRoot(),path.resolve('channel-images')];
+  if (process.env.BOT_EXTERNAL_DEPS_DIR?.trim()) roots.push(path.resolve(process.env.BOT_EXTERNAL_DEPS_DIR.trim(),'channel-images'));
+  for (const root of new Set(roots)) {
+    try { return readOwned(root,path.join(root,name),{allowRootSymlink:true}); }
+    catch(e) { if(e.code!=='BACKUP_MEDIA_MISSING') throw e; }
+  }
+  const error=Error('تعذر العثور على صورة القناة '+name+' في مجلدات صور القنوات المعروفة على الخادم. قد يعرض المتصفح نسخة مخزّنة؛ أعد تحميل الصورة أو أصلح صورة القناة ثم أعد المحاولة.');
+  error.code='BACKUP_MEDIA_MISSING';throw error;
 }
 
 function walk(value, visitor, key='', depth=0) {
@@ -53,8 +77,8 @@ function walk(value, visitor, key='', depth=0) {
 export function packBackupMedia(snapshot) {
   if (Number(snapshot?.version)!==2) throw Error('نسخة الوسائط تحتاج الإصدار 2');
   const out=structuredClone(snapshot),assets={},warnings=[];let total=0;
-  const store=(root,file)=>{
-    const b=readOwned(root,file),id=hash(b)+'.'+extFor(file);
+  const store=(root,file,channelImage=false)=>{
+    const b=channelImage ? readChannelBackupImage(path.basename(file)) : readOwned(root,file),id=hash(b)+'.'+extFor(file);
     if (!assets[id]) { total+=b.length;if(total>80*1024*1024)throw Error('إجمالي المرفقات أكبر من 80MB؛ قسّم النسخة');assets[id]={size:b.length,data:b.toString('base64')}; }
     return PREFIX+id;
   };
@@ -77,7 +101,7 @@ export function packBackupMedia(snapshot) {
       if (next.pictureFile) {
         const name=String(next.pictureFile);
         if (!/^[a-zA-Z0-9_-]+\.img$/.test(name)) throw Error('اسم صورة قناة غير صالح');
-        next.pictureFile=store(channelMediaRoot(),path.join(channelMediaRoot(),name));
+        next.pictureFile=store(channelMediaRoot(),path.join(channelMediaRoot(),name),true);
       } else if (next.picture) warnings.push('صورة قناة برابط فقط؛ قد لا تبقى متاحة عند الاستعادة');
       return next;
     });
@@ -123,8 +147,9 @@ export function hydrateBackupMedia(snapshot) {
   }
   for(const [file,{root,bytes}] of writes){
     fs.mkdirSync(root,{recursive:true,mode:0o700});
-    if (fs.lstatSync(root).isSymbolicLink()) throw Error('مجلد الوسائط غير آمن');
-    if (path.resolve(root)!==path.resolve(channelMediaRoot())) {
+    const isChannelRoot=path.resolve(root)===path.resolve(channelMediaRoot());
+    if (!isChannelRoot && fs.lstatSync(root).isSymbolicLink()) throw Error('مجلد الوسائط غير آمن');
+    if (!isChannelRoot) {
       const parentReal=fs.realpathSync(replyMediaRoot()), rootReal=fs.realpathSync(root);
       if (fs.lstatSync(root).isSymbolicLink() || !inside(parentReal,rootReal)) throw Error('مجلد وسائط المستخدم غير آمن');
     }
