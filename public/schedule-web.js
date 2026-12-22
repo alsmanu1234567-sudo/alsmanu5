@@ -26,6 +26,8 @@
     const active=editing ? job.status==='pending' : true;
     const source=job.sourceNumber || (numbers.length===1?normNumber(numbers[0].number):'');
     const pending=rows.filter(r=>r.status==='pending'), failed=rows.filter(r=>r.status==='failed'), paused=rows.filter(r=>r.status==='paused');
+    const health=state.health;
+    const healthText=!health?'حالة محرك الجدولة غير متاحة':!health.running?'محرك الجدولة غير شغّال على السيرفر':health.lastError?health.lastError:health.processing&&Date.now()-health.lastTickStartedAt>60000?'فحص المواعيد متأخر؛ قد تكون عملية إرسال معلّقة':health.lastTickFinishedAt?'محرك الجدولة يعمل · آخر فحص '+date(health.lastTickFinishedAt):'محرك الجدولة يبدأ الفحص…';
     const next=pending.filter(r=>Number.isFinite(new Date(r.sendAt).getTime())).sort((a,b)=>new Date(a.sendAt)-new Date(b.sendAt))[0];
     const title=r=>r.label || (r.kind==='reply'?(replies.find(x=>String(x.id)===String(r.replyId))?.name||'رد محفوظ'):String(r.message||'رسالة').slice(0,70));
     host.innerHTML=`<style>
@@ -37,7 +39,7 @@
       .sch-quick{display:flex;gap:7px;flex-wrap:wrap;margin:6px 0}.sch-quick button{border:1px solid var(--line);color:var(--txt);background:var(--card2);border-radius:20px;padding:7px 11px;cursor:pointer}.sch-result{color:var(--warn);min-height:1.3em;white-space:pre-wrap}
     </style>
     <div class="sch-hero"><div style="display:flex;align-items:start;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0 0 6px">⏰ جدولة الرسائل والردود</h2><div class="sch-meta">اختر الرقم والمستلم والموعد، ثم أرسل نصاً أو رداً محفوظاً. الأوقات بتوقيت الخرطوم.</div></div><button class="btn btn-s btn-sm" id="sch-refresh" type="button">↻ تحديث القائمة</button></div>
-      <div class="sch-stats"><div class="sch-stat"><b>${pending.length}</b><span class="sch-meta">قادمة</span></div><div class="sch-stat"><b>${paused.length}</b><span class="sch-meta">متوقفة</span></div><div class="sch-stat"><b>${failed.length}</b><span class="sch-meta">تحتاج مراجعة</span></div><div class="sch-stat"><b style="font-size:13px">${e(next?date(next.sendAt):'لا يوجد')}</b><span class="sch-meta">أقرب موعد</span></div></div></div>
+      <div class="sch-meta" style="margin-top:10px" id="sch-engine-status">${e(healthText)} · تشغيل المحرك لا يضمن اتصال الرقم أو وصول الرسالة</div><div class="sch-stats"><div class="sch-stat"><b>${pending.length}</b><span class="sch-meta">قادمة</span></div><div class="sch-stat"><b>${paused.length}</b><span class="sch-meta">متوقفة</span></div><div class="sch-stat"><b>${failed.length}</b><span class="sch-meta">تحتاج مراجعة</span></div><div class="sch-stat"><b style="font-size:13px">${e(next?date(next.sendAt):'لا يوجد')}</b><span class="sch-meta">أقرب موعد</span></div></div></div>
     <section class="sch-card"><h3>${isEdit?'✏️ مراجعة وتعديل الموعد':editing?'📋 نسخة جديدة من الموعد':'➕ موعد جديد'}</h3>
       ${multi?'<div class="sch-meta" style="color:var(--warn)">هذا الموعد يحتوي عدة مستلمين؛ للحفاظ عليهم عدّله من قسم الجدولة في البوت.</div>':''}
       <label class="sch-field">اسم للموعد <small>اختياري، لتسهيل البحث</small><input id="sch-label" maxlength="100" value="${e(job.label||'')}" placeholder="مثال: تذكير الاجتماع"></label>
@@ -57,7 +59,7 @@
       <div class="sch-result" id="sch-result" role="status" aria-live="polite"></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-p" id="sch-save" type="button" ${multi?'disabled':''}>${isEdit?'حفظ التعديلات':'حفظ الموعد'}</button>${editing?'<button class="btn btn-s" id="sch-cancel" type="button">إلغاء التعديل</button>':''}</div></section>
     <section class="sch-card"><h3>📋 إدارة المواعيد <span class="sch-meta" id="sch-filter-count">${rows.length} موعد</span></h3>
       <div class="sch-grid"><label class="sch-field">البحث<input id="sch-search" placeholder="ابحث بالاسم أو المستلم أو الرد"></label><label class="sch-field">الحالة<select id="sch-filter"><option value="all">كل المواعيد</option><option value="pending">القادمة</option><option value="paused">المتوقفة</option><option value="failed">التي فشلت</option><option value="sent">المنفذة</option><option value="sending">قيد الإرسال</option></select></label></div>
-      ${rows.length?rows.slice().reverse().map(r=>{const summary=title(r), search=[summary,r.label,r.message,r.jid,r.sourceNumber,r.id].filter(Boolean).join(' ');return `<article class="sch-card" data-sch-row data-status="${e(r.status||'')}" data-search="${e(search)}"><div style="display:flex;justify-content:space-between;gap:8px"><strong>${e(summary)}</strong><span class="sch-status">${e(labels[r.status]||r.status||'غير معروف')}</span></div><div class="sch-meta">📍 ${e(r.jid||'مستلم غير محدد')}${r.recipients?.length>1?' · '+e(r.recipients.length)+' مستلمين':''}<br>🗓 ${e(date(r.sendAt))} · ${e(repeats[r.recurringType]||'مرة واحدة')}${r.recurringType&&r.recurrenceLimit?' · '+e(r.sentCount||0)+' / '+e(r.recurrenceLimit):''}${r.sourceNumber?'<br>📱 من '+e(r.sourceNumber):''}${r.error?'<br>⚠ '+e(r.error):''}${r.restoreNotice?'<br>⚠ '+e(r.restoreNotice):''}</div><div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${r.status==='sending'?'<span class="sch-meta">قيد التنفيذ؛ انتظر النتيجة</span>':`<button class="btn btn-s btn-sm" data-edit="${e(r.id)}">${r.status==='pending'?'تعديل':'مراجعة'}</button><button class="btn btn-s btn-sm" data-copy="${e(r.id)}">نسخ</button>${r.status==='pending'?`<button class="btn btn-s btn-sm" data-pause="${e(r.id)}">إيقاف</button>`:''}<button class="btn btn-s btn-sm" data-delete="${e(r.id)}">حذف</button>`}</div></article>`}).join(''):'<div class="empty">لا توجد مواعيد بعد</div>'}</section>`;
+      ${rows.length?rows.slice().reverse().map(r=>{const summary=title(r), search=[summary,r.label,r.message,r.jid,r.sourceNumber,r.id].filter(Boolean).join(' ');return `<article class="sch-card" data-sch-row data-status="${e(r.status||'')}" data-search="${e(search)}"><div style="display:flex;justify-content:space-between;gap:8px"><strong>${e(summary)}</strong><span class="sch-status">${e(labels[r.status]||r.status||'غير معروف')}</span></div><div class="sch-meta">📍 ${e(r.jid||'مستلم غير محدد')}${r.recipients?.length>1?' · '+e(r.recipients.length)+' مستلمين':''}<br>🗓 ${e(date(r.sendAt))} · ${e(repeats[r.recurringType]||'مرة واحدة')}${r.recurringType&&r.recurrenceLimit?' · '+e(r.sentCount||0)+' / '+e(r.recurrenceLimit):''}${r.sourceNumber?'<br>📱 من '+e(r.sourceNumber):''}${r.scheduledFor?'<br>🗓 الموعد الأصلي: '+e(date(r.scheduledFor))+' · إعادة المحاولة: '+e(date(r.sendAt)):''}${r.lastAttemptAt?'<br>🕒 آخر محاولة: '+e(date(r.lastAttemptAt)):''}${r.sentAt?'<br>📤 وقت تنفيذ الإرسال: '+e(date(r.sentAt)):''}${r.lastSentAt?'<br>📤 آخر تنفيذ: '+e(date(r.lastSentAt)):''}${r.status==='pending'&&!r.lastError&&Number(r.sendAt)<Date.now()?'<br>⚠ الموعد متأخر عن وقته؛ راجع حالة المحرك واتصال الرقم.':''}${r.error?'<br>⚠ '+e(r.error):r.lastError?'<br>⚠ '+e(r.lastError)+(r.status==='pending'?' · المحاولة '+e(r._retries||1)+' من 13':''):''}${r.restoreNotice?'<br>⚠ '+e(r.restoreNotice):''}</div><div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${r.status==='sending'?'<span class="sch-meta">قيد التنفيذ؛ انتظر النتيجة</span>':`<button class="btn btn-s btn-sm" data-edit="${e(r.id)}">${r.status==='pending'?'تعديل':'مراجعة'}</button><button class="btn btn-s btn-sm" data-copy="${e(r.id)}">نسخ</button>${r.status==='pending'?`<button class="btn btn-s btn-sm" data-pause="${e(r.id)}">إيقاف</button>`:''}<button class="btn btn-s btn-sm" data-delete="${e(r.id)}">حذف</button>`}</div></article>`}).join(''):'<div class="empty">لا توجد مواعيد بعد</div>'}</section>`;
     if(host.addEventListener && !host.__scheduleDirtyWired){
       const track=ev=>{if(ev.target?.id?.startsWith('sch-')&&!['sch-filter','sch-search'].includes(ev.target.id))dirty=true};
       host.addEventListener('input',track);host.addEventListener('change',track);host.__scheduleDirtyWired=true;
@@ -84,6 +86,22 @@
     host.querySelectorAll('[data-pause]').forEach(b=>b.onclick=()=>action(b,'/api/schedule/pause','⏸ تم الإيقاف'));
     host.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>action(b,'/api/schedule/delete','🗑 تم الحذف'));
   }
+  async function autoRefresh(){
+    if(TAB!=='schedule'||!host||!state||dirty||editing||busy)return;
+    const focused=document.activeElement;
+    if(focused&&host.contains?.(focused)&&/^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName))return;
+    busy=true;
+    try{
+      const fresh=await api('/api/schedule/overview');
+      const active=document.activeElement;
+      if(TAB!=='schedule'||dirty||editing||(active&&host.contains?.(active)&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)))return;
+      const search=$('sch-search')?.value||'', filter=$('sch-filter')?.value||'all';
+      state=fresh;await render(host);
+      if($('sch-search'))$('sch-search').value=search;if($('sch-filter'))$('sch-filter').value=filter;applyFilter();
+    }catch(err){const status=$('sch-engine-status');if(status)status.textContent='تعذر تحديث الحالة تلقائياً؛ اضغط تحديث القائمة.'}
+    finally{busy=false}
+  }
+  if(typeof window.setInterval==='function')window.setInterval(autoRefresh,50000);
   window.ScheduleUI={render,leave(){if(busy){toast('انتظر انتهاء العملية');return false}if(!canDiscard())return false;state=null;editing=null;dirty=false;return true}};
   window.addEventListener('beforeunload',ev=>{if(dirty||busy){ev.preventDefault();ev.returnValue=''}});
 })();

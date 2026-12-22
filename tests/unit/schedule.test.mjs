@@ -122,3 +122,49 @@ test("retrying a partial multi-recipient send skips recipients already delivered
   assert.equal(item.status, "sent");
   assert.deepEqual(attempts, [first, second, second]);
 });
+
+test('offline sender immediately records reason, original time and next retry, then ends in failure', async () => {
+  const job={id:'offline',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};
+  const user={telegramId:'1',scheduledMessages:[job]};let writes=0;
+  setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,patch)=>{writes++;Object.assign(user,patch)},inMemoryDB:{sessions:new Map()}});
+  await processDueSchedules(null,FIXED_NOW);
+  assert.equal(job.status,'pending');assert.match(job.lastError,/غير متصل/);assert.equal(job.lastAttemptAt,FIXED_NOW);assert.equal(job.scheduledFor,FIXED_NOW-1);assert.equal(job.sendAt,FIXED_NOW+300000);assert.equal(job._retries,1);assert.equal(writes,1);
+  for(let i=1;i<=12;i++)await processDueSchedules(null,FIXED_NOW+i*300000);
+  assert.equal(job.status,'failed');assert.match(job.error,/13 محاولة/);assert.equal(job._retries,13);assert.equal(job.scheduledFor,FIXED_NOW-1);
+});
+
+test('send errors record failure and reason without automatically retrying the send',async()=>{
+ const item={id:'failed',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};const user={telegramId:'1',scheduledMessages:[item]};let attempts=0;
+ const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{attempts++;throw Error('connection lost')}};
+ setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ await processDueSchedules(null,FIXED_NOW);await processDueSchedules(null,FIXED_NOW+300000);
+ assert.equal(attempts,1);assert.equal(item.status,'failed');assert.match(item.error,/connection lost/);assert.equal(item.lastAttemptAt,FIXED_NOW);
+});
+
+test('changes made during an awaited send are retained and deleted jobs are not sent',async()=>{
+ let release;const gate=new Promise(r=>release=r);const attempts=[];
+ const first={id:'first',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'one',sendAt:FIXED_NOW-1};
+ const second={id:'second',status:'pending',sourceNumber:'249123456789',jid:'249222222222@s.whatsapp.net',message:'two',sendAt:FIXED_NOW-1};
+ const user={telegramId:'1',scheduledMessages:[first,second]};const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async(jid)=>{attempts.push(jid);await gate}};
+ setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ const pending=processDueSchedules(null,FIXED_NOW);assert.equal(first.status,'sending');
+ const added={id:'new',status:'paused'};user.scheduledMessages=[first,added];release();await pending;
+ assert.deepEqual(user.scheduledMessages.map(x=>x.id),['first','new']);assert.equal(first.status,'sent');assert.deepEqual(attempts,[first.jid]);
+});
+
+test('a stalled Telegram notification does not block other scheduled sends',async()=>{
+ const items=['a','b'].map((id,i)=>({id,status:'pending',sourceNumber:'249123456789',jid:`24911111111${i}@s.whatsapp.net`,message:'hello',sendAt:FIXED_NOW-1}));
+ const user={telegramId:'1',telegramChatId:'chat',scheduledMessages:items};let count=0;
+ const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{count++}};
+ setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ await processDueSchedules({sendMessage:()=>new Promise(()=>{})},FIXED_NOW);assert.equal(count,2);assert.deepEqual(items.map(x=>x.status),['sent','sent']);
+});
+
+test('schedule loop health exposes startup and reports tick errors',async()=>{
+ const {getScheduleLoopHealth,startScheduleLoop,stopScheduleLoop}=await import('../../dist/schedule.mjs');
+ setDeps({getAllUsers:()=>{throw Error('simulated storage failure')},getUser:()=>null,saveUser:()=>{},inMemoryDB:{sessions:new Map()}});
+ // Startup recovery uses getAllUsers; fail there rather than pretending the loop started.
+ assert.throws(()=>startScheduleLoop(null),/simulated storage failure/);assert.equal(getScheduleLoopHealth().running,false);
+ let calls=0;setDeps({getAllUsers:()=>{if(++calls>1)throw Error('simulated storage failure');return []}});
+ const old=console.error;console.error=()=>{};try{startScheduleLoop(null);await new Promise(resolve=>setImmediate(resolve));const health=getScheduleLoopHealth();assert.equal(health.running,true);assert.match(health.lastError,/تعذر فحص/);assert.ok(health.lastTickFinishedAt)}finally{stopScheduleLoop();console.error=old}
+});

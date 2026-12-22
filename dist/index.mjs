@@ -335836,7 +335836,7 @@ try {
     await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
     return result;
   };
-  registerWebApp(app, { scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies}), sessionBridge: {
+  registerWebApp(app, { scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
       // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
       // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار

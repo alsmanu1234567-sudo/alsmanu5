@@ -512,6 +512,10 @@ export async function handleScheduleText(bot2, msg) {
 // ─── حلقة تسليم الرسائل: المستخدمون من getAllUsers() سجلات، لا مفاتيح Map ──
 let _loopTimer = null;
 let _loopRunning = false;
+const _scheduleHealth = { startedAt: null, lastTickStartedAt: null, lastTickFinishedAt: null, lastError: null };
+export function getScheduleLoopHealth() {
+  return { running: !!_loopTimer, processing: _loopRunning, ..._scheduleHealth };
+}
 export async function processDueSchedules(bot2, now = Date.now()) {
   if (_loopRunning) return;
   const { getAllUsers, getUser, saveUser, inMemoryDB } = _deps;
@@ -528,16 +532,26 @@ export async function processDueSchedules(bot2, now = Date.now()) {
       const user = getUser ? getUser(userId) : entries.find(([id]) => String(id) === userId)?.[1];
       const list = Array.isArray(user?.scheduledMessages) ? user.scheduledMessages : [];
       let changed = false;
+      // Always persist the current list, not a snapshot held across await:
+      // the user may create/edit another schedule during a slow send.
+      const persistCurrent = () => {
+        const latest = getUser ? getUser(userId)?.scheduledMessages : list;
+        if (Array.isArray(latest)) saveUser?.(userId, { scheduledMessages: latest });
+      };
       for (const item of list) {
+        if (getUser && !(getUser(userId)?.scheduledMessages || []).includes(item)) continue;
         if (item?.status !== "pending") continue;
         const dueAt = typeof item.sendAt === "number" ? item.sendAt : new Date(item.sendAt).getTime();
         if (!Number.isFinite(dueAt) || dueAt > now) continue;
         const sock = _findSock(inMemoryDB, userId, item.sourceNumber);
         if (!sock?.sendMessage) {
+          item.scheduledFor ??= dueAt;
+          item.lastAttemptAt = now;
+          item.lastError = "رقم الإرسال غير متصل أو غير موجود في جلسات واتساب";
           item._retries = (Number(item._retries) || 0) + 1;
           if (item._retries > 12) {
             item.status = "failed";
-            item.error = "لا يوجد اتصال واتساب بعد 12 محاولة";
+            item.error = "رقم الإرسال غير متصل أو غير موجود في جلسات واتساب بعد 13 محاولة";
             item.failedAt = now;
           } else {
             item.sendAt = now + 300000;
@@ -552,8 +566,9 @@ export async function processDueSchedules(bot2, now = Date.now()) {
           if (item.sourceNumber) {
             item.status = "sending";
             item.startedAt = now;
-            saveUser?.(userId, { scheduledMessages: list });
+            persistCurrent();
           }
+          item.lastAttemptAt = now;
           const recipients = _itemRecipients(item);
           if (!recipients.length) throw new Error("لا يوجد مستلم صالح");
           const deliveredRecipients = new Set(Array.isArray(item.deliveredRecipients) ? item.deliveredRecipients : []);
@@ -572,7 +587,7 @@ export async function processDueSchedules(bot2, now = Date.now()) {
             deliveredRecipients.add(recipient);
             if (recipients.length > 1) {
               item.deliveredRecipients = [...deliveredRecipients];
-              saveUser?.(userId, { scheduledMessages: list });
+              persistCurrent();
             }
             if (i + 1 < recipients.length) await new Promise((resolve) => setTimeout(resolve, 300));
           }
@@ -606,24 +621,26 @@ export async function processDueSchedules(bot2, now = Date.now()) {
             item.lastError = null;
             item._retries = 0;
           }
-          changed = true;
+          delete item.scheduledFor;
+          persistCurrent();
           try {
-            if (user.telegramChatId) {
+            if (user.telegramChatId && bot2?.sendMessage) {
               const destination = recipients.length === 1 ? `+${recipients[0].split("@")[0]}` : `${recipients.length} مستلمين`;
-              await bot2.sendMessage(user.telegramChatId, `✅ تم إرسال الرسالة المجدولة إلى ${destination}`);
+              Promise.resolve(bot2.sendMessage(user.telegramChatId, `📤 نُفّذ إرسال الرسالة المجدولة إلى ${destination}؛ تحقق من واتساب لمعرفة الوصول.`)).catch(() => {});
             }
           } catch {}
         } catch (error) {
           item.status = "failed";
           item.error = String(error?.message || error).slice(0, 160);
           item.failedAt = now;
-          changed = true;
+          item.lastError = item.error;
+          persistCurrent();
           try {
-            if (user.telegramChatId) await bot2.sendMessage(user.telegramChatId, `❌ تعذر إرسال الموعد إلى ${item.jid || "المستلم"}.\nالسبب: ${item.error}`);
+            if (user.telegramChatId && bot2?.sendMessage) Promise.resolve(bot2.sendMessage(user.telegramChatId, `❌ تعذر إرسال الموعد إلى ${item.jid || "المستلم"}.\nالسبب: ${item.error}`)).catch(() => {});
           } catch {}
         }
       }
-      if (changed) saveUser?.(userId, { scheduledMessages: list });
+      if (changed) persistCurrent();
     }
   } finally {
     _loopRunning = false;
@@ -647,8 +664,20 @@ export function recoverInterruptedSchedules() {
 
 export function startScheduleLoop(bot2) {
   if (_loopTimer) return;
+  if (typeof _deps.getAllUsers !== 'function' || typeof _deps.getUser !== 'function' || typeof _deps.saveUser !== 'function' || !_deps.inMemoryDB?.sessions) throw Error('اعتمادات محرك الجدولة غير جاهزة');
   recoverInterruptedSchedules();
-  const runScheduleTick = () => processDueSchedules(bot2).catch(() => {});
+  _scheduleHealth.startedAt = Date.now();
+  const runScheduleTick = () => {
+    if (_loopRunning) return;
+    _scheduleHealth.lastTickStartedAt = Date.now();
+    processDueSchedules(bot2).then(() => {
+      _scheduleHealth.lastTickFinishedAt = Date.now(); _scheduleHealth.lastError = null;
+    }).catch((error) => {
+      _scheduleHealth.lastTickFinishedAt = Date.now();
+      _scheduleHealth.lastError = 'تعذر فحص المواعيد؛ راجع سجل السيرفر';
+      console.error('[SCHED] schedule tick failed:', String(error?.message || error).slice(0, 300));
+    });
+  };
   _loopTimer = setInterval(runScheduleTick, 5000);
   _loopTimer.unref?.();
   runScheduleTick();

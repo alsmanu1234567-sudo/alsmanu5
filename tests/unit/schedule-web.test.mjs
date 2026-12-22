@@ -131,3 +131,14 @@ test('UI reports successful save when list reload fails and blocks duplicate sav
  vm.createContext(context);new vm.Script(source).runInContext(context);await context.window.ScheduleUI.render(host);await elements['sch-save'].onclick({currentTarget:elements['sch-save']});
  assert.equal(posts,1);assert.match(elements['sch-result'].textContent,/تم الحفظ بنجاح/);assert.equal(elements['sch-save'].disabled,true);
 });
+
+test('schedule UI refreshes at 50 seconds with health and retry reason without discarding drafts',async()=>{
+ const vm=await import('node:vm');const source=readFileSync(new URL('../../public/schedule-web.js',import.meta.url),'utf8');let timer,interval,overview=0;
+ const values={'sch-source':'249123456789','sch-jid':'249987654321','sch-time':'2026-12-02T10:00','sch-repeat':'','sch-kind':'text','sch-message':'hello','sch-reply':'','sch-target-msg':'','sch-target-person':'','sch-group':'','sch-search':'','sch-filter':'all'};
+ const elements={};for(const [id,value] of Object.entries(values))elements[id]={id,value,style:{},checked:false,addEventListener(){}};
+ for(const id of ['sch-save','sch-text-wrap','sch-reply-wrap','sch-reaction-wrap','sch-target-from-me','sch-result','sch-activate'])elements[id]={id,style:{},checked:false,addEventListener(){}};
+ let inputHandler;const host={innerHTML:'',querySelectorAll:()=>[],addEventListener:(type,fn)=>{if(type==='input')inputHandler=fn}};
+ const context={window:{scrollTo(){},addEventListener(){},setInterval(fn,ms){timer=fn;interval=ms}},document:{activeElement:null,getElementById:id=>elements[id]||null},TAB:'schedule',esc:String,toast(){},confirm:()=>false,Intl,Date,console,api:async()=>{overview++;return {health:{running:true,lastTickFinishedAt:Date.now()},schedules:overview>1?[{id:'p',status:'pending',sendAt:Date.now()+300000,scheduledFor:Date.now()-1,lastError:'رقم الإرسال غير متصل',lastAttemptAt:Date.now(),_retries:1}]:[],replies:[],numbers:[]}}};
+ vm.createContext(context);new vm.Script(source).runInContext(context);await context.window.ScheduleUI.render(host);assert.equal(interval,50000);await timer();assert.match(host.innerHTML,/رقم الإرسال غير متصل/);assert.match(host.innerHTML,/آخر محاولة/);assert.match(host.innerHTML,/محرك الجدولة يعمل/);
+ inputHandler({target:{id:'sch-message'}});await timer();assert.equal(overview,2);assert.equal(context.window.ScheduleUI.leave(),false);
+});

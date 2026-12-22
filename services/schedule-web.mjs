@@ -4,11 +4,11 @@ const ascii=v=>String(v||'').replace(/[٠-٩]/g,x=>String(x.charCodeAt(0)-0x660)
 const digits=v=>ascii(v).replace(/\D/g,'');
 const jid=v=>{const x=ascii(v).trim();if(/^[0-9]{6,20}@(s\.whatsapp\.net|g\.us)$/.test(x))return x;const d=digits(x);if(!/^\d{6,20}$/.test(d)||/[^\d+\s()-]/.test(x))throw Error('أدخل رقم المستلم بصيغة دولية أو معرّف مجموعة صالح');return d+'@'+(d.startsWith('120')&&d.length>=15?'g.us':'s.whatsapp.net')};
 const timeParts=ts=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Khartoum',hour:'2-digit',minute:'2-digit',day:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ts)).filter(x=>x.type!=='literal').map(x=>[x.type,Number(x.value)]));
-export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,now=Date.now}={}){
+export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth,now=Date.now}={}){
  const rows=uid=>{const u=getUser(String(uid));if(!u)throw Error('المستخدم غير موجود');return Array.isArray(u.scheduledMessages)?u.scheduledMessages:[]};
  const write=(uid,list)=>saveUser(String(uid),{scheduledMessages:list});
  return {
-  overview(uid){return {schedules:rows(uid),replies:(getUserReplies(String(uid))||[]).map(r=>({id:String(r.id),name:String(r.name||r.trigger||r.id),type:String(r.replyType||'text')})),numbers:(getUserNumbers(String(uid))||[]).map(n=>({number:n.number,label:n.label||n.number}))}},
+  overview(uid){return {health:typeof getLoopHealth==='function'?getLoopHealth():null,schedules:rows(uid),replies:(getUserReplies(String(uid))||[]).map(r=>({id:String(r.id),name:String(r.name||r.trigger||r.id),type:String(r.replyType||'text')})),numbers:(getUserNumbers(String(uid))||[]).map(n=>({number:n.number,label:n.label||n.number}))}},
   save(uid,data={}){
    uid=String(uid);const list=rows(uid).slice(),id=String(data.id||'');const index=id?list.findIndex(x=>String(x.id)===id):-1;
    if(id&&index<0)throw Error('الموعد غير موجود');
@@ -31,7 +31,7 @@ export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUse
    if(!Number.isInteger(limit)||limit<0||limit>100)throw Error('عدد مرات التكرار يجب أن يكون من 0 إلى 100');
    const sentCount=recurringType && previous?.recurringType ? Math.max(0,Number(previous.sentCount)||0) : 0;
    if(recurringType && limit>0 && sentCount>=limit)throw Error('الحد المحدد لا يتجاوز عدد مرات الإرسال المنفذة؛ زِد الحد أو انسخ الموعد');
-   const retained={...(previous||{})};for(const key of ['recipients','deliveredRecipients','recurring','recurringType','recurrenceLimit','sentCount','localHour','localMinute','localDay','message','replyId','targetMessageId','targetParticipant','targetFromMe','label','error','lastError','_retries','failedAt','sentAt','completedAt','startedAt','restoreNotice'])delete retained[key];
+   const retained={...(previous||{})};for(const key of ['recipients','deliveredRecipients','recurring','recurringType','recurrenceLimit','sentCount','localHour','localMinute','localDay','message','replyId','targetMessageId','targetParticipant','targetFromMe','label','error','lastError','_retries','failedAt','lastAttemptAt','scheduledFor','sentAt','completedAt','startedAt','restoreNotice'])delete retained[key];
    const lp=timeParts(at),item={...retained,id:id||randomUUID(),jid:target,sourceNumber:source,kind,...(label?{label}:{}),...(kind==='reply'?{replyId,...(selected.replyType==='reaction'?{targetMessageId,targetFromMe:!!data.targetFromMe,...(targetParticipant?{targetParticipant}:{})}:{})}:{message}),sendAt:at,timeZone:'Africa/Khartoum',...(recurringType?{recurringType,localHour:lp.hour,localMinute:lp.minute,localDay:lp.day,recurrenceLimit:limit,...(sentCount?{sentCount}:{})}:{}),status:data.activate===true?'pending':data.activate===false?'paused':previous?(previous.status==='pending'?'pending':'paused'):'pending',createdAt:previous?.createdAt||now()};
    if(index>=0)list[index]=item;else list.push(item);write(uid,list);return item;
   },

@@ -2242,7 +2242,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
-<script defer src="/schedule-web.js?v=20261215" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
+<script defer src="/schedule-web.js?v=20261215b" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/number-info-web.js?v=8.94.2"></script>
 <script defer src="/my-msgs-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
