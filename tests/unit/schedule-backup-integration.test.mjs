@@ -25,7 +25,7 @@ test('scheduled image reply survives simulated GitHub push/pull, pauses, can be 
   fs.rmSync(root,{recursive:true});users[uid].scheduledMessages=[];replies[uid]=[];
   const restored=await backup.githubPull('dev',{repo:'owner/private',path:'backups/jobs.json',mode:'replace'});assert.deepEqual(restored.restored.errors,[]);
   assert.equal(users[uid].scheduledMessages[0].status,'paused');assert.equal(users[uid].scheduledMessages[0].replyId,'photo');assert.deepEqual(fs.readFileSync(replies[uid][0].replyContent.slice(6)),image);
-  web.save(uid,{id:job.id,sourceNumber:'249123456789',jid:'249987654321',sendAt:'2026-12-02T11:00',kind:'reply',replyId:'photo'});
+  web.save(uid,{id:job.id,activate:true,sourceNumber:'249123456789',jid:'249987654321',sendAt:'2026-12-02T11:00',kind:'reply',replyId:'photo'});
   const socket={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};const sent=[];
   setDeps({getAllUsers:()=>Object.values(users),getUser,saveUser,getUserReplies,inMemoryDB:{sessions:new Map([[uid,socket]])},sendScheduledReply:async data=>{sent.push({recipient:data.recipient,bytes:fs.readFileSync(data.reply.replyContent.slice(6))})}});
   await processDueSchedules({sendMessage:async()=>{}},users[uid].scheduledMessages[0].sendAt);

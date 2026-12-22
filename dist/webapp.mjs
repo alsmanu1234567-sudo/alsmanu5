@@ -2242,7 +2242,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
-<script defer src="/schedule-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
+<script defer src="/schedule-web.js?v=20261215" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/number-info-web.js?v=8.94.2"></script>
 <script defer src="/my-msgs-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
@@ -2497,7 +2497,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","chats","members","replies","channels","ai","mymsgs","autoJoin","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","schedule","messages","groups","chats","members","replies","channels","ai","mymsgs","autoJoin","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -2696,6 +2696,7 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
+  if (TAB === "schedule" && tab !== "schedule" && typeof window.ScheduleUI?.leave === "function" && !window.ScheduleUI.leave()) return;
   TAB = ["dashboard", "schedule", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";

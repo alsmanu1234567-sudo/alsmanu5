@@ -13,7 +13,7 @@ test('create, edit, pause and delete with ownership checks and explicit sender',
  const h=harness(),item=h.svc.save('1',input);assert.equal(item.jid,'249987654321@s.whatsapp.net');assert.equal(item.sourceNumber,'249123456789');assert.equal(item.replyId,'r');
  assert.throws(()=>h.svc.save('1',{...input,replyId:'foreign'}),/يخص حسابك/);assert.throws(()=>h.svc.save('1',{...input,sourceNumber:'249555555555'}),/يخص حسابك/);assert.throws(()=>h.svc.remove('2',item.id),/غير موجود/);
  h.svc.pause('1',item.id);assert.equal(h.users['1'].scheduledMessages[0].status,'paused');
- h.svc.save('1',{...input,id:item.id,recurringType:'daily'});assert.equal(h.users['1'].scheduledMessages[0].status,'pending');assert.equal(h.users['1'].scheduledMessages[0].localHour,10);
+ h.svc.save('1',{...input,id:item.id,recurringType:'daily',activate:true});assert.equal(h.users['1'].scheduledMessages[0].status,'pending');assert.equal(h.users['1'].scheduledMessages[0].localHour,10);
  h.svc.remove('1',item.id);assert.equal(h.svc.overview('1').schedules.length,0);
 });
 test('reaction needs a real message key',()=>{const h=harness();assert.throws(()=>h.svc.save('1',{...input,replyId:'react'}),/معرّف الرسالة/);const j=h.svc.save('1',{...input,replyId:'react',targetMessageId:'MSG12345'});assert.equal(j.targetMessageId,'MSG12345')});
@@ -77,7 +77,7 @@ test('schedule UI submits selected reply and sender using the web app API conven
  const elements={};for(const [id,value] of Object.entries(values))elements[id]={value,style:{},checked:false};
  for(const id of ['sch-save','sch-text-wrap','sch-reply-wrap','sch-reaction-wrap','sch-target-from-me'])elements[id]={style:{},checked:false,addEventListener(){}};
  const host={innerHTML:'',querySelectorAll:()=>[]};
- const context={window:{scrollTo(){}},document:{getElementById:id=>elements[id]||null},TAB:'schedule',esc:x=>String(x),toast(){},confirm:()=>true,Intl,Date,console,api:async(path,body)=>{calls.push({path,body});return path.endsWith('overview')?{schedules:[],replies:[{id:'r',name:'Test',type:'image'}],numbers:[{number:'249123456789'}]}:{ok:true}}};
+ const context={window:{scrollTo(){},addEventListener(){}},document:{getElementById:id=>elements[id]||null},TAB:'schedule',esc:x=>String(x),toast(){},confirm:()=>true,Intl,Date,console,api:async(path,body)=>{calls.push({path,body});return path.endsWith('overview')?{schedules:[],replies:[{id:'r',name:'Test',type:'image'}],numbers:[{number:'249123456789'}]}:{ok:true}}};
  vm.createContext(context);new vm.Script(source).runInContext(context);await context.window.ScheduleUI.render(host);assert.match(host.innerHTML,/جدولة الرسائل والردود/);
  await elements['sch-save'].onclick({currentTarget:elements['sch-save']});const sent=calls.find(x=>x.path==='/api/schedule/save');assert.equal(sent.body.replyId,'r');assert.equal(sent.body.sourceNumber,'249123456789');assert.equal(sent.body.kind,'reply');assert.equal(sent.body.method,undefined);
 });
@@ -87,4 +87,47 @@ test('recurring web job returns to pending with the next Khartoum occurrence',as
  const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};
  setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{}});
  await processDueSchedules({sendMessage:async()=>{}},due);assert.equal(item.status,'pending');assert.equal(item.sendAt,due+86400000);assert.equal(item.sentCount,1);
+});
+
+test('paused drafts and limited recurrence keep correct execution counts',async()=>{
+ const h=harness(),draft=h.svc.save('1',{...input,activate:false,label:'تذكير',recurringType:'daily',recurrenceLimit:2});
+ assert.equal(draft.status,'paused');assert.equal(draft.label,'تذكير');assert.equal(draft.recurrenceLimit,2);
+ const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};let sends=0;
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{sends++}});
+ await processDueSchedules({sendMessage:async()=>{}},draft.sendAt);assert.equal(sends,0);
+ const active=h.svc.save('1',{...input,id:draft.id,activate:true,label:'تذكير',recurringType:'daily',recurrenceLimit:2});
+ await processDueSchedules({sendMessage:async()=>{}},active.sendAt);assert.equal(sends,1);assert.equal(active.status,'pending');assert.equal(active.sentCount,1);
+ assert.throws(()=>h.svc.save('1',{...input,id:active.id,recurringType:'daily',recurrenceLimit:1}),/عدد مرات الإرسال/);
+ const edited=h.svc.save('1',{...input,id:active.id,recurringType:'daily',recurrenceLimit:2});assert.equal(edited.sentCount,1);
+ await processDueSchedules({sendMessage:async()=>{}},edited.sendAt);assert.equal(sends,2);assert.equal(edited.status,'sent');
+});
+
+test('Arabic digits are normalized and legacy multi-recipient jobs cannot be silently truncated',()=>{
+ const h=harness(),created=h.svc.save('1',{...input,sourceNumber:'٢٤٩١٢٣٤٥٦٧٨٩',jid:'٢٤٩٩٨٧٦٥٤٣٢١',kind:'text',message:'مرحباً'});
+ assert.equal(created.sourceNumber,'249123456789');assert.equal(created.jid,'249987654321@s.whatsapp.net');
+ const job={id:'old',jid:'249111111111@s.whatsapp.net',recipients:['249111111111@s.whatsapp.net','249222222222@s.whatsapp.net'],status:'paused',message:'old'};h.users['1'].scheduledMessages.push(job);
+ assert.throws(()=>h.svc.save('1',{...input,id:'old'}),/عدة مستلمين/);assert.equal(h.users['1'].scheduledMessages.find(x=>x.id==='old').recipients.length,2);
+});
+
+test('recurrence limit and label validation reject invalid inputs without persisting',()=>{
+ const h=harness();assert.throws(()=>h.svc.save('1',{...input,recurringType:'daily',recurrenceLimit:101}),/0 إلى 100/);
+ assert.throws(()=>h.svc.save('1',{...input,recurrenceLimit:-1}),/0 إلى 100/);assert.throws(()=>h.svc.save('1',{...input,label:'x'.repeat(101)}),/100/);
+ assert.equal(h.users['1'].scheduledMessages.length,0);
+});
+
+test('editing preserves legacy template flags and never implicitly reactivates paused jobs',()=>{
+ const h=harness();h.users['1'].scheduledMessages.push({id:'legacy',status:'paused',jid:'249987654321@s.whatsapp.net',message:'hi {recipient}',templateVariables:true,customMetadata:'keep',createdAt:123});
+ const edited=h.svc.save('1',{...input,id:'legacy',kind:'text',message:'hi {recipient}'});
+ assert.equal(edited.status,'paused');assert.equal(edited.templateVariables,true);assert.equal(edited.customMetadata,'keep');assert.equal(edited.createdAt,123);
+ assert.equal(h.svc.save('1',{...input,id:'legacy',activate:true}).status,'pending');
+});
+
+test('UI reports successful save when list reload fails and blocks duplicate save',async()=>{
+ const vm=await import('node:vm');const source=readFileSync(new URL('../../public/schedule-web.js',import.meta.url),'utf8');let overview=0,posts=0;
+ const values={'sch-source':'249123456789','sch-jid':'249987654321','sch-time':'2026-12-02T10:00','sch-repeat':'','sch-kind':'text','sch-message':'hello','sch-reply':'','sch-target-msg':'','sch-target-person':'','sch-group':''};
+ const elements={};for(const [id,value] of Object.entries(values))elements[id]={value,style:{},checked:false};
+ for(const id of ['sch-save','sch-text-wrap','sch-reply-wrap','sch-reaction-wrap','sch-target-from-me','sch-result','sch-activate'])elements[id]={style:{},checked:false,addEventListener(){}};
+ const host={innerHTML:'',querySelectorAll:()=>[]};const context={window:{scrollTo(){},addEventListener(){}},document:{getElementById:id=>elements[id]||null},TAB:'schedule',esc:String,toast(){},confirm:()=>true,Intl,Date,console,api:async(path)=>{if(path.endsWith('overview')){if(++overview>1)throw Error('offline');return {schedules:[],replies:[],numbers:[]}}posts++;return {ok:true}}};
+ vm.createContext(context);new vm.Script(source).runInContext(context);await context.window.ScheduleUI.render(host);await elements['sch-save'].onclick({currentTarget:elements['sch-save']});
+ assert.equal(posts,1);assert.match(elements['sch-result'].textContent,/تم الحفظ بنجاح/);assert.equal(elements['sch-save'].disabled,true);
 });
