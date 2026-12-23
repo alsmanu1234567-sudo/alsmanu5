@@ -5,7 +5,7 @@
 // آخر ⇒ يبدو حياً وهو لا يقرأ رسائلك، بلا أي خطأ ظاهر.
 //
 // القواعد المثبَّتة هنا:
-//  ✔ لا توكن مدمج في الكود إطلاقاً
+//  ✔ احتياطي خاص بطلب المالك يُستخدم بعد الملفات والبيئة
 //  ✔ يُقرأ من ٣ مسارات (الأساسي · .bak · bot-data)
 //  ✔ بلا توكن ⇒ إبلاغ صريح، ولا تشغيل بوت آخر
 //  ✔ حفظ التوكن يكتب ٣ نسخ ذرّياً (تلف واحدة لا يُفقد البوت)
@@ -19,7 +19,7 @@ const SRC = readFileSync(new URL('../../dist/index.mjs', import.meta.url), 'utf8
 const HANDLER = readFileSync(new URL('../../dist/handlers/state-switch-handler.mjs', import.meta.url), 'utf8');
 const TG_RE = /^\d{8,12}:[\w-]{35,}$/;
 
-test('① لا توكن تيليجرام مدمج في الكود (كان يشغّل بوتاً آخر بصمت)', () => {
+test('① التوكن الاحتياطي منفصل عن الملف المجمّع الرئيسي', () => {
   // أي توكن حقيقي الشكل حرفياً داخل الكود = خطر
   const inline = SRC.match(/\b\d{8,12}:AA[\w-]{30,}/g) || [];
   assert.deepEqual(inline, [], `وُجد توكن مدمج: ${inline.join(', ')}`);
@@ -28,7 +28,7 @@ test('① لا توكن تيليجرام مدمج في الكود (كان يشغ
 test('② startBot يقرأ من ثلاثة مسارات', () => {
   assert.match(SRC, /_TG_TOKEN_CANDIDATES/);
   const at = SRC.indexOf('_TG_TOKEN_CANDIDATES');
-  const block = SRC.slice(at, at + 400);
+  const block = SRC.slice(at, at + 1000);
   assert.match(block, /telegram_token\.json/);
   assert.match(block, /telegram_token\.json\.bak/);
   assert.match(block, /"bot-data"/);

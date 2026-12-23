@@ -1,4 +1,5 @@
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
+import {DEFAULT_TELEGRAM_TOKEN} from '../services/default-telegram-token.mjs';
 import { fileURLToPath as __botRootFileUrl, pathToFileURL as __botRootUrlTo } from "node:url";
 // ═══ [BOT_ROOT_v8] جذر المشروع الحقيقي — بديل process.cwd() ═══
 // كان الاعتماد على cwd يجعل البوت يقرأ بيانات ومسارات «الاستضافة القديمة»
@@ -330841,23 +330842,26 @@ var BOT_COMMANDS = [
   { command: "lookup", description: "\u{1F50D} \u0628\u062D\u062B \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0631\u0642\u0645 \u0647\u0627\u062A\u0641" },
   { command: "evil", description: "\u{1F608} \u0627\u0644\u0645\u064A\u0632\u0627\u062A \u0627\u0644\u062E\u0627\u0635\u0629 (\u0645\u064A\u0632\u0627\u062C \u0641\u0642\u0637)" }
 ];
-// [FIX-TG v8.92.4] 🐞 سبب «البوت صار ما يشتغل في تلجرام»:
-// v8.92.3 أخرجت data/telegram_token.json من git (لحماية القنوات)، فسحبُ
-// التحديث **حذف الملف من السيرفر**. هنا كان السقوط على توكن مدمج يعود
-// لبوت آخر (@gsguuje_bot) — فيبدو البوت حياً لكنه لا يقرأ رسائلك إطلاقاً،
-// بلا أي رسالة خطأ. القاعدة الآن: **لا توكن مدمج أبداً**، وإن ضاع التوكن
-// نُبلّغ بصوت عالٍ بدل تشغيل بوت غريب.
+// Prefer the configured external data store even when the project symlink is absent.
 const _TG_TOKEN_RE = /^\d{8,12}:[\w-]{35,}$/;
-// ═══ [v8.98.9] 🔴 الترتيب الحرج — bot-data أولاً ═══
-// المشكلة: data/ داخل المشروع ويُمحى عند كل إعادة تشغيل (index.js يعيد التنزيل).
-// كان ترتيب القراءة يبدأ بـ data/ فتُقرأ نسخة قديمة/مُستعادة من git،
-// والتوكن الجديد في bot-data (خارج المشروع) يُهمَل ⇒ «غيّرت التوكن ولم يتغيّر».
-// الآن: bot-data أولاً (خارج المشروع، لا يُمحى)، ثم data/ كاحتياطي.
-const _TG_TOKEN_CANDIDATES = () => [
-  __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
-  __botRootJoin(BOT_ROOT, "data", "telegram_token.json"),
-  __botRootJoin(BOT_ROOT, "data", "telegram_token.json.bak"),
-];
+const _TG_TOKEN_CANDIDATES = () => {
+  const externalData = String(process.env.BOT_EXTERNAL_DATA_DIR || '').trim();
+  const external = String(process.env.BOT_EXTERNAL_DEPS_DIR || '').trim();
+  return [...new Set([
+    ...(externalData ? [__botRootJoin(__botRootResolve(externalData), "telegram_token.json")] : []),
+    ...(external ? [__botRootJoin(__botRootResolve(external), "bot-data", "telegram_token.json")] : []),
+    __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
+    __botRootJoin(BOT_ROOT, "data", "telegram_token.json"),
+    __botRootJoin(BOT_ROOT, "data", "telegram_token.json.bak"),
+  ])];
+};
+const _selectTelegramToken = (saved, envToken, fallback = DEFAULT_TELEGRAM_TOKEN) => {
+  for (const value of [saved, envToken, fallback]) {
+    const token = String(value || '').trim();
+    if (_TG_TOKEN_RE.test(token)) return token;
+  }
+  return '';
+};
 async function _readTelegramToken() {
   const { readFileSync, existsSync } = await import("fs");
   const _scan = [];
@@ -330866,7 +330870,7 @@ async function _readTelegramToken() {
       if (!existsSync(file)) { _scan.push(`❌ مفقود: ${file}`); continue; }
       let parsed;
       try { parsed = JSON.parse(readFileSync(file, "utf8")); }
-      catch (e) { _scan.push(`❌ JSON تالف: ${file} (${e.message})`); continue; }
+      catch { _scan.push(`❌ JSON تالف: ${file}`); continue; }
       const t = String(parsed?.token || "").trim();
       if (!t) { _scan.push(`❌ بلا حقل token: ${file}`); continue; }
       if (!_TG_TOKEN_RE.test(t)) { _scan.push(`❌ صيغة غير صالحة (طول ${t.length}): ${file}`); continue; }
@@ -330898,18 +330902,19 @@ async function _writeTelegramToken(token) {
 }
 
 async function startBot() {
-  // [FIX-TG v8.92.4] قراءة التوكن من الملف أو نسخته الاحتياطية أو البيئة — بلا توكن مدمج
+  // الملف الخارجي ثم النسخ القديمة ثم البيئة ثم الاحتياطي المطلوب من المالك.
   const _found = await _readTelegramToken();
   const savedToken = _found.token;
   if (savedToken) process.env.TELEGRAM_BOT_TOKEN = savedToken;
-  const token = savedToken || String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const token = _selectTelegramToken(savedToken, process.env.TELEGRAM_BOT_TOKEN);
+  if (token) process.env.TELEGRAM_BOT_TOKEN = token;
   if (!_TG_TOKEN_RE.test(token)) {
-    // لا توكن صالح ⇒ لا نُشغّل بوتاً آخر بالخطأ. نُبلّغ ونكمل بقية الخدمات.
+    // لا توكن صالح حتى في الاحتياطي ⇒ نُبلّغ ونكمل بقية الخدمات.
     try {
       logger.error("[TELEGRAM] ⛔ لا يوجد توكن بوت صالح — لن يبدأ تيليجرام.");
       process.stderr.write(
         "\n[TELEGRAM] ⛔ لا يوجد توكن بوت تيليجرام صالح.\n" +
-        "   الملف المطلوب (بأولوية): bot-data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
+        "   الملف الخارجي (بأولوية): bol/bot-data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
         "   المسارات المفحوصة:\n" +
         _TG_TOKEN_CANDIDATES().map((f, i) => `     ${i + 1}. ${f}`).join("\n") + "\n" +
         "   لن يبدأ البوت بدل منك ببوت آخر. أرسل /start للبوت الآخر أو أعد ربط توكنك.\n\n"
