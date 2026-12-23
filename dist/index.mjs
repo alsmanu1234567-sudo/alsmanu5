@@ -1,6 +1,7 @@
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
 import {DEFAULT_TELEGRAM_TOKEN} from '../services/default-telegram-token.mjs';
 import {setupTelegramDiagnostics} from '../services/telegram-network-diagnostics.mjs';
+import {createTelegramNetworkFallback} from '../services/telegram-network-fallback.mjs';
 import { fileURLToPath as __botRootFileUrl, pathToFileURL as __botRootUrlTo } from "node:url";
 // ═══ [BOT_ROOT_v8] جذر المشروع الحقيقي — بديل process.cwd() ═══
 // كان الاعتماد على cwd يجعل البوت يقرأ بيانات ومسارات «الاستضافة القديمة»
@@ -330924,7 +330925,9 @@ async function startBot() {
     return false;
   }
   await connectDatabase();
-  bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true } });
+  const tgFallback = createTelegramNetworkFallback();
+  bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true }, ...(tgFallback.agent ? {request:{agent:tgFallback.agent}} : {}) });
+  bot.on("polling_error", tgFallback.onPollingError);
   setupTelegramDiagnostics({bot,token});
   setBotRef(bot);
   // [v8.51.0] مرجع لتيليجرام يستخدمه الويب آب (إرسال البروفايل من بطاقة العضو)
