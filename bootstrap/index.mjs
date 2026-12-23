@@ -13,6 +13,7 @@ import { loadConfig, applyDefaults } from "../core/config.mjs";
 import { ensure as ensurePackages, missingDeclaredPackages } from "../infrastructure/package-manager.mjs";
 import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manager.mjs";
 import { spawnBot } from "../infrastructure/process-manager.mjs";
+import { createRuntimeLog } from "./runtime-log.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
@@ -88,6 +89,18 @@ const REQUIRED_PACKAGES = [
 let runner = null;
 let engine = null;
 let shuttingDown = false;
+let ownsLock = false, runtimeLog = null, terminalFailure = false;
+const terminalWrite = process.stdout.write.bind(process.stdout);
+function phase(message) {
+  const line = `[🎮 سيرفر اللعبة] ${message}\n`;
+  try { runtimeLog?.write('phases', line); } catch {}
+  try { terminalWrite(line); } catch {}
+}
+function releaseLock() {
+  if (!ownsLock) return;
+  try { if (Number(readFileSync(PID_FILE, 'utf8').trim()) === process.pid) rmSync(PID_FILE, { force: true }); } catch {}
+  ownsLock = false;
+}
 
 function isAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -98,10 +111,11 @@ function acquireLock() {
   mkdirSync(RUNTIME_DIR, { recursive: true });
   if (existsSync(PID_FILE)) {
     const oldPid = Number(readFileSync(PID_FILE, "utf8").trim());
-    if (isAlive(oldPid)) throw new Error(`البوت يعمل مسبقاً (PID ${oldPid})`);
+    if (isAlive(oldPid)) { const error = new Error(`البوت يعمل مسبقاً (PID ${oldPid})`); error.code = 'ALREADY_RUNNING'; throw error; }
     rmSync(PID_FILE, { force: true });
   }
   writeFileSync(PID_FILE, String(process.pid), { flag: "wx", mode: 0o600 });
+  ownsLock = true;
 }
 
 function dependencyFingerprint() {
@@ -241,6 +255,7 @@ function cleanBotTemp() {
 async function shutdown(signal, code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  phase('جارٍ إيقاف السيرفر بأمان…');
   wrn(`إيقاف نظيف (${signal})`);
   // ═══ [HA-v8.99.0] 🔴 إيقاف آمن للطابور الدائم ═══
   // كان: `setTimeout(exit, 1500)` يقتل العملية فوراً ⇒ كل رسالة معلّقة في
@@ -256,13 +271,28 @@ async function shutdown(signal, code = 0) {
     wrn(`تعذّر إيقاف الطابور بأمان: ${error?.message}`);
   }
   try { await engine?.stop?.(); } catch {}
+  // Drain the child's final stdout/stderr before closing the combined log.
+  const child = runner?.getChild?.();
+  let waitForChild = Promise.resolve();
+  if (child && child.exitCode === null && child.signalCode === null) {
+    waitForChild = new Promise(resolveWait => {
+      const timeout = setTimeout(resolveWait, 3000);
+      child.once('close', () => { clearTimeout(timeout); resolveWait(); });
+    });
+  }
   try { runner?.stop?.(); } catch {}
-  rmSync(PID_FILE, { force: true });
+  await waitForChild;
+  phase('اكتملت إجراءات الإيقاف.');
   setTimeout(() => process.exit(code), 500).unref();
 }
 
 async function main() {
   acquireLock();
+  const logPath = join(EXTERNAL_DEPS_DIR, 'server-control', 'bot.log');
+  process.env.BOT_SERVER_CONTROL_LOG = logPath;
+  runtimeLog = createRuntimeLog({ path: logPath, onError: () => phase('تعذّر تحديث ملف السجل؛ تحقق من المساحة والصلاحيات.') });
+  runtimeLog.install();
+  phase('بدء تشغيل السيرفر…');
   process.once("SIGINT", () => shutdown("SIGINT"));
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("uncaughtException", (error) => {
@@ -273,7 +303,11 @@ async function main() {
     console.error(error);
     shutdown("unhandledRejection", 1);
   });
-  process.once("exit", () => rmSync(PID_FILE, { force: true }));
+  process.once("exit", code => {
+    if (code && !terminalFailure) phase('تعذّر تشغيل السيرفر؛ راجع ملف السجل الخاص.');
+    runtimeLog?.close();
+    releaseLock();
+  });
 
   banner("WhatsApp Bot Pro — Safe Bootstrap");
   // [PATH-PORTABILITY] نطبع تخطيط المسارات بوضوح حتى لا يظهر «مسار استضافة قديمة» بالخطأ
@@ -313,6 +347,8 @@ async function main() {
   } catch (error) {
     wrn(`[FULL-PERSIST] فشل جزئي (البيانات الأساسية سليمة): ${error.message}`);
   }
+  phase('تم تجهيز مسارات وبيانات السيرفر.');
+  phase('جارٍ فحص متطلبات التشغيل…');
   runAllChecks({ minNode: 18, minRAM: 150 });
   loadConfig(BASE_DIR);
   applyDefaults();
@@ -331,6 +367,7 @@ async function main() {
   } else {
     await ensureDependenciesOnce();
   }
+  phase('اكتمل فحص المتطلبات الأساسية.');
   // [FFMPEG v8.72.0] تحويل الفيديو/الصورة إلى ملصق يحتاج ffmpeg.
   // نفس مسار المكتبات الخارجي (EXTERNAL_DEPS_DIR/node_modules/ffmpeg-static).
   // إن كان سليماً لا يُعاد تثبيته؛ وإن كان ناقصاً يُنزّل مرة واحدة فقط.
@@ -425,6 +462,7 @@ assertSingleBaileysRuntime();
   }
   if (process.argv.includes("--check-only")) {
     ok("فحص bootstrap اكتمل دون تشغيل البوت");
+    phase('اكتمل فحص السيرفر دون تشغيله.');
     return;
   }
   // [SMART-PATHS] نعيد استخدام yt-dlp من المخزن الخارجي بدل تنزيله كل تشغيل
@@ -476,10 +514,14 @@ assertSingleBaileysRuntime();
   // [RAM-CAP] نقرأ حد الحاوية أولاً ونمرّره للمشغّل ليفرض سقف كومة V8 مناسب
   const limitMb = readMemoryLimitMb();
   reportBaileysVersion();
+  phase('جارٍ بدء عملية السيرفر…');
   runner = spawnBot(BASE_DIR, {
     autoRestart: true,
     memoryLimitMb: limitMb,
-    onSpawn: (child) => engine?.setChildProcess?.(child),
+    outputSink: (source, chunk) => runtimeLog.write(source, chunk),
+    onSpawn: (child) => { engine?.setChildProcess?.(child); if (child.pid) phase('بدأت عملية السيرفر؛ جاري تهيئة الخدمات.'); },
+    onError: () => phase('تعذّر بدء عملية السيرفر؛ راجع ملف السجل الخاص.'),
+    onExit: () => { if (!shuttingDown) phase('توقفت عملية السيرفر؛ ستتم إعادة المحاولة حسب إعدادات المراقبة.'); },
   });
   // [MEMORY-GUARD] حارس الرام: تسجيل دوري + إعادة تشغيل واقية قبل أن يخنق السيرفر
   try {
@@ -546,12 +588,17 @@ assertSingleBaileysRuntime();
     },
   }).catch((error) => {
     wrn(`Session Engine لم يبدأ: ${error.message}`);
+    phase('تعذر تشغيل خدمة مراقبة السيرفر؛ راجع ملف السجل الخاص.');
     return null;
   });
+  if (engine) phase('خدمة مراقبة السيرفر جاهزة.');
 }
 
 main().catch((error) => {
-  console.error(`فشل التشغيل: ${error.message}`);
-  rmSync(PID_FILE, { force: true });
+  if (runtimeLog) console.error('فشل التشغيل:', error?.stack || error);
+  terminalFailure = true;
+  phase(error?.code === 'ALREADY_RUNNING' ? 'السيرفر يعمل مسبقاً.' : runtimeLog ? 'تعذّر تشغيل السيرفر؛ راجع ملف السجل الخاص.' : 'تعذّر تهيئة سجل السيرفر؛ تحقق من المساحة والصلاحيات.');
+  runtimeLog?.close();
+  releaseLock();
   process.exit(1);
 });
