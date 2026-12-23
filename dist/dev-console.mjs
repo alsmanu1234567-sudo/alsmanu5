@@ -51,10 +51,13 @@ export function devKey() {
   } catch {}
   const k = randomBytes(12).toString("hex");
   try {
-    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(KEY_FILE, k, "utf8");
-  } catch {}
-  return k;
+    mkdirSync(_botDataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(KEY_FILE, k, { encoding:"utf8", mode:0o600, flag:"wx" });
+    return k;
+  } catch (error) {
+    if (error.code === 'EEXIST') { const existing=readFileSync(KEY_FILE, 'utf8').trim(); if(existing)return existing; }
+    throw new Error('تعذر حفظ مفتاح لوحة المطوّر في التخزين الدائم');
+  }
 }
 
 function _keyOk(req) {

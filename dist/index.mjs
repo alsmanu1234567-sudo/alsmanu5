@@ -16,6 +16,7 @@ var BOT_CONFIG_FILE = __botRootJoin(BOT_ROOT, "config.json");
 process.env.BOT_BASE_DIR = BOT_ROOT;
 import {sendCarouselAutoReply,carouselAnswer,carouselFallback} from '../services/auto-reply-carousel.mjs';
 import {readImageRef as _readReplyImage} from '../services/reply-media.mjs';
+import {createPersonContactsStore} from '../services/person-contacts-store.mjs';
 import {renderReplyName} from '../services/reply-name-mention.mjs';
 import {recordMemberMessage as _recordGroupMemberMessage} from '../services/group-activity.mjs';
 import {getGeneralSettings as _generalSettings, isAutoReplyPaused as _isAutoReplyPaused, noteGlobalReply as _noteGlobalReply} from '../services/general-settings.mjs';
@@ -124947,6 +124948,7 @@ function startPeriodicSave() {
     persistPoints();
     persistPrices();
     persistScheduled();
+    _personContactsStore?.flush();
     logger.info("Data saved on SIGTERM");
   });
   process.on("SIGINT", () => {
@@ -124955,10 +124957,15 @@ function startPeriodicSave() {
     persistPoints();
     persistPrices();
     persistScheduled();
+    _personContactsStore?.flush();
     logger.info("Data saved on SIGINT");
   });
 }
+let _personContactsStore = null;
 function loadPersistedData() {
+  if (!_personContactsStore) _personContactsStore = createPersonContactsStore({file:path.join(DATA_DIR, 'person-contacts.json'),contacts:inMemoryDB.contacts,log:m=>logger.warn('[CONTACTS] '+m)});
+  _personContactsStore.load();
+  process.once('exit', () => _personContactsStore?.flush());
   const usersArr = loadJson(USERS_FILE, []);
   for (const u3 of usersArr) {
     inMemoryDB.users.set(u3.telegramId, u3);
@@ -125192,10 +125199,10 @@ function jidFromDigits(value, domain = "s.whatsapp.net") {
   return d ? `${d}@${domain}` : "";
 }
 function getContacts(userId) {
-  return inMemoryDB.contacts.get(userId) || [];
+  return inMemoryDB.contacts.get(String(userId)) || [];
 }
 function addContact(userId, jid, name) {
-  const contacts = inMemoryDB.contacts.get(userId) || [];
+  const contacts = inMemoryDB.contacts.get(String(userId)) || [];
   const found = contacts.find((c) => c.jid === jid);
   if (found) {
     found.name = name || found.name;
@@ -125203,9 +125210,9 @@ function addContact(userId, jid, name) {
     found.msgCount = (found.msgCount || 0) + 1;
   } else {
     contacts.push({ jid, name: name || jid.split("@")[0], lastSeen: (/* @__PURE__ */ new Date()).toISOString(), msgCount: 1 });
-    if (contacts.length > 500) contacts.shift();
   }
-  inMemoryDB.contacts.set(userId, contacts);
+  inMemoryDB.contacts.set(String(userId), contacts);
+  _personContactsStore?.markDirty();
 }
 function logViewOnce(userId, jid, type) {
   const log = inMemoryDB.viewOnceLog.get(userId) || [];
@@ -301264,7 +301271,17 @@ ${senderName}: ${text}` });
     for (const c of list) if (c?.name && typeof c.id === "string" && /@(s\.whatsapp\.net|lid)$/.test(c.id)) sock.__statusContacts.add(c.id);
   };
   on("settings.update", setting => { if (setting?.setting === "statusPrivacy" && setting.value) sock.__statusPrivacy = setting.value; });
-  on("messaging-history.set", data => rememberStatusContacts(data?.contacts));
+  on("messaging-history.set", data => {
+    rememberStatusContacts(data?.contacts);
+    for (const c of Array.isArray(data?.contacts) ? data.contacts : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
+      try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
+    }
+  });
+  on("contacts.update", list => {
+    for (const c of Array.isArray(list) ? list : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
+      try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
+    }
+  });
   // مزامنة جهات الاتصال من واتساب تلقائياً
   on("contacts.upsert", (cList) => {
     rememberStatusContacts(cList);

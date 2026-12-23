@@ -51,25 +51,27 @@ function loadTokens() {
     try { console.warn("[WEBAPP-AUTH] ملف التوكنات تالف — استُعيد من النسخة الاحتياطية"); } catch { }
     return bak;
   }
+  if (existsSync(TOKENS_FILE) || existsSync(`${TOKENS_FILE}.bak`)) throw new Error('ملف توكنات الويب تالف أو غير قابل للقراءة؛ لم يتم إنشاء توكن بديل');
   return {};
 }
 function saveTokens(t) {
   const text = JSON.stringify(t, null, 2);
-  const tmp = `${TOKENS_FILE}.tmp-${process.pid}`;
+  const tmp = `${TOKENS_FILE}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  let created = false;
   try {
     if (existsSync(TOKENS_FILE)) {
-      try { const cur = _readTokenFile(TOKENS_FILE); if (cur) writeFileSync(`${TOKENS_FILE}.bak`, JSON.stringify(cur, null, 2), "utf8"); } catch { }
+      try { const cur = _readTokenFile(TOKENS_FILE); if (cur) writeFileSync(`${TOKENS_FILE}.bak`, JSON.stringify(cur, null, 2), {encoding:"utf8", mode:0o600}); } catch { }
     }
-    writeFileSync(tmp, text, "utf8");
-    renameSync(tmp, TOKENS_FILE);
+    writeFileSync(tmp, text, {encoding:"utf8", mode:0o600, flag:'wx'}); created = true;
+    renameSync(tmp, TOKENS_FILE); created = false;
     // [FIX-TOKEN] نُحدّث النسخة الاحتياطية أيضاً — أول حفظ كان يتركها غير
     // موجودة، فأول تلف بعدها يفقد كل التوكنات بلا مصدر للاستعادة.
-    try { writeFileSync(`${TOKENS_FILE}.bak`, text, "utf8"); } catch { }
+    try { writeFileSync(`${TOKENS_FILE}.bak`, text, {encoding:"utf8", mode:0o600}); } catch { }
     return true;
   } catch {
-    try { writeFileSync(TOKENS_FILE, text, "utf8"); return true; } catch { return false; }
+    return false;
   } finally {
-    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { }
+    try { if (created) unlinkSync(tmp); } catch { }
   }
 }
 // رمز ثابت لكل مستخدم — يُنشأ مرة واحدة ويُعاد استخدامه
@@ -81,7 +83,7 @@ export function tokenForUser(uid) {
   if (found) return found[0];
   const tok = randomBytes(24).toString("hex");
   tokens[tok] = uid;
-  saveTokens(tokens);
+  if (!saveTokens(tokens)) throw new Error('تعذر حفظ توكن الويب في التخزين الدائم');
   return tok;
 }
 

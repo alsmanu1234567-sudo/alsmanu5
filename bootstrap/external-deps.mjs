@@ -273,6 +273,20 @@ export function prepareExternalSessionStorage(baseDir, externalDir = getExternal
  * بنفس أسلوب الجلسات: نقل آمن مرة واحدة ثم رابط رمزي.
  * بدون ذلك تُفقد البيانات كل مرة يعيد المشغّل تنزيل الكود.
  */
+// Preserve the complete old tree before merging. Existing destination files
+// always win; conflicting originals remain in a private external archive.
+function archiveAndMerge(source, destination, externalRoot, label) {
+  const archiveRoot = join(externalRoot, 'preserved-originals');
+  mkdirSync(archiveRoot, { recursive: true, mode: 0o700 });
+  let archive;
+  do { archive = join(archiveRoot, `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`); } while (lstatOrNull(archive));
+  // No destructive copy-and-delete fallback: on EXDEV leave the original intact.
+  renameSync(source, archive);
+  try { cpSync(archive, destination, { recursive: true, force: false, errorOnExist: false }); }
+  catch (error) { try { renameSync(archive, source); } catch {} throw error; }
+  return archive;
+}
+
 export function prepareExternalDataStorage(baseDir, externalDir = getExternalDepsDir(baseDir)) {
   const projectRoot = resolve(baseDir);
   const projectData = join(projectRoot, "bot-data");
@@ -283,6 +297,7 @@ export function prepareExternalDataStorage(baseDir, externalDir = getExternalDep
   mkdirSync(externalRoot, { recursive: true });
   mkdirSync(dirname(externalData), { recursive: true, mode: 0o700 });
 
+  let archived = null;
   const projectInfo = lstatOrNull(projectData);
   const externalInfo = lstatOrNull(externalData);
 
@@ -297,30 +312,19 @@ export function prepareExternalDataStorage(baseDir, externalDir = getExternalDep
   if (projectInfo?.isSymbolicLink()) {
     const target = resolve(dirname(projectData), readlinkSync(projectData));
     if (target !== externalData) {
-      // رابط قديم لمسار لا يطابق الاكتشاف الحالي — نصحّحه بدل الفشل
-      try { rmSync(projectData, { force: true }); } catch { }
-      try { symlinkSync(externalData, projectData, process.platform === "win32" ? "junction" : "dir"); } catch { }
+      throw new Error('bot-data مرتبط بمخزن مختلف؛ لم نغيّر الرابط أو محتواه');
     }
   } else if (projectInfo) {
     if (!projectInfo.isDirectory()) return { externalData, projectData, skipped: true };
-    if (externalInfo) {
-      // يوجد الاثنان: ندمج ما في الداخل إلى الخارج دون حذف أي شيء
-      cpSync(projectData, externalData, { recursive: true, force: false, errorOnExist: false });
-    } else {
-      try {
-        renameSync(projectData, externalData);
-      } catch {
-        cpSync(projectData, externalData, { recursive: true, force: false, errorOnExist: false });
-      }
-    }
-    try { rmSync(projectData, { recursive: true, force: true }); } catch { }
+    if (externalInfo) archived = archiveAndMerge(projectData, externalData, externalRoot, 'bot-data');
+    else renameSync(projectData, externalData);
   }
 
   if (!lstatOrNull(externalData)) mkdirSync(externalData, { recursive: true, mode: 0o700 });
   if (!lstatOrNull(projectData)) {
     try { symlinkSync(externalData, projectData, process.platform === "win32" ? "junction" : "dir"); } catch { }
   }
-  return { externalData, projectData };
+  return { externalData, projectData, archived };
 }
 
 /**
@@ -381,18 +385,15 @@ export function ensureExternalPersistDirs(baseDir, externalDir = getExternalDeps
 
     // مجلد داخلي حقيقي ⇒ انقله للخارج (بلا حذف)
     if (pInfo && !pInfo.isSymbolicLink() && pInfo.isDirectory()) {
-      if (!eInfo) {
-        try { renameSync(projectPath, externalPath); moved.push(name); } catch {
-          try { cpSync(projectPath, externalPath, { recursive: true, force: false, errorOnExist: false }); moved.push(name + "(copy)"); } catch { skipped.push(name); continue; }
+      try {
+        if (name === 'auto-reply-media' || name === 'channel-images') {
+          assertNoNestedSymlinks(projectPath);
+          if (eInfo?.isDirectory() && !eInfo.isSymbolicLink()) assertNoNestedSymlinks(externalPath);
         }
-      } else {
-        // يوجد في المكانين ⇒ ندمج بلا استبدال ثم نُزيل الداخلي بعد النجاح
-        try {
-          cpSync(projectPath, externalPath, { recursive: true, force: false, errorOnExist: false });
-          moved.push(name + "(merge)");
-        } catch { skipped.push(name); continue; }
-      }
-      try { rmSync(projectPath, { recursive: true, force: true }); } catch { skipped.push(name); continue; }
+        if (!eInfo) { renameSync(projectPath, externalPath); moved.push(name); }
+        else if (eInfo.isDirectory() && !eInfo.isSymbolicLink()) { archiveAndMerge(projectPath, externalPath, externalRoot, name); moved.push(name + "(archived-merge)"); }
+        else { skipped.push(name); continue; }
+      } catch { skipped.push(name); continue; }
       pInfo = null;
     }
 
@@ -401,7 +402,7 @@ export function ensureExternalPersistDirs(baseDir, externalDir = getExternalDeps
       let target = null;
       try { target = resolve(dirname(projectPath), readlinkSync(projectPath)); } catch { }
       if (target === externalPath) continue;
-      try { rmSync(projectPath, { force: true }); } catch { }
+      skipped.push(name); continue;
     }
 
     // أنشئ الهدف ثم اربطه
@@ -424,4 +425,41 @@ export function ensureExternalPersistDirs(baseDir, externalDir = getExternalDeps
     } catch { }
   }
   return { moved, linked, skipped };
+}
+
+function assertNoNestedSymlinks(root) {
+  for (const entry of readdirSync(root, {withFileTypes:true})) {
+    const child=join(root,entry.name), info=lstatSync(child);
+    if(info.isSymbolicLink())throw Error('مجلد الوسائط يحتوي رابطاً رمزياً داخلياً؛ لم تُنقل البيانات');
+    if(info.isDirectory())assertNoNestedSymlinks(child);
+    else if(!info.isFile())throw Error('مجلد الوسائط يحتوي نوع ملف غير مدعوم');
+  }
+}
+
+// The runtime actually reads data/<name>, not the similarly named root folders.
+// Keep both old runtime paths and old absolute references working via symlinks.
+export function prepareExternalMediaStorage(baseDir, externalDir = getExternalDepsDir(baseDir)) {
+  const projectRoot = resolve(baseDir), externalRoot = resolve(externalDir);
+  const dataDir = join(projectRoot, 'data'); mkdirSync(dataDir, { recursive: true });
+  const results = [];
+  for (const name of ['auto-reply-media', 'channel-images']) {
+    const local = join(dataDir, name), target = join(externalRoot, name);
+    let info = lstatOrNull(local); const dest = lstatOrNull(target);
+    if (dest && (!dest.isDirectory() || dest.isSymbolicLink())) throw Error(`مخزن ${name} الخارجي ليس مجلداً آمناً`);
+    if (info?.isSymbolicLink()) {
+      if (resolve(dirname(local), readlinkSync(local)) !== target) throw Error(`مسار ${name} مربوط بمخزن مختلف؛ لم نغيّره`);
+      if (!dest) mkdirSync(target, { recursive: true, mode: 0o700 });
+      results.push({name, target, linked:true}); continue;
+    }
+    if (info && !info.isDirectory()) throw Error(`مسار ${name} المحلي ليس مجلداً؛ لم نغيّره`);
+    let archive = null;
+    if (info) assertNoNestedSymlinks(local);
+    if (dest) assertNoNestedSymlinks(target);
+    if (info && dest) archive = archiveAndMerge(local, target, externalRoot, name);
+    else if (info) renameSync(local, target);
+    else if (!dest) mkdirSync(target, { recursive: true, mode: 0o700 });
+    symlinkSync(target, local, process.platform === 'win32' ? 'junction' : 'dir');
+    results.push({name, target, linked:true, archive});
+  }
+  return results;
 }

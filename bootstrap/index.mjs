@@ -14,6 +14,7 @@ import { ensure as ensurePackages, missingDeclaredPackages } from "../infrastruc
 import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manager.mjs";
 import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { createRuntimeLog } from "./runtime-log.mjs";
+import { migrateAccessFiles } from "./access-migrate.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
@@ -30,6 +31,7 @@ import {
   prepareExternalSessionStorage,
   prepareExternalDataStorage,
   ensureExternalPersistDirs,
+  prepareExternalMediaStorage,
 } from "./external-deps.mjs";
 
 const BASE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -330,9 +332,11 @@ async function main() {
   ok(`جلسات واتساب محفوظة خارج المشروع: ${sessionStorage.externalSessions}`);
   try {
     const dataStorage = prepareExternalDataStorage(BASE_DIR, EXTERNAL_DEPS_DIR);
+    if (dataStorage.skipped) throw new Error('مسار bot-data غير صالح');
     ok(`بيانات البوت (bot-data) محفوظة خارج المشروع: ${dataStorage.externalData}`);
+    if (dataStorage.archived) wrn(`توجد بيانات قديمة في المكانين؛ حُفظت النسخة المحلية للمراجعة: ${dataStorage.archived}`);
   } catch (error) {
-    wrn(`تعذر نقل bot-data للخارج (سيبقى داخل المشروع): ${error.message}`);
+    throw new Error(`تعذر تجهيز التخزين الدائم للبيانات؛ لم تُحذف النسخة الأصلية: ${error.message}`);
   }
   // ═══ [FULL-PERSIST] كل مجلدات البيانات خارج المشروع ═══
   // المُشغّل (/home/container/index.js) يمسح alsmanu6 بالكامل قبل كل تشغيل
@@ -343,10 +347,18 @@ async function main() {
     const fp = ensureExternalPersistDirs(BASE_DIR, EXTERNAL_DEPS_DIR);
     if (fp.moved.length) ok(`[FULL-PERSIST] نُقلت للخارج: ${fp.moved.join(", ")}`);
     if (fp.linked.length) ok(`[FULL-PERSIST] مربوطة للخارج: ${fp.linked.join(", ")}`);
-    if (fp.skipped.length) wrn(`[FULL-PERSIST] تعذّر: ${fp.skipped.join(", ")}`);
+    if (fp.skipped.length) {
+      wrn(`[FULL-PERSIST] تعذّر: ${fp.skipped.join(", ")}`);
+      if (fp.skipped.some(x=>['auto-reply-media','channel-images','bot-data','wa-sessions'].includes(x))) throw new Error('تعذر ضمان مسار بيانات مطلوب؛ أُوقف الإقلاع لحمايتها');
+    }
   } catch (error) {
-    wrn(`[FULL-PERSIST] فشل جزئي (البيانات الأساسية سليمة): ${error.message}`);
+    throw new Error(`تعذر تجهيز التخزين الدائم: ${error.message}`);
   }
+  const accessMigration = migrateAccessFiles(BASE_DIR, EXTERNAL_DEPS_DIR);
+  if (accessMigration.conflicts.length) wrn('ملفات وصول سابقة مختلفة؛ حُفظت النسخ القديمة خارجياً دون استبدال: ' + accessMigration.conflicts.join(', '));
+  const mediaStores = prepareExternalMediaStorage(BASE_DIR, EXTERNAL_DEPS_DIR);
+  ok(`تخزين الوسائط الخارجي جاهز: ${mediaStores.map(x => x.name).join(', ')}`);
+  for(const entry of mediaStores) if(entry.archive) wrn(`وسائط قديمة متعارضة محفوظة للمراجعة: ${entry.archive}`);
   phase('تم تجهيز مسارات وبيانات السيرفر.');
   phase('جارٍ فحص متطلبات التشغيل…');
   runAllChecks({ minNode: 18, minRAM: 150 });
