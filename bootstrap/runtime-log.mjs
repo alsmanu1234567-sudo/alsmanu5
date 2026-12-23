@@ -1,14 +1,45 @@
 /** Private, bounded combined log for the bootstrap and its child process. */
-import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 const MAX_LINE_CHARS = 256 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
-export function createRuntimeLog({ path, maxLines = 2000, flushIntervalMs = 500, onError = () => {} }) {
+// Keep the legacy log untouched, and never replace an existing destination.
+export function prepareRuntimeLog({path, legacyPath, controlPath}) {
+  mkdirSync(dirname(path), {recursive:true, mode:0o700});
+  if (legacyPath) {
+    try {
+      const stat=lstatSync(legacyPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw Error('مسار السجل القديم ليس ملفاً عادياً');
+      try { copyFileSync(legacyPath,path,constants.COPYFILE_EXCL); chmodSync(path,0o600); }
+      catch(error) { if(error.code!=='EEXIST') throw error; }
+    } catch(error) { if(error.code!=='ENOENT') throw error; }
+  }
+  if (controlPath) {
+    try { writeFileSync(controlPath,'on\n',{flag:'wx',mode:0o600}); }
+    catch(error) { if(error.code!=='EEXIST') throw error; }
+  }
+}
+
+export function terminalLogEnabled(path) {
+  if (!path) return false;
+  let fd;
+  try {
+    fd=openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    const stat=fstatSync(fd);
+    if(!stat.isFile() || stat.size > 64) return false;
+    const buf=Buffer.alloc(65), n=readSync(fd,buf,0,buf.length,0);
+    return buf.subarray(0,n).toString('utf8').trim().toLowerCase()==='on';
+  } catch(error) { return error.code==='ENOENT'; }
+  finally { if(fd!==undefined) closeSync(fd); }
+}
+
+export function createRuntimeLog({ path, controlPath = null, maxLines = 2000, flushIntervalMs = 500, onError = () => {} }) {
   if (!path || !Number.isInteger(maxLines) || maxLines < 1) throw Error('Invalid runtime log options');
   const lines = [], partials = new Map(), decoders = new Map();
+  const terminalOut = process.stdout.write.bind(process.stdout), terminalErr = process.stderr.write.bind(process.stderr);
   let dirty = false, closed = false, warned = false, timer = null, counter = 0, storedBytes = 0;
   const report = error => { if (!warned) { warned = true; try { onError(error); } catch {} } };
   const appendLine = line => { lines.push(line); storedBytes += Buffer.byteLength(line) + 1; while (lines.length > maxLines || storedBytes > MAX_FILE_BYTES) { const old = lines.shift(); storedBytes -= Buffer.byteLength(old) + 1; } };
@@ -47,6 +78,9 @@ export function createRuntimeLog({ path, maxLines = 2000, flushIntervalMs = 500,
   };
   const write = (source, chunk, encoding = 'utf8') => {
     if (closed || chunk == null) return;
+    if (source !== 'phases' && controlPath && terminalLogEnabled(controlPath)) {
+      try { (source.endsWith('stderr') ? terminalErr : terminalOut)(chunk); } catch {}
+    }
     let decoder = decoders.get(source); if (!decoder) { decoder = new StringDecoder('utf8'); decoders.set(source, decoder); }
     const text = typeof chunk === 'string' ? chunk : decoder.write(Buffer.from(chunk));
     const pieces = ((partials.get(source) || '') + text).split('\n');

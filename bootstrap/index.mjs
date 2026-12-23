@@ -13,7 +13,7 @@ import { loadConfig, applyDefaults } from "../core/config.mjs";
 import { ensure as ensurePackages, missingDeclaredPackages } from "../infrastructure/package-manager.mjs";
 import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manager.mjs";
 import { spawnBot } from "../infrastructure/process-manager.mjs";
-import { createRuntimeLog } from "./runtime-log.mjs";
+import { createRuntimeLog, prepareRuntimeLog } from "./runtime-log.mjs";
 import { migrateAccessFiles } from "./access-migrate.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
@@ -290,9 +290,11 @@ async function shutdown(signal, code = 0) {
 
 async function main() {
   acquireLock();
-  const logPath = join(EXTERNAL_DEPS_DIR, 'server-control', 'bot.log');
+  const logPath = join(EXTERNAL_DEPS_DIR, 'bot.log');
+  const controlPath = join(EXTERNAL_DEPS_DIR, 'log.txt');
+  prepareRuntimeLog({path: logPath, legacyPath: join(EXTERNAL_DEPS_DIR, 'server-control', 'bot.log'), controlPath});
   process.env.BOT_SERVER_CONTROL_LOG = logPath;
-  runtimeLog = createRuntimeLog({ path: logPath, onError: () => phase('تعذّر تحديث ملف السجل؛ تحقق من المساحة والصلاحيات.') });
+  runtimeLog = createRuntimeLog({ path: logPath, controlPath, onError: () => phase('تعذّر تحديث ملف السجل؛ تحقق من المساحة والصلاحيات.') });
   runtimeLog.install();
   phase('بدء تشغيل السيرفر…');
   process.once("SIGINT", () => shutdown("SIGINT"));
@@ -496,7 +498,7 @@ assertSingleBaileysRuntime();
 
   // The standalone control service is copied next to external dependencies, not into session storage.
   const serverControlDir = join(EXTERNAL_DEPS_DIR, "server-control");
-  try { mkdirSync(serverControlDir, { recursive: true, mode: 0o700 }); cpSync(join(BASE_DIR, "server-control"), serverControlDir, { recursive: true }); process.env.BOT_SERVER_CONTROL_DIR = serverControlDir; process.env.BOT_SERVER_CONTROL_LOG = join(serverControlDir, "bot.log"); }
+  try { mkdirSync(serverControlDir, { recursive: true, mode: 0o700 }); cpSync(join(BASE_DIR, "server-control"), serverControlDir, { recursive: true }); process.env.BOT_SERVER_CONTROL_DIR = serverControlDir; }
   catch (error) { wrn("لوحة السيرفر المستقلة غير جاهزة: " + error.message); }
   // [RAM-PRESSURE] تحرير الذاكرة بلا إسقاط البوت: إيقاف لوحة السيرفر (عملية Node + نفق)
   // + تنظيف مجلدات الجلسات غير المكتملة. تُستخدم عند الضغط وقبل أي إعادة تشغيل.

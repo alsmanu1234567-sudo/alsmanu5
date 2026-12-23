@@ -56,7 +56,7 @@ function targetDefs(root) {
       dir: path.join(root, 'data', 'logs'),
       pattern: /\.log$|\.log\.\d+$/i,
       keepLatest: 0,
-      note: 'سجلات تشغيل. السجل الحالي (server-control/bot.log) لا يُمسّ.',
+      note: 'سجلات تشغيل. سجل التشغيل الحالي في المخزن الخارجي (bot.log) لا يُمسّ.',
     },
   ];
 }
