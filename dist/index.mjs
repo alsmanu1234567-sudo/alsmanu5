@@ -1,5 +1,6 @@
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
 import {DEFAULT_TELEGRAM_TOKEN} from '../services/default-telegram-token.mjs';
+import {setupTelegramDiagnostics} from '../services/telegram-network-diagnostics.mjs';
 import { fileURLToPath as __botRootFileUrl, pathToFileURL as __botRootUrlTo } from "node:url";
 // ═══ [BOT_ROOT_v8] جذر المشروع الحقيقي — بديل process.cwd() ═══
 // كان الاعتماد على cwd يجعل البوت يقرأ بيانات ومسارات «الاستضافة القديمة»
@@ -294362,7 +294363,7 @@ function setBotRef(bot2) {
       const m = String(err?.message || err || "");
       const code = Number(err?.response?.statusCode || err?.code || 0);
       const isDup = code === 409 || /409|Conflict|terminated by other getUpdates/i.test(m);
-      if (!isDup) { try { console.error("[POLLING-ERROR]", m.slice(0, 200)); } catch { } return; }
+      if (!isDup) return; // Network details are reported safely and rate-limited by TG-DIAG.
       if (Date.now() - _dupLastAt < 10 * 60 * 1000) return;
       _dupLastAt = Date.now();
       try { console.error("[DUP-INSTANCE] نسخة أخرى من البوت تعمل بنفس التوكن (409 Conflict) — أوقف القديمة"); } catch { }
@@ -330924,6 +330925,7 @@ async function startBot() {
   }
   await connectDatabase();
   bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true } });
+  setupTelegramDiagnostics({bot,token});
   setBotRef(bot);
   // [v8.51.0] مرجع لتيليجرام يستخدمه الويب آب (إرسال البروفايل من بطاقة العضو)
   import("./lib/tg-send.mjs").then((m) => m.setTgBot(bot)).catch(() => {});
@@ -331385,21 +331387,7 @@ async function startBot() {
       }
     }
   });
-  bot.on("polling_error", (err) => {
-    // [v8.98.11] 409/401 كانا يُبتلعان بصمت (ETELEGRAM) ⇒ بوت «زومبي»: العملية حيّة ولا تستقبل شيئاً
-    try {
-      const _m = String(err?.message || err || "");
-      if (/409|Conflict/i.test(_m)) {
-        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 409 Conflict \u2014 نسخة أخرى تعمل بنفس التوكن الآن! " + _m.slice(0, 200) + "\n");
-        return;
-      }
-      if (/401|Unauthorized/i.test(_m)) {
-        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 401 Unauthorized \u2014 التوكن مرفوض/ملغى. " + _m.slice(0, 200) + "\n");
-        return;
-      }
-    } catch { }
-    if (err?.code !== "ETELEGRAM") logger.error({ err }, "Polling error");
-  });
+  // Polling errors are handled by TG-DIAG (rate-limited, without raw stacks or credentials).
   const devId = parseInt(DEVELOPER_ID);
   if (!isNaN(devId)) {
     setTimeout(async () => {
