@@ -1,6 +1,6 @@
 import {createServerFiles} from '../services/developer/server-files.mjs';
 import {downloadPublicRepo} from '../services/developer/repository-download.mjs';
-import {randomBytes} from 'node:crypto';
+import {createDeveloperAccessStore} from '../services/developer/access-store.mjs';
 import {readFile} from 'node:fs/promises';
 import {runShell} from '../services/developer/shell.mjs';
 import {askCodeAI} from '../services/developer/code-ai.mjs';
@@ -15,11 +15,11 @@ import {createSessionRoutes} from './developer-session-routes.mjs';
 import {readdirSync as _rdSess, statSync as _stSess} from 'node:fs';
 import {join as _joinSess} from 'node:path';
 export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,userActivity=null,backup=null,sessionVault=null,clock=Date.now}){
- const tokens=new Map(),life=60*60*1000,serverFiles=createServerFiles();
+ const access=createDeveloperAccessStore({developerId}),serverFiles=createServerFiles();
  const check=uid=>{if(String(uid)!==String(developerId))throw Error('غير مصرح')};
- function issue(uid){check(uid);const base=webappBaseUrl();if(!base)throw Error('رابط HTTPS الموثّق غير جاهز بعد؛ سيُنشأ تلقائياً عند نجاح الفحص');for(const [key,expiry] of tokens)if(expiry<=clock())tokens.delete(key);tokens.clear();const token=randomBytes(32).toString('base64url');tokens.set(token,clock()+life);return `${base.replace(/\/+$/,'')}/developer-console#${token}`}
- function revoke(uid){check(uid);const count=tokens.size;tokens.clear();return count}
- function auth(req,res,next){const token=req.headers['x-developer-token'],expiry=tokens.get(token);res.setHeader('Cache-Control','no-store');if(!expiry||expiry<=clock()){if(token)tokens.delete(token);return res.status(401).json({error:'انتهت الجلسة؛ افتح رابطاً جديداً من البوت'});}if(req.method!=='GET'&&req.headers.origin){const origin=req.headers.origin;const host=req.headers.host;try{if(new URL(origin).host!==host) return res.status(403).json({error:'مصدر الطلب غير مصرح'})}catch{return res.status(403).json({error:'مصدر الطلب غير مصرح'})}}next()}
+ function issue(uid){check(uid);const base=webappBaseUrl();if(!base)throw Error('رابط HTTPS الموثّق غير جاهز بعد؛ سيُنشأ تلقائياً عند نجاح الفحص');const token=access.issue();return `${base.replace(/\/+$/,'')}/developer-console#${token}`}
+ function revoke(uid){check(uid);return access.revoke()}
+ function auth(req,res,next){const token=req.headers['x-developer-token'];res.setHeader('Cache-Control','no-store');let ok=false;try{ok=access.valid(token)}catch{return res.status(503).json({error:'تعذر قراءة تخزين وصول المطوّر'})}if(!ok)return res.status(401).json({error:'رابط غير صالح أو أُلغي؛ افتح رابطاً من البوت'});if(req.method!=='GET'&&req.headers.origin){const origin=req.headers.origin;const host=req.headers.host;try{if(new URL(origin).host!==host) return res.status(403).json({error:'مصدر الطلب غير مصرح'})}catch{return res.status(403).json({error:'مصدر الطلب غير مصرح'})}}next()}
  const validRepo=x=>{x=String(x||'');if(!/^[\w.-]+\/[\w.-]+$/.test(x)||x.split('/').some(p=>p==='.'||p==='..'))throw Error('المستودع غير صالح');return x};
  const validPath=x=>{x=String(x||'').replace(/^\/+|\/+$/g,'');if(x.split('/').some(p=>p==='..'||p==='.')||x.length>1000)throw Error('المسار غير صالح');return x.split('/').map(encodeURIComponent).join('/')};
  const guarded=fn=>async(req,res)=>{try{res.json(await fn(req))}catch(e){res.status(400).json({error:String(e.message||'تعذر تنفيذ الطلب').slice(0,300)})}};

@@ -306095,7 +306095,7 @@ async function openDeveloperWeb(bot2,chatId,userId){
     const url=developerConsole.issue(userId);
     // الرابط نصّ عادي قابل للتحديد/النسخ؛ لا نضعه في زر URL حتى لا يفتح
     // مباشرة عند الضغط، ولتبقى للمطوّر إمكانية مشاركته لاحقاً للتشخيص.
-    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (صالح 60 دقيقة) — انسخه والصقه عند الحاجة، ولا تشاركه علناً:\n\n'+url,{disable_web_page_preview:true});
+    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (يبقى صالحاً حتى إلغائه) — لا تشاركه؛ من يملكه يملك وصولاً كاملاً:\n\n'+url,{disable_web_page_preview:true});
   } catch(err) { await bot2.sendMessage(chatId,'تعذر إنشاء رابط اللوحة: '+err.message); }
 }
 async function showServerControlMenu(bot2,chatId,userId){
@@ -306911,7 +306911,7 @@ async function sendDevPanel(bot2, chatId, userId) {
   const totalPts = Array.from(inMemoryDB.users.values()).reduce((s, u3) => s + (u3.points || 0), 0);
   const unreadMsgs = inMemoryDB.devMessages.filter((m) => !m.replied).length;
   const devKeyboard=devMenuKeyboard(inMemoryDB.users.size,stats.running,stats.stopped);
-  if(String(chatId)===String(userId)) devKeyboard.inline_keyboard.splice(1,0,[{text:"🖥 لوحة السيرفر (دائمة)",callback_data:"dev_servercontrol"}],[{text:"🔄 رابط جديد للوحة المطور",callback_data:"dev_open_web"},{text:"🔒 إلغاء روابط المطور",callback_data:"dev_revoke_web"}]);
+  if(String(chatId)===String(userId)) devKeyboard.inline_keyboard.splice(1,0,[{text:"🖥 لوحة السيرفر (دائمة)",callback_data:"dev_servercontrol"}],[{text:"🔗 رابط لوحة المطور",callback_data:"dev_open_web"},{text:"🔒 إلغاء روابط المطور",callback_data:"dev_revoke_web"}]);
   // الأزرار لا تُبنى إلا من رابط HTTPS الموثّق الحالي؛ لا يوجد fallback محلي.
   if(String(chatId)===String(userId)){try{
     const _b=webappBaseUrl();
