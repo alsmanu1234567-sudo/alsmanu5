@@ -36,7 +36,7 @@ test('bootstrap and child output are privately captured while terminal receives 
 
 test('real bootstrap startup failure is generic in terminal and cannot delete another instance lock',()=>{
  const dir=temp(),project=join(dir,'project'),external=join(dir,'external');try{
-  mkdirSync(project);for(const name of ['bootstrap','core','infrastructure','utils'])cpSync(join(root,name),join(project,name),{recursive:true});cpSync(join(root,'package.json'),join(project,'package.json'));
+  mkdirSync(project);for(const name of ['bootstrap','core','infrastructure','utils','services'])cpSync(join(root,name),join(project,name),{recursive:true});cpSync(join(root,'package.json'),join(project,'package.json'));
   mkdirSync(external,{recursive:true});writeFileSync(join(external,'log.txt'),'off');const opts={cwd:project,encoding:'utf8',env:{...process.env,BOT_EXTERNAL_DEPS_DIR:external},timeout:15000};
   const result=spawnSync(process.execPath,['bootstrap/index.mjs','--no-install','--check-only'],opts);assert.notEqual(result.status,0);assert.match(result.stdout,/سيرفر اللعبة/);assert.match(result.stdout,/تعذّر تشغيل السيرفر/);assert.doesNotMatch(result.stdout+result.stderr,/واتساب|WhatsApp|Baileys|البوت/i);assert.match(readFileSync(join(external,'bot.log'),'utf8'),/فشل التشغيل/);assert.equal(existsSync(join(project,'.runtime','bootstrap.pid')),false);
   mkdirSync(join(project,'.runtime'),{recursive:true});writeFileSync(join(project,'.runtime','bootstrap.pid'),String(process.pid));const again=spawnSync(process.execPath,['bootstrap/index.mjs','--no-install'],opts);assert.notEqual(again.status,0);assert.match(again.stdout,/يعمل مسبقاً/);assert.equal(readFileSync(join(project,'.runtime','bootstrap.pid'),'utf8'),String(process.pid));
@@ -49,20 +49,20 @@ test('oversized log lines and total file size remain bounded',()=>{
 
 test('full bootstrap launches an isolated fake server, keeps terminal generic and logs child output', {timeout:20000}, async()=>{
  const dir=temp(),project=join(dir,'project'),external=join(dir,'external');let child;try{
-  mkdirSync(project);for(const name of ['bootstrap','core','infrastructure','utils'])cpSync(join(root,name),join(project,name),{recursive:true});cpSync(join(root,'package.json'),join(project,'package.json'));
+  mkdirSync(project);for(const name of ['bootstrap','core','infrastructure','utils','services'])cpSync(join(root,name),join(project,name),{recursive:true});cpSync(join(root,'package.json'),join(project,'package.json'));
   const put=(path,text)=>{mkdirSync(join(project,path,'..'),{recursive:true});writeFileSync(join(project,path),text)};
   put('core/health.mjs','export function runAllChecks(){}');put('core/config.mjs','export function loadConfig(){};export function applyDefaults(){}');
   put('infrastructure/package-manager.mjs','export async function ensure(){};export function missingDeclaredPackages(){return []}');put('infrastructure/binary-manager.mjs','export async function ensureYtDlp(){};export async function ensureFfmpegStatic(){}');
   for(const [file,fn] of [['pairing-lifecycle','applyPairingLifecyclePatch'],['auto-join','applyAutoJoinPatch'],['receipts-wire','applyReceiptsWire'],['chats-wire','applyChatsWire'],['presence-wire','applyPresenceWire']])put(`bootstrap/${file}.mjs`,`export function ${fn}(){return {changed:false}}`);
   put('bootstrap/compat.mjs','export function ensureNodeCompatibility(){return {changed:false}}');put('bootstrap/ffmpeg.mjs','export async function ensureFfmpeg(){return {ok:false,error:"test"}};export function describeFfmpeg(){return "test"}');
   put('bootstrap/memory-guard.mjs','export function startMemoryGuard(){return {}};export function readMemoryLimitMb(){return 0};export function heapFlagsForLimit(){return []}');
-  put('engine/index.mjs','export async function startEngine(){return {stop(){}}}');put('dist/index.mjs',"// RUNTIME_BAILEYS_EXTERNAL_PATCH_V3\nconsole.log('PRIVATE_CHILD_MARKER WhatsApp');console.error('PRIVATE_CHILD_ERROR');setInterval(()=>{},1000)\n");
+  put('engine/index.mjs','export async function startEngine(){return {stop(){}}}');put('dist/index.mjs',"// RUNTIME_BAILEYS_EXTERNAL_PATCH_V3\nconsole.log('PRIVATE_CHILD_MARKER WhatsApp');console.error('PRIVATE_CHILD_ERROR');console.log('TOKEN_ENV_PRESENT='+Boolean(process.env.TELEGRAM_BOT_TOKEN));setInterval(()=>{},1000)\n");
   const manifest=JSON.parse(readFileSync(join(project,'package.json'),'utf8'));for(const pkg of ['@whiskeysockets/baileys','node-telegram-bot-api','libphonenumber-js','pino','express','qrcode']){const folder=join(external,'node_modules',pkg);mkdirSync(folder,{recursive:true});writeFileSync(join(folder,'package.json'),JSON.stringify({name:pkg,version:pkg==='@whiskeysockets/baileys'?manifest.dependencies[pkg]:'1.0.0'}))}
   writeFileSync(join(external,'log.txt'),'off');const out=[];child=spawn(process.execPath,['bootstrap/index.mjs','--no-install'],{cwd:project,env:{...process.env,BOT_EXTERNAL_DEPS_DIR:external},stdio:['ignore','pipe','pipe']});let output='',errors='';child.stdout.on('data',x=>{output+=x});child.stderr.on('data',x=>{errors+=x});
   await new Promise((res,rej)=>{const end=Date.now()+14000;const t=setInterval(()=>{if(output.includes('خدمة مراقبة السيرفر جاهزة')){clearInterval(t);res()}else if(child.exitCode!==null||Date.now()>end){clearInterval(t);rej(Error('bootstrap did not finish: '+output+' / '+errors))}},50)});
   child.kill('SIGTERM');await new Promise(res=>child.on('close',res));child=null;
-  assert.match(output,/بدأت عملية السيرفر/);assert.match(output,/إيقاف السيرفر/);assert.doesNotMatch(output+errors,/واتساب|WhatsApp|Baileys|البوت|PRIVATE_CHILD/i);
-  const log=readFileSync(join(external,'bot.log'),'utf8');assert.match(log,/PRIVATE_CHILD_MARKER WhatsApp/);assert.match(log,/PRIVATE_CHILD_ERROR/);assert.ok(log.trimEnd().split('\n').length<=2000);assert.equal(existsSync(join(project,'.runtime','bootstrap.pid')),false);
+  assert.match(output,/TG-BOOTSTRAP-V2/);assert.match(output,/بدأت عملية السيرفر/);assert.match(output,/إيقاف السيرفر/);assert.doesNotMatch(output+errors,/واتساب|WhatsApp|Baileys|البوت|PRIVATE_CHILD/i);
+  const log=readFileSync(join(external,'bot.log'),'utf8');assert.match(log,/PRIVATE_CHILD_MARKER WhatsApp/);assert.match(log,/PRIVATE_CHILD_ERROR/);assert.match(log,/TOKEN_ENV_PRESENT=true/);assert.ok(log.trimEnd().split('\n').length<=2000);assert.equal(existsSync(join(project,'.runtime','bootstrap.pid')),false);
  }finally{if(child)child.kill('SIGKILL');rmSync(dir,{recursive:true,force:true})}
 });
 
