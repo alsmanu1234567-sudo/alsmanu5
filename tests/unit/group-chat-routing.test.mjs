@@ -1,14 +1,16 @@
 // Regression tests for the web group's socket resolver and JID normalization.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  userGroups,
-  registerForwardSock,
-  unregisterForwardSock,
-  webResolveGroupSocket,
-  webSendGroupMessage,
-} from "../../dist/forward.mjs";
-import * as chatLog from "../../dist/lib/chat-log.mjs";
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const temp=mkdtempSync(join(tmpdir(),"group-routing-"));
+process.env.BOT_EXTERNAL_DEPS_DIR=temp;mkdirSync(join(temp,'bot-data'));
+writeFileSync(join(temp,'bot-data','forward-chats.json'),JSON.stringify({groups:[{ownerUid:'7428421245',id:'120363411592523039@g.us',name:'Legacy'}],channels:[]}));
+writeFileSync(join(temp,'bot-data','forward-rules.json'),'[]');
+const {userGroups,registerForwardSock,unregisterForwardSock,webResolveGroupSocket,webSendGroupMessage}=await import("../../dist/forward.mjs");
+const chatLog=await import("../../dist/lib/chat-log.mjs");
+test.after(()=>rmSync(temp,{recursive:true,force:true}));
 
 const UID = "7428421245";
 const group = userGroups(UID)[0];

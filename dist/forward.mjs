@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkS
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
+import {verifiedSocketPhone, socketConnected} from "../services/whatsapp-number-context.mjs";
 
 // [PIPELINE-FIX] كاش في الذاكرة — يقضي على readFileSync لكل رسالة
 import {
@@ -3949,32 +3950,36 @@ export async function webResolveGroupSocket(uid, groupId, phoneNumber = null, op
   if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
 
   const groups = userGroups(uid);
-  const group = groups.find((item) => String(item.id) === groupId);
-  if (!group) throw new Error("هذه المجموعة غير موجودة ضمن مجموعاتك المحفوظة");
-
-  const requested = _normalizePhone(phoneNumber);
+  const rawRequested = String(phoneNumber || "").trim();
+  if (rawRequested && !/^[+0-9 ()-]+$/.test(rawRequested)) throw new Error("رقم الإرسال غير صالح");
+  const requested = _normalizePhone(rawRequested);
+  if (rawRequested && !/^\d{6,20}$/.test(requested)) throw new Error("رقم الإرسال غير صالح");
+  const matchingGroups=groups.filter((item) => String(item.id) === groupId);
+  if (!matchingGroups.length) throw new Error("هذه المجموعة غير موجودة ضمن مجموعاتك المحفوظة");
+  // Explicit selection must have its own group record. A group saved for A
+  // is not evidence that B has the same group or may use its metadata.
+  const group=requested ? matchingGroups.find(g=>_normalizePhone(g.phoneNumber)===requested) : matchingGroups[0];
+  if(!group) throw new Error("المجموعة غير محفوظة لهذا الرقم؛ حدّث قائمة مجموعاته أولاً");
   const saved = _normalizePhone(group.phoneNumber);
   const wanted = requested || saved;
   const preferred = opts.preferredSock;
-  // سجل المحادثة يثبت أن هذا السوكت استقبل المجموعة من هذا المستخدم؛
-  // اسمح به حتى لو تأخر تسجيل الرقم في forward بعد إعادة الاتصال.
-  if (_socketIsUsable(preferred) && (!wanted || _socketPhone(preferred) === wanted)) {
-    return { sock: preferred, group, phoneNumber: _socketPhone(preferred) || wanted || saved || null };
+  if (wanted) {
+    // Never trust chat-log preferredSock or a registry phone label alone.
+    // The registered owner, connected socket and verified PN must all agree.
+    const matches=[..._socksByNumber.entries()].filter(([key,entry])=>
+      String(entry?.ownerUid)===uid && _normalizePhone(key)===wanted &&
+      verifiedSocketPhone(entry?.sock)===wanted && socketConnected(entry.sock) && typeof entry.sock.sendMessage==='function');
+    const sockets=[...new Set(matches.map(([,entry])=>entry.sock))];
+    if(sockets.length!==1) throw new Error(`الرقم +${wanted} غير مرتبط بحسابك أو غير متصل أو جلساته ملتبسة`);
+    return {sock:sockets[0],group,phoneNumber:wanted};
   }
-
+  // Legacy unbound group behavior remains to be migrated; do not treat it as
+  // evidence of per-number chat isolation.
+  if (_socketIsUsable(preferred)) {
+    return { sock: preferred, group, phoneNumber: _socketPhone(preferred) || null };
+  }
   const connected = getConnectedForwardNumbers(uid);
   if (!connected.length) throw new Error("لا يوجد رقم واتساب متصل بحسابك — اربط الرقم أولاً");
-  if (wanted && !connected.some((number) => _normalizePhone(number) === wanted)) {
-    throw new Error(`الرقم +${wanted} غير مرتبط بحسابك أو غير متصل`);
-  }
-
-  if (wanted) {
-    const entry = _ownedEntryForPhone(uid, wanted);
-    if (!_socketIsUsable(entry?.sock)) {
-      throw new Error(`المجموعة مرتبطة بالرقم +${wanted} لكنه غير متصل حالياً`);
-    }
-    return { sock: entry.sock, group, phoneNumber: _normalizePhone(entry.key) };
-  }
 
   // مجموعة قديمة بلا phoneNumber: نفحص عضوية المجموعة على كل رقم حي بدلاً
   // من إرسالها من «أول رقم» عشوائياً. preferredSock هو الأسرع عندما جاءت
