@@ -1,33 +1,10 @@
-import {createWhatsAppNumberResolver, verifiedSocketPhone, socketConnected} from '../services/whatsapp-number-context.mjs';
+import {createWhatsAppNumberResolver} from '../services/whatsapp-number-context.mjs';
 
-// [SCHED-FIX-V2] العثور على أي سوكت متصل للمستخدم — يدعم مفاتيح الأرقام المتعددة userId_+phone
-function _findSock(inMemoryDB, userId, sourceNumber = "") {
-  if (!inMemoryDB?.sessions) return null;
-  const wanted = String(sourceNumber || "").replace(/\D/g, "");
-  if (wanted) {
-    for (const [k, entry] of inMemoryDB.sessions.entries()) {
-      if (String(k)!==String(userId) && String(k)!==`sess_${userId}` && !String(k).startsWith(`${userId}_`)) continue;
-      const sock=entry?.sock || entry;
-      if (verifiedSocketPhone(sock)===wanted && typeof sock?.sendMessage==='function' && entry?.cancelled!==true && socketConnected(sock)) return sock;
-    }
-    return null;
-  }
-  const direct = inMemoryDB.sessions.get(userId) || inMemoryDB.sessions.get(`sess_${userId}`);
-  if (direct?.sendMessage) return direct;
-  if (direct?.sock?.sendMessage) return direct.sock;
-  for (const [k, v] of inMemoryDB.sessions.entries()) {
-    if (!String(k).startsWith(`${userId}_`)) continue;
-    if (v?.sendMessage) return v;
-    if (v?.sock?.sendMessage) return v.sock;
-  }
-  return null;
-}
-
-// Newly saved web tasks carry an immutable internal number id as well as the
-// phone recorded at approval time. Unbound legacy tasks retain old behavior
-// until an explicit migration/review; they are NOT silently rebound.
+// Sending always requires an explicitly reviewed, stable owned-number id.
 function _scheduleSocket(item, userId, inMemoryDB) {
-  if (!item.sourceNumberId) return _findSock(inMemoryDB, userId, item.sourceNumber);
+  if (!item.sourceNumberId) {
+    const error=Error('حدد رقم الإرسال لهذه المهمة القديمة قبل تفعيلها');error.code='SENDER_REVIEW';throw error;
+  }
   if (typeof _deps.getUserNumbers !== 'function') {
     const error=Error('تعذر التحقق من ملكية رقم المهمة');error.code='SENDER_CONFIG';throw error;
   }
@@ -275,13 +252,19 @@ function _templateVariables(message, item, recipient, now) {
 function _createScheduleItem(userId, state, message) {
   const user = _deps.getUser(userId);
   const data = state?.data || {};
+  const resolver=createWhatsAppNumberResolver({getUserNumbers:_deps.getUserNumbers,sessions:_deps.inMemoryDB?.sessions});
+  const number=resolver.resolve(String(userId),data.sourceNumberId);
+  if(number.phone.slice(1)!==data.sourceNumber) throw Error('تغيّر رقم الإرسال؛ اختره مجدداً');
   const recurringType = data.recInterval;
   const recipients = data.schedRecipients || data.recRecipients || [data.schedJid || data.recJid];
   const isRecurring = RECURRENCE_TYPES.has(recurringType);
+  const sendAt=isRecurring?data.recAt:data.schedAt;
+  if(!Number.isFinite(sendAt)||sendAt<=Date.now())throw Error('انقضى الموعد؛ ألغِ المسودة وحدد موعداً قادماً');
   const localTime = isRecurring ? _localParts(data.recAt, data.timeZone || getScheduleTimeZone(user)) : null;
   const item = {
     id: `${isRecurring ? "rec" : "sch"}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     jid: recipients[0],
+    sourceNumberId: number.numberId, sourceNumber: number.phone.slice(1),
     ...(recipients.length > 1 ? { recipients } : {}),
     message: String(message).trim(),
     sendAt: isRecurring ? data.recAt : data.schedAt,
@@ -302,6 +285,15 @@ function _createScheduleItem(userId, state, message) {
   list.push(item);
   _deps.saveUser(userId, { scheduledMessages: list });
   return item;
+}
+
+async function _askScheduleSource(bot,chatId,userId,draft) {
+  const numbers=typeof _deps.getUserNumbers==='function'?(_deps.getUserNumbers(String(userId))||[]):[];
+  const list=numbers.filter(n=>n && (n.userId==null || String(n.userId)===String(userId)) && n.id && n.number);
+  _deps.setState(userId,"awaiting_schedule_source",draft);
+  await bot.sendMessage(chatId, list.length
+    ? `اختر رقم الإرسال صراحةً: أرسل رقم واتساب من القائمة (وليس رقم المستلم):\n${list.map(n=>'+'+String(n.number).replace(/[^0-9]/g,'')).join('\n')}\nيمكن اختيار رقم غير متصل؛ ستنتظر المهمة اتصاله.`
+    : 'لا يوجد رقم محفوظ لاختياره. اربط رقماً ثم أعد المحاولة، أو أرسل /cancel.', {reply_markup:_deps.cancelKeyboard?.()});
 }
 
 function _itemRecipients(item) {
@@ -369,6 +361,21 @@ export async function handleScheduleText(bot2, msg) {
     return true;
   }
 
+  if (st.state === "awaiting_schedule_source") {
+    const wanted=_asciiDigits(text).replace(/[^0-9]/g, "");
+    const numbers=typeof _deps.getUserNumbers==='function'?(_deps.getUserNumbers(userId)||[]):[];
+    const matches=numbers.filter(n=>String(n?.number||'').replace(/[^0-9]/g,'')===wanted);
+    if(!wanted || matches.length!==1) {
+      await bot2.sendMessage(chatId,"❌ اختر رقم إرسال واحداً من الأرقام التابعة لحسابك كما هو ظاهر، أو أرسل /cancel.");return true;
+    }
+    try {
+      const item=_createScheduleItem(userId,{data:{...data,sourceNumberId:matches[0].id,sourceNumber:wanted}},data.draftMessage);
+      clearState?.(userId);
+      await bot2.sendMessage(chatId,`✅ تم حفظ المهمة من +${item.sourceNumber}، في ${formatScheduleTime(item.sendAt,item.timeZone)}.`,{reply_markup:_scheduleMenuKeyboard(user)});
+    } catch(e) { await bot2.sendMessage(chatId,`❌ تعذر حفظ المهمة: ${String(e?.message||e)}. اختر رقمك مجدداً أو أرسل /cancel.`); }
+    return true;
+  }
+
   // ── رسالة مجدولة لمرة واحدة ──
   if (st.state === "awaiting_schedule_target") {
     const recipients = _normalizeRecipients(text, isMizaj);
@@ -412,25 +419,7 @@ export async function handleScheduleText(bot2, msg) {
       await bot2.sendMessage(chatId, "❌ الرسالة لا يمكن أن تكون فارغة. أرسل نص الرسالة:", { reply_markup: cancelKeyboard?.() });
       return true;
     }
-    const list = user.scheduledMessages || [];
-    const recipients = data.schedRecipients || [data.schedJid];
-    const item = {
-      id: `sch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      jid: recipients[0],
-      ...(recipients.length > 1 ? { recipients } : {}),
-      message: finalMessage,
-      sendAt: data.schedAt,
-      status: "pending",
-      createdAt: Date.now(),
-      timeZone: data.timeZone || timeZone,
-      templateVariables: isMizaj
-    };
-    list.push(item);
-    saveUser(userId, { scheduledMessages: list });
-    clearState?.(userId);
-    const date = formatScheduleTime(item.sendAt, item.timeZone);
-    const recipientLabel = recipients.length > 1 ? `${recipients.length} مستلمين` : `+${item.jid.split("@")[0]}`;
-    await bot2.sendMessage(chatId, `✅ تمت الجدولة بنجاح!\n\n📱 المستلم: ${recipientLabel}\n📅 الموعد: ${date}\n🌍 المنطقة: ${item.timeZone}\n💬 "${finalMessage.slice(0, 60)}"`, { reply_markup: _scheduleMenuKeyboard(user) });
+    await _askScheduleSource(bot2,chatId,userId,{...data,draftMessage:finalMessage});
     return true;
   }
 
@@ -493,33 +482,7 @@ export async function handleScheduleText(bot2, msg) {
       await bot2.sendMessage(chatId, "❌ الرسالة لا يمكن أن تكون فارغة.", { reply_markup: cancelKeyboard?.() });
       return true;
     }
-    const list = user.scheduledMessages || [];
-    const localTime = _localParts(data.recAt, data.timeZone || timeZone);
-    const recipients = data.recRecipients || [data.recJid];
-    const item = {
-      id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      jid: recipients[0],
-      ...(recipients.length > 1 ? { recipients } : {}),
-      message: text,
-      sendAt: data.recAt,
-      recurringType: data.recInterval,
-      recurrenceLimit: Number(data.recurrenceLimit) || 0,
-      sentCount: 0,
-      localHour: localTime.hour,
-      localMinute: localTime.minute,
-      localDay: localTime.day,
-      timeZone: data.timeZone || timeZone,
-      templateVariables: isMizaj,
-      status: "pending",
-      createdAt: Date.now()
-    };
-    list.push(item);
-    saveUser(userId, { scheduledMessages: list });
-    clearState?.(userId);
-    const date = formatScheduleTime(item.sendAt, item.timeZone);
-    const recipientLabel = recipients.length > 1 ? `${recipients.length} مستلمين` : `+${item.jid.split("@")[0]}`;
-    const recurrenceLabel = data.recInterval === "daily" ? "يومي" : data.recInterval === "weekly" ? "أسبوعي" : "شهري";
-    await bot2.sendMessage(chatId, `✅ *تم إنشاء الرسالة المتكررة!*\n\n📱 المستلم: ${recipientLabel}\n🔁 التكرار: ${recurrenceLabel}\n📅 أول إرسال: ${date}\n🌍 المنطقة: ${item.timeZone}`, { parse_mode: "Markdown", reply_markup: _scheduleMenuKeyboard(user) });
+    await _askScheduleSource(bot2,chatId,userId,{...data,draftMessage:text});
     return true;
   }
   return false;
@@ -557,6 +520,9 @@ export async function processDueSchedules(bot2, now = Date.now()) {
       for (const item of list) {
         if (getUser && !(getUser(userId)?.scheduledMessages || []).includes(item)) continue;
         if (item?.status !== "pending") continue;
+        if (!item.sourceNumberId) {
+          item.status='paused';item.lastError='مهمة قديمة: حدد رقم الإرسال من مراجعة الجدولة قبل التفعيل';changed=true;continue;
+        }
         const dueAt = typeof item.sendAt === "number" ? item.sendAt : new Date(item.sendAt).getTime();
         if (!Number.isFinite(dueAt) || dueAt > now) continue;
         let sock=null, senderError=null;
@@ -722,10 +688,6 @@ export async function handleScheduleCallback(bot2, chatId, userId, data) {
   if (data.startsWith("schedule_quick_")) {
     const delay = { "schedule_quick_1m": 60000, "schedule_quick_5m": 300000, "schedule_quick_1h": 3600000, "schedule_quick_1d": 86400000 }[data];
     if (!delay) return false;
-    if (!_findSock(inMemoryDB, userId)) {
-      await bot2.sendMessage(chatId, "❌ اربط واتساب أولاً لجدولة الرسائل.");
-      return true;
-    }
     setState(userId, "awaiting_schedule_target", { quickDelayMs: delay, timeZone });
     await bot2.sendMessage(chatId, "أدخل رقم المستلم مع رمز الدولة، أو معرّف المجموعة:", { reply_markup: cancelKeyboard() });
     return true;
@@ -907,10 +869,7 @@ export async function handleScheduleCallback(bot2, chatId, userId, data) {
       await bot2.sendMessage(chatId, "القالب غير موجود. افتح القائمة وحاول مرة أخرى.");
       return true;
     }
-    const item = _createScheduleItem(userId, currentState, template.message);
-    clearState?.(userId);
-    const date = formatScheduleTime(item.sendAt, item.timeZone);
-    await bot2.sendMessage(chatId, `✅ تمت الجدولة من القالب «${template.name}».\n📅 ${date}\n📱 ${_itemRecipients(item).length} مستلم/مستلمين.`, { reply_markup: _scheduleMenuKeyboard(user) });
+    await _askScheduleSource(bot2,chatId,userId,{...(currentState.data||{}),draftMessage:template.message});
     return true;
   }
 
@@ -920,6 +879,9 @@ export async function handleScheduleCallback(bot2, chatId, userId, data) {
     if (!item || !action) {
       await bot2.sendMessage(chatId, "لم يتم العثور على هذا الموعد.");
       return true;
+    }
+    if (action !== "pause" && !item.sourceNumberId) {
+      await bot2.sendMessage(chatId,"⚠️ حدد رقم الإرسال للمهمة القديمة من مراجعة الجدولة في الويب قبل التفعيل.");return true;
     }
     if (action === "pause" && item.status === "pending") item.status = "paused";
     else if (action === "resume" && item.status === "paused") item.status = "pending";
@@ -949,11 +911,6 @@ export async function handleScheduleCallback(bot2, chatId, userId, data) {
     return true;
   }
   if (data === "schedule_add") {
-    const sock = _findSock(inMemoryDB, userId);
-    if (!sock) {
-      await bot2.sendMessage(chatId, "\u274C \u064A\u062C\u0628 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628 \u0623\u0648\u0644\u0627\u064B \u0644\u062C\u062F\u0648\u0644\u0629 \u0631\u0633\u0627\u0626\u0644");
-      return true;
-    }
     setState(userId, "awaiting_schedule_target", { timeZone });
     await bot2.sendMessage(
       chatId,
@@ -974,7 +931,7 @@ export async function handleScheduleCallback(bot2, chatId, userId, data) {
       const status = m.status === "sent" ? "✅ أُرسل" : m.status === "failed" ? "❌ فشل" : m.status === "paused" ? "⏸️ متوقف" : "⏳ قيد الانتظار";
       const recipients = _itemRecipients(m);
       const target = recipients.length > 1 ? `${recipients.length} مستلمين` : `+${(m.jid || "").split("@")[0]}`;
-      return `${status} ${i + 1}. ${target}\n📅 ${date}${m.error ? `\n⚠️ ${String(m.error).slice(0, 90)}` : ""}\n💬 ${(m.message || "").slice(0, 45)}`;
+      return `${status} ${i + 1}. ${target}${!m.sourceNumberId?'\n⚠️ مهمة قديمة: حدد رقم الإرسال من مراجعة الجدولة في الويب قبل التفعيل':''}\n📅 ${date}${m.error ? `\n⚠️ ${String(m.error).slice(0, 90)}` : ""}\n💬 ${(m.message || "").slice(0, 45)}`;
     }).join("\n\n");
     const pendingCount = scheduled.filter((m) => m.status === "pending").length;
     const taskRows = entries.flatMap((m) => {

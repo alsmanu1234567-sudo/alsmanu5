@@ -47,23 +47,24 @@ test("monthly recurrence clamps Jan 31 to the last day of February", () => {
 
 test("due scheduler resolves the user's telegramId, not the array index", async () => {
   const sent = [];
-  const users = new Map([["telegram-42", {
-    telegramId: "telegram-42",
+  const users = new Map([["42", {
+    telegramId: "42",
     telegramChatId: null,
     scheduledMessages: [{
-      id: "due-1",
+      id: "due-1", sourceNumberId:'n', sourceNumber:'249960506662',
       jid: "249960506662@s.whatsapp.net",
       message: "hello",
       sendAt: FIXED_NOW - 1,
       status: "pending"
     }]
   }]]);
-  const socket = {
+  const socket = { user:{id:'249960506662@s.whatsapp.net'},ws:{isOpen:true},
     sendMessage: async (jid, payload) => { sent.push({ jid, payload }); }
   };
-  const sessions = new Map([["telegram-42_+249960506662", socket]]);
+  const sessions = new Map([["42_+249960506662", socket]]);
   const saved = [];
   setDeps({
+    getUserNumbers: id => [{id:'n',userId:id,number:id==='42'?'+249960506662':'+249123456789'}],
     getAllUsers: () => [...users.values()],
     getUser: (id) => users.get(String(id)),
     saveUser: (id, patch) => {
@@ -77,26 +78,26 @@ test("due scheduler resolves the user's telegramId, not the array index", async 
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jid, "249960506662@s.whatsapp.net");
-  assert.deepEqual(saved, ["telegram-42"]);
-  assert.equal(users.get("telegram-42").scheduledMessages[0].status, "sent");
+  assert.deepEqual(saved, ["42", "42"]);
+  assert.equal(users.get("42").scheduledMessages[0].status, "sent");
 });
 
 test("retrying a partial multi-recipient send skips recipients already delivered", async () => {
   const first = "249960506662@s.whatsapp.net";
   const second = "249123456789@s.whatsapp.net";
   const item = {
-    id: "multi-1",
+    id: "multi-1", sourceNumberId:'n',sourceNumber:'249123456789',sourceNumberId:'n',
     jid: first,
     recipients: [first, second],
     message: "hello",
     sendAt: FIXED_NOW - 1,
     status: "pending"
   };
-  const user = { telegramId: "telegram-multi", scheduledMessages: [item] };
+  const user = { telegramId: "43", scheduledMessages: [item] };
   const users = new Map([[user.telegramId, user]]);
   const attempts = [];
   let failSecond = true;
-  const socket = {
+  const socket = {user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},
     sendMessage: async (jid) => {
       attempts.push(jid);
       if (jid === second && failSecond) {
@@ -106,10 +107,11 @@ test("retrying a partial multi-recipient send skips recipients already delivered
     }
   };
   setDeps({
+    getUserNumbers: id => [{id:'n',userId:id,number:id==='42'?'+249960506662':'+249123456789'}],
     getAllUsers: () => [...users.values()],
     getUser: (id) => users.get(String(id)),
     saveUser: (id, patch) => Object.assign(users.get(String(id)), patch),
-    inMemoryDB: { sessions: new Map([["telegram-multi", socket]]) }
+    inMemoryDB: { sessions: new Map([["43", socket]]) }
   });
 
   await processDueSchedules({ sendMessage: async () => {} }, FIXED_NOW);
@@ -124,9 +126,9 @@ test("retrying a partial multi-recipient send skips recipients already delivered
 });
 
 test('offline sender immediately records reason, original time and next retry, then ends in failure', async () => {
-  const job={id:'offline',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};
+  const job={id:'offline',status:'pending',sourceNumber:'249123456789',sourceNumberId:'n',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};
   const user={telegramId:'1',scheduledMessages:[job]};let writes=0;
-  setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,patch)=>{writes++;Object.assign(user,patch)},inMemoryDB:{sessions:new Map()}});
+  setDeps({getUserNumbers:id=>[{id:'n',userId:id,number:'+249123456789'}],getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,patch)=>{writes++;Object.assign(user,patch)},inMemoryDB:{sessions:new Map()}});
   await processDueSchedules(null,FIXED_NOW);
   assert.equal(job.status,'pending');assert.match(job.lastError,/غير متصل/);assert.equal(job.lastAttemptAt,FIXED_NOW);assert.equal(job.scheduledFor,FIXED_NOW-1);assert.equal(job.sendAt,FIXED_NOW+300000);assert.equal(job._retries,1);assert.equal(writes,1);
   for(let i=1;i<=12;i++)await processDueSchedules(null,FIXED_NOW+i*300000);
@@ -134,29 +136,29 @@ test('offline sender immediately records reason, original time and next retry, t
 });
 
 test('send errors record failure and reason without automatically retrying the send',async()=>{
- const item={id:'failed',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};const user={telegramId:'1',scheduledMessages:[item]};let attempts=0;
+ const item={id:'failed',status:'pending',sourceNumber:'249123456789',sourceNumberId:'n',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};const user={telegramId:'1',scheduledMessages:[item]};let attempts=0;
  const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{attempts++;throw Error('connection lost')}};
- setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ setDeps({getUserNumbers:id=>[{id:'n',userId:id,number:'+249123456789'}],getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  await processDueSchedules(null,FIXED_NOW);await processDueSchedules(null,FIXED_NOW+300000);
  assert.equal(attempts,1);assert.equal(item.status,'failed');assert.match(item.error,/connection lost/);assert.equal(item.lastAttemptAt,FIXED_NOW);
 });
 
 test('changes made during an awaited send are retained and deleted jobs are not sent',async()=>{
  let release;const gate=new Promise(r=>release=r);const attempts=[];
- const first={id:'first',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'one',sendAt:FIXED_NOW-1};
- const second={id:'second',status:'pending',sourceNumber:'249123456789',jid:'249222222222@s.whatsapp.net',message:'two',sendAt:FIXED_NOW-1};
+ const first={id:'first',status:'pending',sourceNumber:'249123456789',sourceNumberId:'n',jid:'249111111111@s.whatsapp.net',message:'one',sendAt:FIXED_NOW-1};
+ const second={id:'second',status:'pending',sourceNumber:'249123456789',sourceNumberId:'n',jid:'249222222222@s.whatsapp.net',message:'two',sendAt:FIXED_NOW-1};
  const user={telegramId:'1',scheduledMessages:[first,second]};const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async(jid)=>{attempts.push(jid);await gate}};
- setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ setDeps({getUserNumbers:id=>[{id:'n',userId:id,number:'+249123456789'}],getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  const pending=processDueSchedules(null,FIXED_NOW);assert.equal(first.status,'sending');
  const added={id:'new',status:'paused'};user.scheduledMessages=[first,added];release();await pending;
  assert.deepEqual(user.scheduledMessages.map(x=>x.id),['first','new']);assert.equal(first.status,'sent');assert.deepEqual(attempts,[first.jid]);
 });
 
 test('a stalled Telegram notification does not block other scheduled sends',async()=>{
- const items=['a','b'].map((id,i)=>({id,status:'pending',sourceNumber:'249123456789',jid:`24911111111${i}@s.whatsapp.net`,message:'hello',sendAt:FIXED_NOW-1}));
+ const items=['a','b'].map((id,i)=>({id,status:'pending',sourceNumber:'249123456789',sourceNumberId:'n',jid:`24911111111${i}@s.whatsapp.net`,message:'hello',sendAt:FIXED_NOW-1}));
  const user={telegramId:'1',telegramChatId:'chat',scheduledMessages:items};let count=0;
  const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{count++}};
- setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
+ setDeps({getUserNumbers:id=>[{id:'n',userId:id,number:'+249123456789'}],getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  await processDueSchedules({sendMessage:()=>new Promise(()=>{})},FIXED_NOW);assert.equal(count,2);assert.deepEqual(items.map(x=>x.status),['sent','sent']);
 });
 

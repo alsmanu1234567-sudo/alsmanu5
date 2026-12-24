@@ -106,7 +106,7 @@ test('Arabic digits are normalized and legacy multi-recipient jobs cannot be sil
  const h=harness(),created=h.svc.save('1',{...input,sourceNumber:'٢٤٩١٢٣٤٥٦٧٨٩',jid:'٢٤٩٩٨٧٦٥٤٣٢١',kind:'text',message:'مرحباً'});
  assert.equal(created.sourceNumber,'249123456789');assert.equal(created.jid,'249987654321@s.whatsapp.net');
  const job={id:'old',jid:'249111111111@s.whatsapp.net',recipients:['249111111111@s.whatsapp.net','249222222222@s.whatsapp.net'],status:'paused',message:'old'};h.users['1'].scheduledMessages.push(job);
- assert.throws(()=>h.svc.save('1',{...input,id:'old'}),/عدة مستلمين/);assert.equal(h.users['1'].scheduledMessages.find(x=>x.id==='old').recipients.length,2);
+ h.svc.bindLegacy('1','old','num_one');assert.throws(()=>h.svc.save('1',{...input,id:'old'}),/عدة مستلمين/);assert.equal(h.users['1'].scheduledMessages.find(x=>x.id==='old').recipients.length,2);
 });
 
 test('recurrence limit and label validation reject invalid inputs without persisting',()=>{
@@ -117,7 +117,7 @@ test('recurrence limit and label validation reject invalid inputs without persis
 
 test('editing preserves legacy template flags and never implicitly reactivates paused jobs',()=>{
  const h=harness();h.users['1'].scheduledMessages.push({id:'legacy',status:'paused',jid:'249987654321@s.whatsapp.net',message:'hi {recipient}',templateVariables:true,customMetadata:'keep',createdAt:123});
- const edited=h.svc.save('1',{...input,id:'legacy',kind:'text',message:'hi {recipient}'});
+ h.svc.bindLegacy('1','legacy','num_one');const edited=h.svc.save('1',{...input,id:'legacy',kind:'text',message:'hi {recipient}'});
  assert.equal(edited.status,'paused');assert.equal(edited.templateVariables,true);assert.equal(edited.customMetadata,'keep');assert.equal(edited.createdAt,123);
  assert.equal(h.svc.save('1',{...input,id:'legacy',activate:true}).status,'pending');
 });

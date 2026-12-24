@@ -13,6 +13,7 @@ export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUse
    uid=String(uid);const list=rows(uid).slice(),id=String(data.id||'');const index=id?list.findIndex(x=>String(x.id)===id):-1;
    if(id&&index<0)throw Error('الموعد غير موجود');
    if(index>=0&&list[index].status==='sending')throw Error('لا يمكن تعديل موعد قيد الإرسال');
+   if(index>=0&&!list[index].sourceNumberId)throw Error('حدد رقم الإرسال للمهمة القديمة من زر ربط الرقم أولاً');
    const previous=index>=0?list[index]:null;
    if(Array.isArray(previous?.recipients) && previous.recipients.length>1) throw Error('هذا الموعد له عدة مستلمين؛ عدّله من قسم الجدولة في البوت حتى لا تضيع بقية المستلمين');
    const source=digits(data.sourceNumber),owned=(getUserNumbers(uid)||[]).filter(n=>digits(n.number)===source);
@@ -39,6 +40,18 @@ export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUse
    const retained={...(previous||{})};for(const key of ['recipients','deliveredRecipients','recurring','recurringType','recurrenceLimit','sentCount','localHour','localMinute','localDay','message','replyId','targetMessageId','targetParticipant','targetFromMe','label','error','lastError','_retries','failedAt','lastAttemptAt','scheduledFor','sentAt','completedAt','startedAt','restoreNotice'])delete retained[key];
    const lp=timeParts(at),item={...retained,id:id||randomUUID(),jid:target,sourceNumber:source,sourceNumberId,kind,...(label?{label}:{}),...(kind==='reply'?{replyId,...(selected.replyType==='reaction'?{targetMessageId,targetFromMe:!!data.targetFromMe,...(targetParticipant?{targetParticipant}:{})}:{})}:{message}),sendAt:at,timeZone:'Africa/Khartoum',...(recurringType?{recurringType,localHour:lp.hour,localMinute:lp.minute,localDay:lp.day,recurrenceLimit:limit,...(sentCount?{sentCount}:{})}:{}),status:data.activate===true?'pending':data.activate===false?'paused':previous?(previous.status==='pending'?'pending':'paused'):'pending',createdAt:previous?.createdAt||now()};
    if(index>=0)list[index]=item;else list.push(item);write(uid,list);return item;
+  },
+  bindLegacy(uid,id,numberId){
+   uid=String(uid);const list=rows(uid).slice(),i=list.findIndex(x=>String(x.id)===String(id));
+   if(i<0)throw Error('الموعد غير موجود');const previous=list[i];
+   if(previous.sourceNumberId)throw Error('المهمة مرتبطة برقم بالفعل');
+   if(!['pending','paused','failed'].includes(previous.status))throw Error('لا يمكن ربط هذا الموعد في حالته الحالية');
+   const numbers=getUserNumbers(uid)||[],matches=numbers.filter(n=>n?.id===numberId);
+   if(matches.length!==1||typeof numberId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(numberId))throw Error('اختر رقماً يخص حسابك');
+   const n=matches[0],rawPhone=typeof n.number==='string'?n.number.trim():'',phone=digits(rawPhone);
+   if(!/^\+?\d{6,20}$/.test(rawPhone)||(n.userId!=null&&String(n.userId)!==uid)||!/^\d{6,20}$/.test(phone)||numbers.filter(x=>digits(x?.number)===phone).length!==1)throw Error('تعذر التحقق من ملكية الرقم');
+   const item={...previous,sourceNumberId:numberId,sourceNumber:phone,status:'paused',senderBindingReview:{reviewedAt:now(),previousSourceNumber:previous.sourceNumber??null,previousStatus:previous.status}};
+   item.lastError='تم تحديد رقم الإرسال؛ راجع الموعد قبل تفعيله';list[i]=item;write(uid,list);return item;
   },
   remove(uid,id){const list=rows(uid),item=list.find(x=>String(x.id)===String(id));if(!item)throw Error('الموعد غير موجود');if(item.status==='sending')throw Error('الموعد قيد الإرسال');write(uid,list.filter(x=>String(x.id)!==String(id)));return {ok:true}},
   pause(uid,id){const list=rows(uid).slice(),i=list.findIndex(x=>String(x.id)===String(id));if(i<0)throw Error('الموعد غير موجود');if(list[i].status!=='pending')throw Error('لا يمكن إيقاف هذا الموعد');list[i]={...list[i],status:'paused'};write(uid,list);return {ok:true}},

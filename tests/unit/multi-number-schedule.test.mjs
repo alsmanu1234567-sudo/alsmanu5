@@ -57,11 +57,10 @@ test('the saved sender id survives a fresh Node process and still resolves B',()
 test('legacy task is not silently rebound until a user explicitly saves its sender',()=>{
  const h=harness(),legacy={id:'legacy',status:'paused',message:'old',jid:'249999999999@s.whatsapp.net',sendAt:NOW+1};h.user.scheduledMessages.push(legacy);
  h.service.overview('101');assert.equal(legacy.sourceNumberId,undefined);assert.equal(legacy.sourceNumber,undefined);
- const edited=h.save({id:'legacy'});assert.equal(edited.sourceNumberId,'num_B');assert.equal(edited.sourceNumber,B);assert.equal(h.user.scheduledMessages.length,1);
+ assert.throws(()=>h.save({id:'legacy'}),/ربط الرقم/);const edited=h.service.bindLegacy('101','legacy','num_B');assert.equal(edited.sourceNumberId,'num_B');assert.equal(edited.sourceNumber,B);assert.equal(edited.status,'paused');assert.equal(h.user.scheduledMessages.length,1);
 });
 
 test('legacy source-number tasks do not mistake a LID for a PN or use a closed socket',async()=>{
  const h=harness(),legacy={id:'legacy',status:'pending',sourceNumber:B,message:'old',jid:'249999999999@s.whatsapp.net',sendAt:NOW-1};h.user.scheduledMessages.push(legacy);
- h.b.user.id=`${B}@lid`;await processDueSchedules(null,NOW);assert.equal(h.sent.length,0);assert.equal(legacy.status,'pending');
- h.b.user.id=`${B}@s.whatsapp.net`;h.b.ws.isOpen=false;await processDueSchedules(null,NOW+300000);assert.equal(h.sent.length,0);assert.equal(legacy.status,'pending');
+ h.b.user.id=`${B}@lid`;await processDueSchedules(null,NOW);assert.equal(h.sent.length,0);assert.equal(legacy.status,'paused');assert.match(legacy.lastError,/حدد رقم/);assert.equal(legacy.sourceNumberId,undefined);
 });

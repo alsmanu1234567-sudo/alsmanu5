@@ -653,6 +653,7 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   app.get('/schedule-web.js',(_req,res)=>{ servePublicJs(res, 'schedule-web.js'); });
   app.get('/api/schedule/overview',guard(async uid=>schedule().overview(uid)));
   app.post('/api/schedule/save',parseJson,guard(async(uid,req)=>schedule().save(uid,req.body||{})));
+  app.post('/api/schedule/bind-legacy',parseJson,guard(async(uid,req)=>schedule().bindLegacy(uid,req.body?.id,req.body?.numberId)));
   app.post('/api/schedule/pause',parseJson,guard(async(uid,req)=>schedule().pause(uid,req.body?.id)));
   app.post('/api/schedule/delete',parseJson,guard(async(uid,req)=>schedule().remove(uid,req.body?.id)));
 

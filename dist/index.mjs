@@ -330350,7 +330350,7 @@ async function generateAndSendClone(bot2, chatId, customAddr) {
 // src/bot/features/bridge/index.ts — فُصِل في dist/bridge.mjs [PATCH_BRIDGE_SPLIT_APPLIED]
 async function handleBridgeCallback(bot2, chatId, userId, data) { _bridgeMod.setDeps({ getUser, saveUser, setState, inMemoryDB, cancelKeyboard, bridgeMenuKeyboard, getBridgeRelays, getCustomContactList }); return _bridgeMod.handleBridgeCallback(bot2, chatId, userId, data); }
 // src/bot/features/schedule/index.ts — فُصِل في dist/schedule.mjs [PATCH_SCHEDULE_SPLIT_APPLIED]
-async function handleScheduleCallback(bot2, chatId, userId, data) { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard }); return _scheduleMod.handleScheduleCallback(bot2, chatId, userId, data); }
+async function handleScheduleCallback(bot2, chatId, userId, data) { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard, getUserNumbers }); return _scheduleMod.handleScheduleCallback(bot2, chatId, userId, data); }
 // [SCHED-FIX] تهيئة deps للجدولة + معالج النص وحلقة الإرسال
 function _initScheduleDeps() { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard, getUserReplies, getUserNumbers,
   sendScheduledReply: async ({sock,userId,recipient,reply,item}) => {
