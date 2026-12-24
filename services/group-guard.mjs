@@ -7,7 +7,10 @@ import { fileURLToPath } from "node:url";
 import { sendInteractive, listButton, extractInteractiveResponseId } from "./interactive.js";
 import { effectiveGuardWords, normalizePresetKeys } from "./wordlist-presets.mjs";
 import { removeParticipant, kickErrorText } from "../dist/lib/wa-kick.mjs";
-import * as deputy from "../dist/lib/deputy-admins.mjs";
+import * as legacyDeputy from "../dist/lib/deputy-admins.mjs";
+import {guardModuleScope,assertGuardScopeOwner,guardScopeUrl} from "./group-guard-scope.mjs";
+const GUARD_SCOPE=guardModuleScope(import.meta.url);
+const deputy=GUARD_SCOPE ? await import(guardScopeUrl(new URL("../dist/lib/deputy-admins.mjs",import.meta.url),GUARD_SCOPE.owner,GUARD_SCOPE.number)) : legacyDeputy;
 
 // [ROBUST-PATHS] لا نعتمد على process.cwd() وحده: تشغيل البوت قد يكون من مجلد مختلف عن مجلد الكود
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -25,8 +28,8 @@ const DATA_ROOT = (() => {
   }
   return candidates[0] || path.join(process.cwd(), "bot-data");
 })();
-const DATA_DIR = path.join(DATA_ROOT, "group-guard");
-const CARD_UPLOADS = path.join(DATA_ROOT, "cards");
+const DATA_DIR = GUARD_SCOPE ? path.join(DATA_ROOT, "group-guard", "scoped", GUARD_SCOPE.owner, GUARD_SCOPE.number) : path.join(DATA_ROOT, "group-guard");
+const CARD_UPLOADS = GUARD_SCOPE ? path.join(DATA_ROOT, "cards", "scoped", GUARD_SCOPE.owner, GUARD_SCOPE.number) : path.join(DATA_ROOT, "cards");
 const CARD_DIRS = [path.join(REPO_ROOT, "public", "cards"), path.join(process.cwd(), "public", "cards")];
 
 /** يبحث عن ملف الكرت في مجلد الكود أو مجلد التشغيل */
@@ -414,6 +417,7 @@ export function importGuardSettings(userId, groups, { replace = false } = {}) {
 }
 
 export function listGuardUserIds() {
+  if(GUARD_SCOPE) return fs.existsSync(fileFor(GUARD_SCOPE.owner)) ? [GUARD_SCOPE.owner] : [];
   try {
     return fs.readdirSync(DATA_DIR)
       .filter((name) => name.endsWith(".json") && !name.endsWith(".tmp"))
@@ -424,6 +428,7 @@ export function listGuardUserIds() {
 }
 
 export function getState(userId) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   const key = String(userId);
   if (store.has(key)) return store.get(key);
   let state = emptyState(key);
@@ -453,6 +458,7 @@ function flushGuardState(userId) {
   } catch(error) { console.warn("[GROUP-GUARD] تعذر حفظ إعدادات الحماية",String(error?.message||error)); }
 }
 export function persist(userId) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   const key=String(userId);clearTimeout(timers.get(key));
   timers.set(key,setTimeout(()=>flushGuardState(key),250));
 }
@@ -555,6 +561,7 @@ export function updateGroupConfig(userId, groupJid, patch = {}) {
 }
 
 export function saveCardImage(userId, groupJid, kind, dataUrl) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   if (!CARD_KINDS.includes(kind)) throw new Error("نوع الكرت غير معروف");
   const match = /^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(dataUrl || ""));
   if (!match) throw new Error("الملف يجب أن يكون صورة PNG أو JPG");
@@ -914,6 +921,7 @@ const RECENT_TOTAL_MAX = 50000;
 const historyLoads = new Set();
 const historyTimers = new Map();
 function historyPath(userId, groupJid) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   const user=String(userId).replace(/[^\w.-]/g, "");
   const hash=createHash("sha256").update(String(groupJid)).digest("hex").slice(0,24);
   return path.join(DATA_DIR,"message-keys",user,hash+".json");
@@ -932,6 +940,7 @@ function loadGuardHistory(userId, groupJid) {
   } catch { }
 }
 export function flushGuardHistory(userId,groupJid) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   const identity=JSON.stringify([String(userId),groupJid]);
   clearTimeout(historyTimers.get(identity));historyTimers.delete(identity);
   try {
@@ -2511,6 +2520,7 @@ function registerGuardSocket(userId, sock) {
 
 /** إزالة سوكت مفصول من قائمة التقارير اليومية حتى لا يبقى مرجع قوي له. */
 export function detachGroupGuard({ userId, sock } = {}) {
+  if(GUARD_SCOPE)assertGuardScopeOwner(GUARD_SCOPE,userId);
   if (!sock) return false;
   let removed = false;
   const wanted = userId == null ? null : String(userId);
@@ -2614,6 +2624,7 @@ const _recentCommands = new Map();
 const _guardSeenMessages = new Map();
 
 export function attachGroupGuard({ userId, sock, logger }) {
+  assertGuardScopeOwner(GUARD_SCOPE,userId);
   if (!sock?.ev?.on) return;
   const existing = attached.get(sock) || new Set();
   if (existing.has(String(userId))) return;

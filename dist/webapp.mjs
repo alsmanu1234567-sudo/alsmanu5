@@ -1,3 +1,4 @@
+import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -507,21 +508,14 @@ export function registerWebApp(app, { chatNumberResolver, scheduleService, reply
     for (const dir of candidates) { try { if (existsSync(dir)) return dir; } catch { } }
     return candidates[0] || "wa-sessions";
   };
-  const sessionDirsFor = (uid) => {
-    try {
-      return readdirSync(sessionRoot()).filter((name) => {
-        try { return statSync(join(sessionRoot(), name)).isDirectory() && (name === String(uid) || name.startsWith(`${uid}_`)); } catch { return false; }
-      });
-    } catch { return []; }
-  };
+  const sessionDirsFor = (uid) => ownedSessionDirectories(sessionRoot(),uid);
   app.get('/api/session/list', guard(async (uid) => ({
     sessions: sessionDirsFor(uid).map((key) => ({ key, phone: key.includes("_") ? key.split("_").pop() : key })),
   })));
   app.get('/api/session/export', guard(async (uid, req, res) => {
     const dirs = sessionDirsFor(uid);
     if (!dirs.length) throw new Error("لا توجد جلسة محفوظة لهذا الحساب بعد");
-    const wanted = String(req.query?.key || "");
-    const key = dirs.includes(wanted) ? wanted : dirs[0];
+    const key = selectOwnedSessionDirectory(dirs,req.query?.key);
     const base = join(sessionRoot(), key);
     const files = [];
     const walk = (dir, prefix) => {
@@ -529,7 +523,7 @@ export function registerWebApp(app, { chatNumberResolver, scheduleService, reply
         const full = join(dir, entry.name);
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) walk(full, rel);
-        else {
+        else if (entry.isFile()) {
           try {
             if (statSync(full).size > 20 * 1024 * 1024) continue;
             files.push({ name: rel, data: readFileSync(full) });

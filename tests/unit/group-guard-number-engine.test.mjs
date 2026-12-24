@@ -1,0 +1,59 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
+import {guardScopeUrl,guardModuleScope} from '../../services/group-guard-scope.mjs';
+const root=mkdtempSync(path.join(tmpdir(),'guard-number-engine-'));mkdirSync(path.join(root,'bot-data'),{recursive:true});
+process.env.BOT_EXTERNAL_DEPS_DIR=root;
+const guardUrl=new URL('../../services/group-guard.mjs',import.meta.url),deputyUrl=new URL('../../dist/lib/deputy-admins.mjs',import.meta.url);
+const a=await import(guardScopeUrl(guardUrl,'101','num_A'));
+const b=await import(guardScopeUrl(guardUrl,'101','num_B'));
+const c=await import(guardScopeUrl(guardUrl,'202','num_A'));
+const legacy=await import(guardUrl.href);
+const deputyA=await import(guardScopeUrl(deputyUrl,'101','num_A'));
+const deputyB=await import(guardScopeUrl(deputyUrl,'101','num_B'));
+const group='120363000000000999@g.us',member='249100000001@s.whatsapp.net';
+const delay=(ms)=>new Promise(r=>setTimeout(r,ms));
+test.after(async()=>{await delay(500);rmSync(root,{recursive:true,force:true});});
+test('guard scopes are canonical and reject mismatched users',()=>{
+ assert.throws(()=>guardScopeUrl(guardUrl,'../101','num_A'));assert.throws(()=>guardScopeUrl(guardUrl,'101','../x'));
+ assert.throws(()=>guardModuleScope(guardUrl.href+'?number=num_A&owner=101'));
+ assert.throws(()=>a.getGroupConfig('202',group),/owner mismatch/);assert.throws(()=>a.attachGroupGuard({userId:'202',sock:{}}),/owner mismatch/);
+ assert.throws(()=>deputyA.listDeputies('202',group),/owner mismatch/);
+});
+test('settings, flood windows, warnings, deputy permissions and message memory remain independent',async()=>{
+ legacy.updateGroupConfig('101',group,{enabled:true,words:['legacy']});
+ assert.equal(a.getGroupConfig('101',group).enabled,false);assert.equal(b.getGroupConfig('101',group).enabled,false);
+ a.updateGroupConfig('101',group,{enabled:true,linkGuard:true,cardImages:false,kickOnLimit:false,words:['A']});
+ b.updateGroupConfig('101',group,{enabled:false,words:['B']});
+ assert.deepEqual(a.getGroupConfig('101',group).words,['A']);assert.deepEqual(b.getGroupConfig('101',group).words,['B']);
+ assert.equal(c.getGroupConfig('202',group).enabled,false);assert.deepEqual(legacy.getGroupConfig('101',group).words,['legacy']);
+ assert.equal(a.trackFlood(group,member,12),1);assert.equal(a.trackFlood(group,member,12),2);assert.equal(b.trackFlood(group,member,12),1);
+ deputyA.addDeputy('101',group,member,{name:'A'});assert.equal(deputyA.listDeputies('101',group).length,1);assert.equal(deputyB.listDeputies('101',group).length,0);
+ const makeSock=()=>({ev:new EventEmitter(),user:{id:'249100000000@s.whatsapp.net'},sent:[],groupMetadata:async()=>({participants:[{id:member}]}),async sendMessage(jid,payload){this.sent.push({jid,payload});return {key:{id:'out'+this.sent.length,remoteJid:jid}};}});
+ const sa=makeSock(),sb=makeSock();a.attachGroupGuard({userId:'101',sock:sa});b.attachGroupGuard({userId:'101',sock:sb});
+ const m={key:{id:'same-id',remoteJid:group,participant:member},message:{conversation:'https://example.com/a'},messageTimestamp:Math.floor(Date.now()/1000)};
+ sa.ev.emit('messages.upsert',{type:'notify',messages:[m]});sb.ev.emit('messages.upsert',{type:'notify',messages:[m]});await delay(160);
+ assert.ok(sa.sent.some(x=>x.payload.delete?.id==='same-id'));assert.equal(sb.sent.length,0);
+ assert.equal(a.warningCount('101',group,member),1);assert.equal(b.warningCount('101',group,member),0);
+ assert.equal(a.recentMessagesFor(group).some(x=>x.id==='same-id'),true);assert.equal(b.recentMessagesFor(group).some(x=>x.id==='same-id'),true);
+ a.markMessagesDeleted(group,['only-a']);assert.equal(b.recentMessagesFor(group).some(x=>x.id==='only-a'),false);
+ a.detachGroupGuard({userId:'101',sock:sa});b.detachGroupGuard({userId:'101',sock:sb});
+});
+test('persisted message key histories stay scoped to the originating number',async()=>{
+ const dummy={};
+ for(const [engine,uid,id] of [[a,'101','history-A'],[b,'101','history-B']]) {
+  engine.updateGroupConfig(uid,group,{enabled:true});
+  await engine.handleModeration({userId:uid,sock:dummy,cfg:{enabled:true},message:{key:{id,remoteJid:group,fromMe:true},message:{conversation:'recorded'}}});
+  assert.equal(engine.flushGuardHistory(uid,group),true);
+ }
+ assert.equal(a.recentMessagesFor(group).some(row=>row.id==='history-B'),false);
+ assert.equal(b.recentMessagesFor(group).some(row=>row.id==='history-A'),false);
+});
+test('guard scope data and deputy settings survive a fresh Node process without reading legacy data',async()=>{
+ await delay(400);
+ const script=`import {guardScopeUrl} from ${JSON.stringify(new URL('../../services/group-guard-scope.mjs',import.meta.url).href)};\n`+
+ `import {EventEmitter} from 'node:events';const base=${JSON.stringify(guardUrl.href)};const a=await import(guardScopeUrl(base,'101','num_A'));const b=await import(guardScopeUrl(base,'101','num_B'));const legacy=await import(base);const deputy=await import(guardScopeUrl(${JSON.stringify(deputyUrl.href)},'101','num_A'));`+
+ `for(const engine of [a,b]){const sock={ev:new EventEmitter(),async sendMessage(){return {}}};engine.attachGroupGuard({userId:'101',sock});sock.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:${JSON.stringify(group)},id:'boot',fromMe:true},message:{conversation:'boot'}}]});engine.detachGroupGuard({userId:'101',sock});}`+
+ `console.log(JSON.stringify([a.getGroupConfig('101',${JSON.stringify(group)}).words,b.getGroupConfig('101',${JSON.stringify(group)}).words,legacy.getGroupConfig('101',${JSON.stringify(group)}).words,a.warningCount('101',${JSON.stringify(group)},${JSON.stringify(member)}),deputy.listDeputies('101',${JSON.stringify(group)}).length,a.recentMessagesFor(${JSON.stringify(group)}).some(x=>x.id==='history-A'),a.recentMessagesFor(${JSON.stringify(group)}).some(x=>x.id==='history-B'),b.recentMessagesFor(${JSON.stringify(group)}).some(x=>x.id==='history-B')]));`;
+ const child=spawnSync(process.execPath,['--input-type=module','-e',script],{env:{...process.env,BOT_EXTERNAL_DEPS_DIR:root},encoding:'utf8'});
+ assert.equal(child.status,0,child.stderr);assert.deepEqual(JSON.parse(child.stdout.trim()),[['A'],['B'],['legacy'],1,1,true,false,true]);
+});

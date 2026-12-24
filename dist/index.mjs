@@ -1,3 +1,4 @@
+import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import {attachChatIngress} from './lib/chat-ingress.mjs';
 import {ownedNumberForSocket, createWhatsAppNumberResolver, createIngressNumberSelector} from '../services/whatsapp-number-context.mjs';
 import {matchesReplySchedule, matchesReplyLanguage} from '../services/auto-reply-policy.mjs';
@@ -294428,14 +294429,7 @@ function clearAuthDir(userId) {
 
 // ── [SESSION-FILE] تصدير واستيراد الجلسة كملف ZIP داخل تيليجرام ─────────────
 function _sessionKeysFor(uid) {
-  const key = String(uid);
-  try {
-    return fs6.readdirSync(WA_SESSIONS_ROOT).filter((name) => {
-      try {
-        return fs6.statSync(path3.join(WA_SESSIONS_ROOT, name)).isDirectory() && (name === key || name.startsWith(`${key}_`));
-      } catch { return false; }
-    });
-  } catch { return []; }
+  return ownedSessionDirectories(WA_SESSIONS_ROOT,uid);
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -294591,33 +294585,9 @@ async function exportSessionFile(bot2, chatId, userId) {
   const Vault = await import("../services/developer/session-vault.mjs");
   const fsMod = await import("node:fs");
 
-  // ① اجمع الجلسات بعدة طرق — لا نعتمد على صيغة اسم واحدة
-  let keys = [];
-  try { keys = _sessionKeysFor(userId) || []; } catch { keys = []; }
-  if (!keys.length) {
-    // ابحث عن أي مجلد جلسة يحتوي creds.json (حتى لو اختلفت صيغة الاسم)
-    try {
-      keys = fsMod.readdirSync(WA_SESSIONS_ROOT).filter((n) => {
-        if (n.startsWith(".") || n.startsWith("_")) return false;
-        try {
-          const st = fsMod.statSync(path3.join(WA_SESSIONS_ROOT, n));
-          return st.isDirectory() && fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, n, "creds.json"));
-        } catch { return false; }
-      });
-    } catch { }
-  }
-  // ② لو ما زال فارغاً: جرّب البحث بالرقم من ملف المستخدم
-  if (!keys.length) {
-    try {
-      const u = getUser(String(userId));
-      const phones = (u?.whatsappNumbers || []).map((x) => String(x.number || "").replace(/\D/g, "")).filter(Boolean);
-      for (const ph of phones) {
-        for (const cand of [`${userId}_${ph}`, `${userId}_cod_${ph}`, ph]) {
-          if (fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, cand, "creds.json"))) keys.push(cand);
-        }
-      }
-    } catch { }
-  }
+  // Only directories demonstrably associated with the authenticated UID are
+  // exportable. An unknown or bare-phone directory is not ownership evidence.
+  const keys = _sessionKeysFor(userId);
 
   if (!keys.length) {
     await bot2.sendMessage(chatId, "❌ لا توجد جلسة واتساب محفوظة على السيرفر لهذا الحساب.\nاربط رقماً أولاً ثم أعد المحاولة.").catch(() => { });
@@ -335947,8 +335917,7 @@ try {
         const { createZip } = await import("../services/zip-lite.mjs");
         const dirs = _sessionKeysFor(uid);
         if (!dirs.length) throw Error("لا توجد جلسة محفوظة لهذا الحساب بعد — اربط رقماً أولاً");
-        const wanted = String(key || "");
-        const sessionKey = dirs.includes(wanted) ? wanted : dirs[0];
+        const sessionKey = selectOwnedSessionDirectory(dirs,key);
         const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
         const files = [];
         let total = 0;
@@ -335958,6 +335927,7 @@ try {
             const full = path3.join(dir, entry.name);
             const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
             if (entry.isDirectory()) { walk(full, rel); continue; }
+            if (!entry.isFile()) continue; // never follow symbolic links out of this session
             try {
               const size = fs6.statSync(full).size;
               if (size > 20 * 1024 * 1024) continue;

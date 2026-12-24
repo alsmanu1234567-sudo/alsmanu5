@@ -7,6 +7,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {guardModuleScope,assertGuardScopeOwner} from "../../services/group-guard-scope.mjs";
+const GUARD_SCOPE=guardModuleScope(import.meta.url);
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.dirname(MODULE_DIR);
@@ -22,7 +24,7 @@ const DATA_ROOT = (() => {
   }
   return path.join(process.cwd(), "bot-data");
 })();
-const FILE = path.join(DATA_ROOT, "deputy-admins.json");
+const FILE = GUARD_SCOPE ? path.join(DATA_ROOT,"group-guard","scoped",GUARD_SCOPE.owner,GUARD_SCOPE.number,"deputy-admins.json") : path.join(DATA_ROOT, "deputy-admins.json");
 
 /** كتالوج الصلاحيات — قابل للتوسّع: أضف مفتاحاً هنا فقط. */
 export const PERMISSIONS = [
@@ -52,7 +54,7 @@ export const DEFAULTS = Object.freeze({
 });
 
 function ensureDir() {
-  try { fs.mkdirSync(DATA_ROOT, { recursive: true }); } catch { }
+  try { fs.mkdirSync(path.dirname(FILE), { recursive: true }); } catch { }
 }
 
 function readAll() {
@@ -75,7 +77,7 @@ function writeAll(data) {
 export function storagePath() { return FILE; }
 export const ROOT = DATA_ROOT;
 
-function keyOf(userId, groupJid) { return `${String(userId)}::${String(groupJid)}`; }
+function keyOf(userId, groupJid) { assertGuardScopeOwner(GUARD_SCOPE,userId);return `${String(userId)}::${String(groupJid)}`; }
 
 function blankGroup() {
   return { settings: { ...DEFAULTS }, members: {} };
