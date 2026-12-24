@@ -28,10 +28,33 @@ function phoneDigits(value) {
   return phone.replace(/^\+/, '');
 }
 
-function socketPhone(sock) {
-  const jid = typeof sock?.user?.id === 'string' ? sock.user.id : '';
-  const match = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(jid);
-  return match ? match[1] : null;
+// Baileys exposes authState.creds.me as sock.user. In 7.2.1 the Contact
+// type permits a PN-form phoneNumber while id can be LID; deployments also
+// use pn/jid. Only accept explicit PN JIDs. LIDs are never decoded as phones.
+export function verifiedSocketPhone(sock) {
+  const user=sock?.user || {};
+  const phones=new Set();
+  for (const value of [user.id,user.pn,user.phoneNumber,user.jid]) {
+    if(typeof value!=='string')continue;
+    const match=/^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(value.trim());
+    if(match)phones.add(match[1]);
+  }
+  // Conflicting PN claims cannot identify the socket safely.
+  return phones.size===1 ? [...phones][0] : null;
+}
+
+// For an incoming event use its actual socket, not the browser's selection.
+// Returns null on unknown identity, duplicate records or conflicting PN claims.
+export function ownedNumberForSocket(numbers,sock,uidValue) {
+  const uid=ownerId(uidValue),phone=verifiedSocketPhone(sock);
+  if(!phone || !Array.isArray(numbers))return null;
+  const found=numbers.filter(n=>n && phoneDigits(n.number)===phone);
+  if(found.length!==1)return null;
+  const n=found[0];
+  if(n.userId!=null && String(n.userId)!==uid)return null;
+  if(typeof n.id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(n.id))return null;
+  if(numbers.filter(x=>x?.id===n.id).length!==1)return null;
+  return n;
 }
 
 function defaultConnected(sock) {
@@ -77,7 +100,7 @@ export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnec
     const live=new Set();
     for (const key of keys) {
       const entry=sessions.get(key), sock=entry?.sock || entry;
-      if (!sock || typeof sock.sendMessage !== 'function' || socketPhone(sock) !== phone) continue;
+      if (!sock || typeof sock.sendMessage !== 'function' || verifiedSocketPhone(sock) !== phone) continue;
       if (entry?.cancelled === true) continue;
       let connected=false;
       try { connected=isConnected(sock, entry) === true; } catch { connected=false; }

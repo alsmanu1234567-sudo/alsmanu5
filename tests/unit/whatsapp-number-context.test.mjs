@@ -56,3 +56,14 @@ test('re-resolving after a socket is replaced returns the current matching sessi
  h.b.ws.readyState=3;h.sessions.set(`101_+${phoneB}`,replacement);
  const next=h.resolver.resolve('101','b',{requireConnected:true});assert.equal(old.socket,h.b);assert.equal(next.socket,replacement);
 });
+
+test('phone identity accepts explicit PN fields but never derives a phone from LID',async()=>{
+ const {verifiedSocketPhone,ownedNumberForSocket}=await import('../../services/whatsapp-number-context.mjs');
+ const h=setup(),lid={user:{id:'991122334455@lid',pn:`${phoneB}:2@s.whatsapp.net`},sendMessage(){}};
+ assert.equal(verifiedSocketPhone(lid),phoneB);assert.equal(ownedNumberForSocket(h.data.get('101'),lid,'101').id,'b');
+ assert.equal(verifiedSocketPhone({user:{id:`${phoneB}@lid`}}),null);
+ assert.equal(verifiedSocketPhone({user:{id:`${phoneB}@hosted.lid`}}),null);
+ assert.equal(verifiedSocketPhone({user:{id:`${phoneA}@s.whatsapp.net`,phoneNumber:`${phoneB}@s.whatsapp.net`}}),null);
+ assert.equal(verifiedSocketPhone({user:{id:`${phoneB}@lid`,phoneNumber:`${phoneB}@s.whatsapp.net`}}),phoneB);
+ h.sessions.set(`101_+${phoneB}`,{...lid,ws:{readyState:1}});assert.equal(h.resolver.resolve('101','b',{requireConnected:true}).socket.user.id,'991122334455@lid');
+});
