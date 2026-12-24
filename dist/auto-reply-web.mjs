@@ -1,4 +1,6 @@
 import {normalizeReplyPolicy} from '../services/auto-reply-policy.mjs';
+import {previewReplyMatch} from '../services/reply-match-preview.mjs';
+import {getGeneralSettings, isAutoReplyPaused} from '../services/general-settings.mjs';
 import {validateCarousel} from '../services/auto-reply-carousel.mjs';
 import {richTypeBuilder} from '../services/reply-rich-types.mjs';
 import {richType2Builder} from '../services/reply-rich-types2.mjs';
@@ -199,6 +201,8 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
   function find(uid,id) {const r=getUserReplies(String(uid)).find(x=>String(x.id)===String(id)); if(!r) throw Error('الرد غير موجود'); return r;}
   return {
     list,
+    exportJSON(uid){uid=String(uid);return {format:'alsmanu-replies-json',version:1,createdAt:new Date().toISOString(),replies:getUserReplies(uid).map(r=>structuredClone(r)),settings:{general:getGeneralSettings(uid),typing:getUser?typingSettings(getUser(uid)):null},notice:'الوسائط المحلية ليست مرفقة بهذا الملف'};},
+    previewMatch(uid,input={}){uid=String(uid);return previewReplyMatch({replies:getUserReplies(uid),db:inMemoryDB,uid,text:input.text,kind:input.kind,chat:input.chat,sender:input.sender,fromMe:input.fromMe===true,known:input.known===true,paused:isAutoReplyPaused(uid),globalLimit:Number(getGeneralSettings(uid)?.dailyGlobalLimit)||0});},
     typing(uid){if(!getUser)throw Error('الإعداد غير جاهز');return typingSettings(getUser(String(uid)));},
     saveTyping(uid,input){if(!getUser||!saveUser)throw Error('الإعداد غير جاهز');const settings=validateTypingSettings(input);saveUser(String(uid),{autoReplyTyping:settings});return settings;},
     save(uid,input) {uid=String(uid);const items=getUserReplies(uid),old=input.id?find(uid,input.id):null; const r=validateWebReply(uid,input,old||{}); if(old){r.id=old.id;write(uid,items.map(x=>x===old?r:x));} else {r.id=randomUUID();r.createdAt=new Date().toISOString();write(uid,[...items,r]);}return r;},

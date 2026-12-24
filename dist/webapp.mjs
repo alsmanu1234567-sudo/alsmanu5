@@ -106,7 +106,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
+export function registerWebApp(app, { scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -661,6 +661,17 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   app.get('/auto-replies.css', (_req, res) => { res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.css', import.meta.url)))); });
   app.get('/api/replies/list', guard(async uid => ({replies:reply().list(uid), numbers:reply().numbers(uid)})));
   app.post('/api/replies/save', parseJson, guard(async (uid, req) => reply().save(uid, req.body || {})));
+  app.post('/api/replies/match-preview', parseJson, guard(async (uid, req) => reply().previewMatch(uid, req.body || {})));
+  app.post('/api/replies/export-telegram', guard(async (uid, req) => {
+    // Never accept a recipient from the browser, nor allow anonymous-owner mode.
+    const token=String(req.query?.token||req.headers?.['x-webapp-token']||(req.headers?.authorization||'').replace(/^Bearer\s+/i,'')).trim();
+    if(!token||String(userForToken(token)||'')!==String(uid)||!/^\d+$/.test(String(uid))) {const error=Error('افتح رابطك الشخصي المصادق عليه من البوت');error.status=401;throw error;}
+    if(typeof replyBackupSend!=='function')throw Error('إرسال النسخة إلى تيليجرام غير جاهز');
+    const data=Buffer.from(JSON.stringify(reply().exportJSON(uid),null,2),'utf8');
+    if(data.length>20*1024*1024)throw Error('نسخة JSON أكبر من 20 ميغابايت');
+    await replyBackupSend(String(uid),data);
+    return {ok:true,bytes:data.length};
+  }));
   app.post('/api/replies/delete', parseJson, guard(async (uid, req) => reply().delete(uid, req.body?.id)));
   app.post('/api/replies/toggle', parseJson, guard(async (uid, req) => reply().toggle(uid, req.body?.id, req.body?.enabled)));
   app.post('/api/replies/all', parseJson, guard(async (uid, req) => reply().all(uid, req.body?.enabled)));

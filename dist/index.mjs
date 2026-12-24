@@ -335854,7 +335854,10 @@ try {
     await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
     return result;
   };
-  registerWebApp(app, { scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {
+  registerWebApp(app, { replyBackupSend: async (uid, data) => {
+    if (!botRef) throw Error('تيليجرام غير متصل حالياً');
+    await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
+  }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
       // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
       // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار

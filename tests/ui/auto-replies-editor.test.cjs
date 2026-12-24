@@ -5,7 +5,7 @@ const path=require('node:path');
 const {JSDOM}=require('jsdom');
 const source=fs.readFileSync(path.join(__dirname,'../../public/auto-replies.js'),'utf8').replace('window.RepliesUI={render};','window.RepliesUI={render,openEditor};');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,realXHR=false,fastStall=false,origin="https://ui.test/",token="test-token"}={}){
+async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,realXHR=false,fastStall=false,initialReplies=[],origin="https://ui.test/",token="test-token"}={}){
  const dom=new JSDOM('<!doctype html><html><body><main id="root"></main><div id="sheetBg"></div><div id="sheet"></div></body></html>',{url:origin,runScripts:'outside-only'});
  const w=dom.window, d=w.document, saved=[], notices=[],uploads=[],revoked=[];let blobN=0;
  const realTimeout=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>realTimeout(fn,(ms===500||ms===1500)?1:(fastStall&&ms===45000?5:ms),...args);
@@ -14,7 +14,9 @@ async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,rea
  w.toast=x=>notices.push(x);w.closeSheet=()=>{};
  w.URL.createObjectURL=()=>`blob:test-${++blobN}`;w.URL.revokeObjectURL=url=>revoked.push(url);
  w.api=async (url,payload)=>{
-  if(url==='/api/replies/list')return {replies:[],numbers:[]};
+  if(url==='/api/replies/list')return {replies:initialReplies,numbers:[]};
+  if(url==='/api/replies/toggle'){const r=initialReplies.find(x=>String(x.id)===String(payload.id));if(r)r.isActive=payload.enabled;return {ok:true}}
+  if(url==='/api/replies/match-preview')return {result:null,rows:[],notice:'محاكاة دون إرسال'};
   if(url.startsWith('/api/replies/exclusions'))return {groups:[],blockedChats:[]};
   if(url==='/api/replies/save'){if(failSaveOnce){failSaveOnce=false;throw Error('حفظ تجريبي فشل')}saved.push(payload);return {ok:true}}
   return {};
@@ -251,5 +253,45 @@ test('stalled upload is aborted and retries without reuploading successful files
   files(picker,[new w.File(['a'],'good.jpg',{type:'image/jpeg'}),new w.File(['b'],'stuck.jpg',{type:'image/jpeg'})]);change(w,picker);submit(w,d);
   for(let i=0;i<30&&h.saved.length===0;i++)await tick();
   assert.deepEqual(h.uploads.map(x=>x.file.name),['good.jpg','stuck.jpg','stuck.jpg']);assert.equal(h.saved.length,1);
+ }finally{h.close()}
+});
+
+
+test('compact cards show type, thumbnail, state and menu actions without reply body',async()=>{
+ const entries=[rule('image','', {id:'one',name:'صورة قديمة',replyContent:'local:/saved/a.jpg',isActive:true}),rule('text','', {id:'two',trigger:'hi',replyContent:'secret body text',isActive:false}),rule('album',{items:[{type:'image',ref:'local:/saved/b.jpg'}]}, {id:'three'})];
+ const h=await harness({initialReplies:entries}),{w,d}=h;
+ try{
+  const cards=d.querySelectorAll('.ar-card');assert.equal(cards.length,3);assert.ok(cards[0].querySelector('img[src*="%2Fsaved%2Fa.jpg"]'));assert.ok(cards[2].querySelector('img[src*="%2Fsaved%2Fb.jpg"]'));assert.equal(cards[1].querySelector('img'),null);assert.ok(!cards[1].textContent.includes('secret body text'));
+  assert.match(cards[0].querySelector('.ar-status').textContent,/مفعّل/);assert.match(cards[1].querySelector('.ar-status').textContent,/متوقف/);
+  cards[0].querySelector('.ar-card-name').click();assert.equal(cards[0].querySelector('details').open,true);assert.equal(cards[0].querySelectorAll('[data-action]').length,5);
+  cards[0].querySelector('[data-action="toggle"]').click();await tick();await tick();assert.equal(entries[0].isActive,false);assert.match(d.querySelector('.ar-card .ar-status').textContent,/متوقف/);
+  assert.ok(d.querySelector('#arFilterFolder'));assert.ok(d.querySelector('#arImportFile'));
+ }finally{h.close()}
+});
+
+test('editor warns of likely conflicts without changing the existing reply',async()=>{
+ const entries=[rule('text','hello',{id:'other',trigger:'hello',name:'رد سابق',triggerType:'contains'})];
+ const h=await harness({initialReplies:entries}),{w,d}=h;
+ try{h.open(rule('text','new',{id:'current',trigger:'hello there',triggerType:'exact'}));await tick();const box=d.querySelector('#arConflict');assert.equal(box.hidden,false);assert.match(box.textContent,/رد سابق/);assert.match(box.textContent,/يحتوي/);assert.equal(entries[0].trigger,'hello');d.querySelector('#arTrigger').value='bye';d.querySelector('#arTrigger').dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(box.hidden,true)}finally{h.close()}
+});
+
+test('match preview from card calls only the read-only endpoint',async()=>{
+ const h=await harness({initialReplies:[rule('text','hi',{id:'a'})]}),{w,d}=h;
+ try{d.querySelector('[data-action="preview"]').click();assert.ok(d.querySelector('#arMatchForm'));d.querySelector('#arMatchForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();assert.match(d.querySelector('#arMatchResult').textContent,/محاكاة دون إرسال/);assert.equal(h.saved.length,0)}finally{h.close()}
+});
+
+test('all supported reply types render compact cards and remain selectable',async()=>{
+ const kinds=['text','ai','reaction','rotating','morphing','xo','xo_ultra','xo_multi','ludo','button_quick','button_list','button_url','carousel','image','video','audio','document','sticker','code','html','poll','contact','location','event','product','album','group_invite','ptv','share_phone','request_phone','gif','voice_note','view_once','audio_once','video_msg','poll_result'];
+ const h=await harness({initialReplies:kinds.map((type,i)=>rule(type,{}, {id:String(i),trigger:'t'+i,replyType:type}))}),{d}=h;
+ try{assert.equal(d.querySelectorAll('.ar-card').length,kinds.length);for(const card of d.querySelectorAll('.ar-card')){assert.ok(card.querySelector('.ar-icon'));assert.ok(card.querySelector('.ar-card-name small').textContent);assert.ok(card.querySelector('[data-action="edit"]'));assert.ok(card.querySelector('[data-pick]'))}}finally{h.close()}
+});
+
+test('compact list retains folder, type, state filtering and bulk selection',async()=>{
+ const items=[rule('text','a',{id:'a',folder:'عمل',isActive:true}),rule('image','b',{id:'b',folder:'شخصي',isActive:false})];
+ const h=await harness({initialReplies:items}),{w,d}=h;
+ try{
+  let f=d.querySelector('#arFilterFolder');f.value='عمل';change(w,f);assert.equal(d.querySelectorAll('.ar-card').length,1);assert.equal(d.querySelector('.ar-card').dataset.card,'a');
+  f=d.querySelector('#arFilterFolder');f.value='';change(w,f);let state=d.querySelector('#arFilterState');state.value='off';change(w,state);assert.equal(d.querySelector('.ar-card').dataset.card,'b');
+  state=d.querySelector('#arFilterState');state.value='';change(w,state);const type=d.querySelector('#arFilterType');type.value='text';change(w,type);const pick=d.querySelector('[data-pick]');pick.checked=true;change(w,pick);assert.match(d.querySelector('#arBulkBar strong').textContent,/1/);
  }finally{h.close()}
 });
