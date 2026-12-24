@@ -104,6 +104,17 @@ const store = new Map();
 const timers = new Map();
 const pendingKicks = new Map();
 
+// Fenced sockets must still belong to the selected number AND group mode.
+// Legacy unwrapped sockets retain their existing behavior.
+function assertGuardAccess(sock,groupJid) {
+  const check=sock?.[Symbol.for('arena.guardFence.assertOperation')];
+  if(typeof check==='function')check('sendMessage',[groupJid]);
+  else sock?.[Symbol.for('arena.guardFence.assertValid')]?.();
+}
+function guardAccessAllowed(sock,groupJid) {
+  try {assertGuardAccess(sock,groupJid);return true;}catch{return false;}
+}
+
 /** [KICK-PENDING] هل عليه عدّاد طرد جارٍ الآن؟ (يقبل كل صيغ معرّف العضو) */
 export function hasPendingKick(groupJid, ...jids) {
   const group = String(groupJid || "");
@@ -1146,6 +1157,7 @@ async function botIsAdmin(sock, groupJid) {
 
 /** يعطي تحذيراً ويعيد إرسال الكرت المناسب. kick = الطرد بعد التأخير. */
 export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, reason, delayKick, name, detail, silent }) {
+  assertGuardAccess(sock,groupJid);
   const state = getState(userId);
   const bucket = (state.warnings[groupJid] = state.warnings[groupJid] || {});
   const prev = Number(bucket[memberJid]?.count) || 0;
@@ -1164,6 +1176,7 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
   const kind = level === "first" ? "warn1" : level === "second" ? "warn2" : "warn3";
   // [MENTION-NAME] منشن يفهمه واتساب فيعرض الاسم لا الرقم
   const m = await mentionFor(sock, groupJid, memberJid);
+  assertGuardAccess(sock,groupJid);
   const targetJid = m.jid;
   const mention = m.token;
   const reasonText = reason === "link" ? "نشر رابط"
@@ -1188,6 +1201,7 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
 
   // [WARN-SILENT] التحذيرات الصامتة (صور/صوت) تكتفي برسالة الحذف وتُظهر الكرت عند الإنذار الأخير فقط
   if (!silent || level === "final") await sendCard(sock, groupJid, cfg.cards[kind], caption, m.mentions, { images: cfg.cardImages !== false, kind, cardsOff: cfg.cardsOff || {} });
+  assertGuardAccess(sock,groupJid);
 
   let kicked = false;
   const pendingKey = `${groupJid}:${targetJid}`;
@@ -1203,10 +1217,12 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
     const run = async () => {
       pendingKicks.delete(pendingKey);
       pendingKicks.delete(pendingKeyRaw);
+      if(!guardAccessAllowed(sock,groupJid))return;
       try {
         // [WA-KICK v8.28.0] نجرّب LID ثم رقم الهاتف ونتحقق من status — كان الطرد
         // يفشل بصمت لأصحاب معرّفات LID ويكتب البوت «تم الطرد».
         const kickedResult = await removeParticipant(sock, groupJid, [memberJid, targetJid]);
+        if(!guardAccessAllowed(sock,groupJid))return;
         if (!kickedResult.ok) {
           await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${kickErrorText(kickedResult.status)}`, mentions: m.mentions }).catch(() => { });
           noteGuardEvent(userId, groupJid, "kick-failed", { jid: memberJid, name: memberName, reason: reasonText, status: kickedResult.status });
@@ -1220,6 +1236,7 @@ export async function issueWarning({ userId, sock, groupJid, memberJid, cfg, rea
           catch (error) { console.warn('[GROUP-GUARD] post-kick link check failed', String(error?.message || error)); }
         }
       } catch (error) {
+        if(!guardAccessAllowed(sock,groupJid))return;
         await sock.sendMessage(groupJid, { text: `تعذر طرد ${mention}: ${String(error?.message || error).slice(0, 120)}`, mentions: m.mentions }).catch(() => { });
       }
     };
@@ -1404,8 +1421,13 @@ export async function checkLastLinkAfterKick({ userId, sock, groupJid, memberJid
 
 async function requestModerationDelete(sock, groupJid, key) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    try { await sock.sendMessage(groupJid, { delete: key }); return true; }
+    try {
+      await sock.sendMessage(groupJid, { delete: key });
+      assertGuardAccess(sock,groupJid);
+      return true;
+    }
     catch (error) {
+      assertGuardAccess(sock,groupJid);
       const status = Number(error?.output?.statusCode || error?.statusCode || 0);
       if (status === 400 || status === 401 || status === 403) break;
       if (attempt < 2) await new Promise(r => setTimeout(r, 150 * (attempt + 1)));

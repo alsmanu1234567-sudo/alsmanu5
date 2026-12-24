@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
-import {guardScopeUrl,guardModuleScope} from '../../services/group-guard-scope.mjs';import {createGuardSocketFence} from '../../services/group-guard-socket-fence.mjs';
+import {guardScopeUrl,guardModuleScope} from '../../services/group-guard-scope.mjs';import {createGuardSocketFence} from '../../services/group-guard-socket-fence.mjs';import {createGroupGuardRouteFilters} from '../../services/group-guard-route-filters.mjs';
 const root=mkdtempSync(path.join(tmpdir(),'guard-number-engine-'));mkdirSync(path.join(root,'bot-data'),{recursive:true});
 process.env.BOT_EXTERNAL_DEPS_DIR=root;
 const guardUrl=new URL('../../services/group-guard.mjs',import.meta.url),deputyUrl=new URL('../../dist/lib/deputy-admins.mjs',import.meta.url);
@@ -49,6 +49,37 @@ test('fenced guard attach/detach restores local wrapper and drops stale actions'
  const action=a.handleModeration({userId:'101',sock,message,cfg:a.getGroupConfig('101',group)}).catch(()=>null);
  valid=false;release({participants:[{id:member}]});await action;assert.equal(sent.length,0);assert.equal(a.warningCount('101',group,member),priorWarnings);
  a.detachGroupGuard({userId:'101',sock});fence.dispose();assert.equal(raw.ev.listenerCount('messages.upsert'),0);
+});
+test('no warning is persisted if the selected socket changes while deletion is in flight',async()=>{
+ const group2='120363000000000113@g.us';let valid=true,release,started;const reached=new Promise(r=>{started=r;});const calls=[];
+ const raw={ev:new EventEmitter(),user:{id:'249100000000@s.whatsapp.net'},groupMetadata:async()=>({participants:[{id:member}]}),
+  sendMessage:async(jid,payload)=>{calls.push(payload);if(payload.delete){started();return new Promise(r=>{release=()=>r({key:{id:'delete'}});});}return {key:{id:'other'}};}};
+ const fence=createGuardSocketFence({socket:raw,isValid:()=>valid});
+ const cfg=a.updateGroupConfig('101',group2,{enabled:true,linkGuard:true,cardImages:false,kickOnLimit:false});
+ const msg={key:{id:'race-delete',remoteJid:group2,participant:member},message:{conversation:'https://example.com'}};
+ const result=a.handleModeration({userId:'101',sock:fence.socket,message:msg,cfg}).catch(()=>null);
+ await reached;valid=false;release();await result;
+ assert.equal(a.warningCount('101',group2,member),0);assert.equal(calls.filter(x=>!x.delete).length,0);fence.dispose();
+});
+test('a pending kick does not run or write a failure after its socket becomes stale',async()=>{
+ const group2='120363000000000114@g.us';let valid=true;const updates=[],sent=[];
+ const raw={ev:new EventEmitter(),user:{id:'249100000000@s.whatsapp.net'},groupMetadata:async()=>({participants:[{id:member}]}),
+  async sendMessage(jid,payload){sent.push(payload);return {key:{id:'ok'}};},async groupParticipantsUpdate(...args){updates.push(args);return [{status:'200'}];}};
+ const fence=createGuardSocketFence({socket:raw,isValid:()=>valid});
+ const cfg=a.updateGroupConfig('101',group2,{enabled:true,linkGuard:false,cardImages:false,kickOnLimit:true,maxWarnings:1,kickDelaySec:1});
+ await a.issueWarning({userId:'101',sock:fence.socket,groupJid:group2,memberJid:member,cfg,reason:'manual',delayKick:true});
+ const before=a.listAudit('101',group2).length;valid=false;await delay(1150);
+ assert.equal(updates.length,0);assert.equal(a.listAudit('101',group2).length,before);fence.dispose();
+});
+test('a delayed kick is cancelled when group routing changes even if socket remains live',async()=>{
+ const group2='120363000000000115@g.us';let mode='fresh';const updates=[];
+ const raw={ev:new EventEmitter(),user:{id:'249100000000@s.whatsapp.net'},groupMetadata:async()=>({participants:[{id:member}]}),
+  async sendMessage(){return {key:{id:'ok'}};},async groupParticipantsUpdate(...args){updates.push(args);return [{status:'200'}];}};
+ const filters=createGroupGuardRouteFilters({getMode:()=>mode,mode:'fresh'}),fence=createGuardSocketFence({socket:raw,isValid:()=>true,...filters});
+ const cfg=a.updateGroupConfig('101',group2,{enabled:true,linkGuard:false,cardImages:false,kickOnLimit:true,maxWarnings:1,kickDelaySec:1});
+ await a.issueWarning({userId:'101',sock:fence.socket,groupJid:group2,memberJid:member,cfg,reason:'manual',delayKick:true});
+ const before=a.listAudit('101',group2).length;mode='legacy';await delay(1150);
+ assert.equal(updates.length,0);assert.equal(a.listAudit('101',group2).length,before);fence.dispose();
 });
 test('persisted message key histories stay scoped to the originating number',async()=>{
  const dummy={};

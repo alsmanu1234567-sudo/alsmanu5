@@ -36,6 +36,7 @@ export function createGuardSocketFence({socket,isValid,filterEvent=null,allowOpe
     get(_target,key) {
       if(key==='ev')return ev;
       if(key===Symbol.for('arena.guardFence.assertValid'))return assertValid;
+      if(key===Symbol.for('arena.guardFence.assertOperation'))return assertAllowed;
       if(Object.prototype.hasOwnProperty.call(overrides,key))return overrides[key];
       const value=socket[key];
       if(typeof value!=='function')return value;
