@@ -446,8 +446,25 @@ export function getState(userId) {
   try {
     const raw = fs.readFileSync(fileFor(key), "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") state = { ...state, ...parsed, userId: key };
-  } catch { }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if(GUARD_SCOPE) {
+        if(parsed.userId!=null && String(parsed.userId)!==key)throw Error('مالك حالة الحماية غير مطابق');
+        for(const field of ['groups','warnings','stickers','kicked','stats','audit']) {
+          const value=parsed[field];
+          if(value!==undefined && (!value || typeof value!=='object' || Array.isArray(value)))throw Error('حقل حالة الحماية غير صالح: '+field);
+        }
+        for(const group of Object.values(parsed.groups || {})) {
+          if(!group || typeof group!=='object' || Array.isArray(group))throw Error('إعدادات مجموعة غير صالحة');
+        }
+      }
+      state = { ...state, ...parsed, userId: key };
+    } else if(GUARD_SCOPE)throw Error('حالة الحماية المعزولة غير صالحة');
+    else if(parsed && typeof parsed==='object') state={...state,...parsed,userId:key};
+  } catch (error) {
+    // A damaged isolated scope must not silently become an empty, unprotected
+    // configuration. Legacy handling remains unchanged.
+    if(GUARD_SCOPE && error?.code !== 'ENOENT')throw Error('تعذر قراءة حالة الحماية المعزولة: '+String(error?.message || error));
+  }
   state.groups = state.groups && typeof state.groups === "object" ? state.groups : {};
   state.warnings = state.warnings && typeof state.warnings === "object" ? state.warnings : {};
   state.stickers = state.stickers && typeof state.stickers === "object" ? state.stickers : {};
@@ -2529,6 +2546,7 @@ function startMemoryHygiene() {
 
 // ═══ [LEVEL-5] التقرير اليومي التلقائي ═══
 const guardSockets = new Map(); // userId -> Set(sock)
+const dailyReportsInFlight = new Set(); // userId + group; prevents overlapping interval sends
 let dailyReportTimer = null;
 
 function registerGuardSocket(userId, sock) {
@@ -2618,25 +2636,30 @@ export function buildDailyReportText(stats, cfg) {
   return lines.join("\n");
 }
 
-async function runDailyReports() {
-  const now = new Date();
+export async function runDailyReports(now = new Date()) {
   for (const [userId, sockets] of guardSockets.entries()) {
     let state;
     try { state = getState(userId); } catch { continue; }
     const groupIds = Object.keys(state.groups || {});
     if (!groupIds.length) continue;
-    const sock = [...sockets].at(-1);
-    if (!sock) continue;
     for (const groupJid of groupIds) {
+      // The most recent socket may be routed to another guard mode for this
+      // group. Never send a report through an ineligible number.
+      const sock=[...sockets].reverse().find(candidate=>guardAccessAllowed(candidate,groupJid));
+      if(!sock)continue;
       let cfg;
       try { cfg = getGroupConfig(userId, groupJid); } catch { continue; }
       const stats = ensureStats(state, groupJid);
       if (!shouldSendDailyReport(cfg, now, stats.reportDay)) continue;
+      const reportKey=JSON.stringify([userId,groupJid]);
+      if(dailyReportsInFlight.has(reportKey))continue;
+      dailyReportsInFlight.add(reportKey);
       try {
         await sock.sendMessage(groupJid, { text: buildDailyReportText(stats, cfg) });
+        if(!guardSockets.get(userId)?.has(sock) || !guardAccessAllowed(sock,groupJid))continue;
         stats.reportDay = dayKey();
         persist(userId);
-      } catch { }
+      } catch { } finally { dailyReportsInFlight.delete(reportKey); }
     }
   }
 }

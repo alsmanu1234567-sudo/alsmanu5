@@ -100,3 +100,43 @@ test('guard scope data and deputy settings survive a fresh Node process without 
  const child=spawnSync(process.execPath,['--input-type=module','-e',script],{env:{...process.env,BOT_EXTERNAL_DEPS_DIR:root},encoding:'utf8'});
  assert.equal(child.status,0,child.stderr);assert.deepEqual(JSON.parse(child.stdout.trim()),[['A'],['B'],['legacy'],1,1,true,false,true]);
 });
+
+test('corrupt scoped guard configuration is an error, not silently unprotected defaults',async()=>{
+ const badPath=path.join(root,'bot-data','group-guard','scoped','101','num_BAD');
+ const {mkdirSync,writeFileSync,readFileSync}=await import('node:fs');mkdirSync(badPath,{recursive:true});
+ const file=path.join(badPath,'101.json');writeFileSync(file,'{bad');
+ const bad=await import(guardScopeUrl(guardUrl,'101','num_BAD'));
+ assert.throws(()=>bad.getGroupConfig('101',group),/تعذر قراءة حالة الحماية المعزولة/);
+ assert.equal(readFileSync(file,'utf8'),'{bad');
+});
+
+test('well-formed but malformed or foreign scoped state is rejected',async()=>{
+ const {mkdirSync,writeFileSync}=await import('node:fs');
+ for(const [number,value] of [['num_BAD_SHAPE',{userId:'101',groups:[]}],['num_BAD_OWNER',{userId:'202',groups:{}}],['num_BAD_GROUP',{userId:'101',groups:{[group]:null}}]]) {
+  const dest=path.join(root,'bot-data','group-guard','scoped','101',number);mkdirSync(dest,{recursive:true});writeFileSync(path.join(dest,'101.json'),JSON.stringify(value));
+  const engine=await import(guardScopeUrl(guardUrl,'101',number));assert.throws(()=>engine.getGroupConfig('101',group),/تعذر قراءة حالة الحماية المعزولة/);
+ }
+});
+
+test('daily reports select a socket allowed for that group rather than the last socket',async()=>{
+ const engine=await import(guardScopeUrl(guardUrl,'101','num_REPORT')),group2='120363000000000116@g.us',sent=[];
+ const make=label=>({ev:new EventEmitter(),async sendMessage(jid,payload){sent.push({label,jid,payload});return {key:{id:label,remoteJid:jid}};}});
+ const b=make('allowed'),a=make('blocked'),oldFilter=createGroupGuardRouteFilters({mode:'legacy',getMode:()=> 'legacy'}),blockedFilter=createGroupGuardRouteFilters({mode:'legacy',getMode:()=> 'fresh'});
+ const fenceB=createGuardSocketFence({socket:b,isValid:()=>true,...oldFilter}),fenceA=createGuardSocketFence({socket:a,isValid:()=>true,...blockedFilter});
+ engine.attachGroupGuard({userId:'101',sock:fenceB.socket});engine.attachGroupGuard({userId:'101',sock:fenceA.socket});
+ engine.updateGroupConfig('101',group2,{enabled:true,dailyReport:true,dailyReportHour:new Date().getHours()});
+ await engine.runDailyReports();assert.deepEqual(sent.map(x=>x.label),['allowed']);assert.equal(sent[0].jid,group2);
+ engine.detachGroupGuard({userId:'101',sock:fenceA.socket});engine.detachGroupGuard({userId:'101',sock:fenceB.socket});fenceA.dispose();fenceB.dispose();
+});
+
+test('overlapping reports do not send twice and stale completion cannot mark a new mode as reported',async()=>{
+ const engine=await import(guardScopeUrl(guardUrl,'101','num_REPORT_RACE')),jid='120363000000000117@g.us';
+ let mode='fresh',release,started;const entered=new Promise(resolve=>{started=resolve;});let sends=0;
+ const raw={ev:new EventEmitter(),sendMessage:async()=>{sends++;started();return new Promise(resolve=>{release=resolve;});}};
+ const filters=createGroupGuardRouteFilters({mode:'fresh',getMode:()=>mode}),fence=createGuardSocketFence({socket:raw,isValid:()=>true,...filters});
+ engine.attachGroupGuard({userId:'101',sock:fence.socket});engine.updateGroupConfig('101',jid,{enabled:true,dailyReport:true,dailyReportHour:new Date().getHours()});
+ const first=engine.runDailyReports();await entered;await engine.runDailyReports();assert.equal(sends,1);
+ mode='legacy';release({key:{id:'report'}});await first;
+ assert.equal(engine.getGuardStats('101',jid).reportDay,undefined);
+ engine.detachGroupGuard({userId:'101',sock:fence.socket});fence.dispose();
+});
