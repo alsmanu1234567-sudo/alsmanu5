@@ -1,17 +1,22 @@
 // Experimental building block for guard cutover; not used by legacy runtime.
 // isValid must synchronously re-check owner, number, socket identity and liveness.
-export function createGuardSocketFence({socket,isValid}={}) {
-  if(!socket?.ev?.on || typeof isValid!=='function')throw new TypeError('socket and validator required');
+export function createGuardSocketFence({socket,isValid,filterEvent=null,allowOperation=null}={}) {
+  if(!socket?.ev?.on || typeof isValid!=='function' || (filterEvent!==null && typeof filterEvent!=='function') || (allowOperation!==null && typeof allowOperation!=='function'))throw new TypeError('socket and validator required');
   let active=true;
   const listeners=new Map(), methods=new Map(), overrides=Object.create(null);
   const originalMethod=Symbol.for('arena.guardFence.originalMethod');
   const valid=()=>{if(!active)return false;try{return isValid(socket)===true;}catch{return false;}};
   const assertValid=()=>{if(!valid())throw Error('اتصال رقم الحماية تغيّر أو انقطع');};
+  const assertAllowed=(name,args)=>{assertValid();if(allowOperation){let allowed=false;try{allowed=allowOperation(name,args)===true;}catch{}if(!allowed)throw Error('إجراء الحماية خارج النطاق المحدد');}};
   const ev={
     on(event,listener) {
       if(!active)throw Error('Guard socket disposed');
       if(typeof listener!=='function')throw new TypeError('listener required');
-      const wrapped=(...args)=>{if(valid())return listener(...args);};
+      const wrapped=(...args)=>{
+        if(!valid())return;
+        if(filterEvent){try{args=filterEvent(event,args);}catch{return;}if(!Array.isArray(args))return;}
+        return listener(...args);
+      };
       const byEvent=listeners.get(event) || new Map();
       const copies=byEvent.get(listener) || [];copies.push(wrapped);byEvent.set(listener,copies);listeners.set(event,byEvent);
       socket.ev.on(event,wrapped);return ev;
@@ -35,7 +40,7 @@ export function createGuardSocketFence({socket,isValid}={}) {
       const value=socket[key];
       if(typeof value!=='function')return value;
       const cached=methods.get(key);if(cached?.value===value)return cached.wrapped;
-      const wrapped=(...args)=>{assertValid();return value.apply(socket,args);};
+      const wrapped=(...args)=>{assertAllowed(key,args);return value.apply(socket,args);};
       methods.set(key,{value,wrapped});return wrapped;
     },
     set(_target,key,value) {
@@ -43,7 +48,7 @@ export function createGuardSocketFence({socket,isValid}={}) {
       // Keep its wrapper on this view only, never mutate the real socket.
       if(key!=='sendMessage' || typeof value!=='function')throw Error('Unsupported guard socket mutation');
       if(value===methods.get(key)?.wrapped) {delete overrides[key];return true;}
-      const guarded=function(...args){assertValid();return value.apply(this,args);};
+      const guarded=function(...args){assertAllowed(key,args);return value.apply(this,args);};
       Object.defineProperty(guarded,originalMethod,{value});
       overrides[key]=guarded;return true;
     },
