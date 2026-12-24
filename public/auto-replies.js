@@ -418,6 +418,7 @@
     });
     if(clear)clear.onclick=()=>{pendingReplyImage=null;clearReplyImage=String(currentRef||'').startsWith('local:');inputEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
   }
+  function replyUploadError(message,retryable=false){const error=Error(message);error.retryable=retryable;return error;}
   async function uploadReplyFile(file,type='image',onProgress=null){
     if(!file || !file.size)throw Error('اختر ملفاً غير فارغ');
     if(file.size>MAX_REPLY_FILE_BYTES)throw Error('الملف أكبر من 40 ميغابايت');
@@ -426,16 +427,24 @@
     if(onProgress && typeof XMLHttpRequest!=='undefined'){
       return await new Promise((resolve,reject)=>{
         const xhr=new XMLHttpRequest();xhr.open('POST','/api/replies/upload');xhr.timeout=300000;
+        let stallTimer=null,stalled=false,finished=false;
+        const clearStall=()=>{if(stallTimer!==null)clearTimeout(stallTimer);stallTimer=null};
+        const finish=(callback,value)=>{if(finished)return;finished=true;clearStall();callback(value)};
+        // Detect a stalled mobile upload without imposing a short total timeout
+        // on large files that are still making progress.
+        const armStall=()=>{clearStall();stallTimer=setTimeout(()=>{stalled=true;try{xhr.abort()}catch{}finish(reject,replyUploadError('توقف نقل الملف دون تقدم',true))},45000)};
         xhr.setRequestHeader('content-type','application/octet-stream');xhr.setRequestHeader('x-webapp-token',TOKEN);
         xhr.setRequestHeader('x-reply-media-type',type);xhr.setRequestHeader('x-reply-media-mime',mime);
         xhr.setRequestHeader('x-reply-media-name',encodeURIComponent(file.name||'file'));
-        xhr.upload.onprogress=event=>onProgress(event.lengthComputable?event.loaded/event.total:0);
+        xhr.upload.onprogress=event=>{armStall();onProgress(event.lengthComputable?event.loaded/event.total:0)};
+        xhr.upload.onload=clearStall; // The server may still need time to save the received bytes.
         xhr.onload=()=>{let data={};try{data=JSON.parse(xhr.responseText)}catch{};
-          if(xhr.status<200||xhr.status>=300)return reject(Error(data.error||`تعذّر رفع الملف (HTTP ${xhr.status})`));
-          if(!data.replyContent)return reject(Error('لم يرجع السيرفر مرجع الملف'));resolve(data)};
-        xhr.onerror=()=>reject(Error('تعذّر الاتصال أثناء الرفع؛ حاول مجدداً'));
-        xhr.ontimeout=()=>reject(Error('انتهت مهلة رفع الملف؛ حاول مجدداً'));
-        xhr.onabort=()=>reject(Error('أُلغي رفع الملف'));xhr.send(file);
+          if(xhr.status<200||xhr.status>=300)return finish(reject,replyUploadError(data.error||`تعذّر رفع الملف (HTTP ${xhr.status})`,xhr.status===0||xhr.status===408||xhr.status===429||xhr.status>=500));
+          if(!data.replyContent)return finish(reject,replyUploadError('لم يرجع السيرفر مرجع الملف'));finish(resolve,data)};
+        xhr.onerror=()=>finish(reject,replyUploadError('تعذّر الاتصال أثناء الرفع',true));
+        xhr.ontimeout=()=>finish(reject,replyUploadError('انتهت مهلة رفع الملف',true));
+        xhr.onabort=()=>finish(reject,replyUploadError(stalled?'توقف نقل الملف دون تقدم':'أُلغي رفع الملف',stalled));
+        armStall();try{xhr.send(file)}catch(error){finish(reject,replyUploadError('تعذّر بدء رفع الملف: '+String(error?.message||error),true))}
       });
     }
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
@@ -445,11 +454,12 @@
         'x-reply-media-type':type,'x-reply-media-mime':mime,'x-reply-media-name':encodeURIComponent(file.name||'file')
       },body:file,signal:controller.signal});
       const data=await res.json().catch(()=>({}));
-      if(!res.ok)throw Error(data.error||`تعذّر رفع الملف (HTTP ${res.status})`);
+      if(!res.ok)throw replyUploadError(data.error||`تعذّر رفع الملف (HTTP ${res.status})`,res.status===408||res.status===429||res.status>=500);
       if(!data.replyContent)throw Error('لم يرجع السيرفر مرجع الملف');
       return data;
     } catch(error) {
-      if(error.name==='AbortError')throw Error('انتهت مهلة رفع الملف؛ حاول مجدداً');
+      if(error.name==='AbortError')throw replyUploadError('انتهت مهلة رفع الملف',true);
+      if(error instanceof TypeError)throw replyUploadError('تعذّر الاتصال أثناء الرفع',true);
       throw error;
     } finally {clearTimeout(timer)}
   }
@@ -502,7 +512,7 @@
       <label class="ar-field"><span>النوع</span><select class="al-type"><option value="image" ${it.type!=='video'?'selected':''}>🖼️ صورة</option><option value="video" ${it.type==='video'?'selected':''}>🎬 فيديو</option></select></label>
       <label class="ar-img-btn al-replace">📁 اختيار ملف أو استبداله<input type="file" class="al-file" accept="image/*,video/*" hidden></label>
       <label class="ar-field"><span>رابط مباشر اختياري</span><input class="al-url" placeholder="https://…" value="${e(url)}"></label><input type="hidden" class="al-local" value="${e(local)}">
-      <label class="ar-field"><span>تعليق الوسيط (اختياري)</span><input class="al-cap" maxlength="1000" value="${e(it.caption||'')}"></label></article>`;
+      <label class="ar-field"><span>تعليق الوسيط (اختياري)</span><input class="al-cap" maxlength="1000" value="${e(it.caption||'')}"></label><small class="al-upload-status" aria-live="polite"></small></article>`;
   }
   function releaseAlbumPreviews(root=$('arAlbumItems')){
     root?.querySelectorAll('[data-album-item]').forEach(row=>{if(row._albumObjectUrl){URL.revokeObjectURL(row._albumObjectUrl);row._albumObjectUrl=''}});
@@ -524,13 +534,13 @@
     });
   }
   function isAlbumMimeSupported(mime){return /^(image\/(jpeg|jpg|png|webp|gif)|video\/[a-z0-9.+-]+)$/i.test(mime)}
-  function setAlbumFile(row,file){
+  function setAlbumFile(row,file,update=true){
     const mime=fileMime(file),type=isAlbumMimeSupported(mime)?(mime.startsWith('image/')?'image':'video'):'';
     if(!type)throw Error(`نوع الملف «${file.name||'غير معروف'}» غير مدعوم؛ الصور المدعومة JPG وPNG وWebP وGIF`);
     if(!file.size||file.size>MAX_REPLY_FILE_BYTES)throw Error(`الملف «${file.name||''}» فارغ أو أكبر من 40 ميغابايت`);
     if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);
     row._albumFile=file;row._albumObjectUrl=URL.createObjectURL(file);row.querySelector('.al-type').value=type;
-    row.querySelector('.al-url').value='';updateAlbum();
+    row.querySelector('.al-url').value='';row.querySelector('.al-upload-status').textContent='بانتظار الرفع';row.classList.remove('al-upload-failed');if(update)updateAlbum();
   }
   function handleAlbumClick(ev){
     const box=$('arAlbumItems');if(!box)return;
@@ -554,7 +564,7 @@
       for(const file of files){
         const mime=fileMime(file);if(!isAlbumMimeSupported(mime)||!file.size||file.size>MAX_REPLY_FILE_BYTES){errors.push(file.name||'ملف');continue}
         box.insertAdjacentHTML('beforeend',albumItemEditor());const row=box.lastElementChild;
-        try{setAlbumFile(row,file)}catch(err){row.remove();errors.push(file.name||'ملف')}
+        try{setAlbumFile(row,file,false)}catch(err){row.remove();errors.push(file.name||'ملف')}
       }
       ev.target.value='';updateAlbum();refreshPreview();
       if(errors.length)toast('❌ لم تُضف الملفات غير المدعومة أو الأكبر من 40 ميغابايت (الصور: JPG وPNG وWebP وGIF): '+errors.join('، '));
@@ -564,7 +574,7 @@
     const row=ev.target.closest('[data-album-item]');if(!row)return;
     if(ev.target.matches('.al-file')){const file=ev.target.files?.[0];if(file)try{setAlbumFile(row,file)}catch(err){ev.target.value='';toast('❌ '+err.message)}}
     if(ev.target.matches('.al-url')&&ev.target.value.trim()){
-      row.querySelector('.al-local').value='';row._albumFile=null;if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);row._albumObjectUrl='';row.querySelector('.al-file').value='';
+      row.querySelector('.al-local').value='';row._albumFile=null;row.querySelector('.al-upload-status').textContent='';row.classList.remove('al-upload-failed');if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);row._albumObjectUrl='';row.querySelector('.al-file').value='';
     }
     updateAlbum();refreshPreview();
   }
@@ -1506,21 +1516,42 @@
         const elItems=[...document.querySelectorAll('[data-album-item]')];
         if(elItems.length<2||elItems.length>30)throw Error('الألبوم يحتاج من 2 إلى 30 وسيطاً');
         for(const el of elItems){if(!el._albumFile&&!el.querySelector('.al-local').value.trim()&&!el.querySelector('.al-url').value.trim())throw Error('أضف ملفاً أو رابطاً لكل وسيط');}
-        const progress=$('arAlbumProgress'),items=[];let completed=0;
-        const pending=elItems.filter(el=>el._albumFile).length;
-        if(progress){progress.hidden=!pending;progress.querySelector('progress').value=0;}
-        for(const el of elItems){
-          let local=el.querySelector('.al-local').value.trim();const url=el.querySelector('.al-url').value.trim();
-          const file=el._albumFile;
-          if(file){
-            b.textContent=`جارٍ رفع ${completed+1} من ${pending}…`;
-            if(progress)progress.querySelector('span').textContent=`رفع الملف ${completed+1} من ${pending}`;
-            local=(await uploadReplyFile(file,el.querySelector('.al-type').value,p=>{if(progress)progress.querySelector('progress').value=Math.round((completed+p)/pending*100)})).replyContent;
-            el.querySelector('.al-local').value=local;el._albumFile=null;el.querySelector('.al-file').value='';completed++;
-            if(progress)progress.querySelector('progress').value=Math.round(completed/pending*100);
-          }
-          items.push({type:el.querySelector('.al-type').value==='video'?'video':'image',ref:local||url,caption:el.querySelector('.al-cap').value.trim()});
+        const progress=$('arAlbumProgress'),total=elItems.length;
+        const pending=elItems.filter(el=>el._albumFile);
+        let ready=total-pending.length;
+        const progressBar=progress?.querySelector('progress'),progressText=progress?.querySelector('span');
+        const showProgress=(fraction=0,message='')=>{if(!progress)return;progress.hidden=false;if(progressBar)progressBar.value=Math.round((ready+fraction)/total*100);if(progressText)progressText.textContent=`تم تجهيز ${ready} من ${total}${message?' · '+message:''}`};
+        let failed=[];
+        const uploadOne=async(el,attempt)=>{
+          const file=el._albumFile;if(!file)return;
+          const status=el.querySelector('.al-upload-status');el.classList.remove('al-upload-failed');
+          status.textContent=attempt>1?`إعادة المحاولة ${attempt-1}: ${file.name}`:`جارٍ رفع ${file.name}`;
+          b.textContent=`جارٍ رفع ${ready+1} من ${total}…`;showProgress(0,status.textContent);
+          try{
+            const result=await uploadReplyFile(file,el.querySelector('.al-type').value,p=>showProgress(Math.max(0,Math.min(1,p)),status.textContent));
+            // Only clear the pending file after receiving a valid server reference.
+            el.querySelector('.al-local').value=result.replyContent;el._albumFile=null;el.querySelector('.al-file').value='';
+            ready++;status.textContent=`✓ رُفع ${file.name}`;showProgress();
+          }catch(error){status.textContent=`⚠ ${file.name}: ${error.message||'تعذر الرفع'}`;el.classList.add('al-upload-failed');failed.push({el,error,file});}
+        };
+        for(const el of pending)await uploadOne(el,1);
+        // Retry transient errors only; successful files are never reuploaded.
+        for(let attempt=2;attempt<=3;attempt++){
+          const retry=failed.filter(x=>x.error?.retryable),permanent=failed.filter(x=>!x.error?.retryable);
+          if(!retry.length)break;
+          showProgress(0,`إعادة محاولة ${retry.length} ملف`);
+          await new Promise(resolve=>setTimeout(resolve,attempt===2?500:1500));
+          failed=permanent;
+          for(const item of retry)await uploadOne(item.el,attempt);
         }
+        if(failed.length){
+          updateAlbum();
+          const names=failed.map(x=>x.file.name||'ملف').join('، ');
+          showProgress(0,`تعذر رفع ${failed.length}: ${names}. اضغط حفظ لإعادة محاولة الملفات المتبقية فقط.`);
+          throw Error(`تعذر رفع ${failed.length} ملف: ${names}. الملفات الأخرى محفوظة مؤقتاً؛ اضغط حفظ لإعادة محاولة المتبقي فقط.`);
+        }
+        const items=elItems.map(el=>({type:el.querySelector('.al-type').value==='video'?'video':'image',ref:el.querySelector('.al-local').value.trim()||el.querySelector('.al-url').value.trim(),caption:el.querySelector('.al-cap').value.trim()}));
+        if(progress&&pending.length)showProgress(0,'اكتمل رفع الوسائط؛ جارٍ حفظ الرد');
         updateAlbum();
         payload.replyContent=JSON.stringify({caption:($('arAlbumCaption')?.value||'').trim(),footer:($('arAlbumFooter')?.value||'').trim(),items});
       }

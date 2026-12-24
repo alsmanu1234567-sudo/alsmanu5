@@ -5,10 +5,11 @@ const path=require('node:path');
 const {JSDOM}=require('jsdom');
 const source=fs.readFileSync(path.join(__dirname,'../../public/auto-replies.js'),'utf8').replace('window.RepliesUI={render};','window.RepliesUI={render,openEditor};');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-async function harness({failUploadAt=0,failSaveOnce=false}={}){
- const dom=new JSDOM('<!doctype html><html><body><main id="root"></main><div id="sheetBg"></div><div id="sheet"></div></body></html>',{url:'https://ui.test/',runScripts:'outside-only'});
+async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,realXHR=false,fastStall=false,origin="https://ui.test/",token="test-token"}={}){
+ const dom=new JSDOM('<!doctype html><html><body><main id="root"></main><div id="sheetBg"></div><div id="sheet"></div></body></html>',{url:origin,runScripts:'outside-only'});
  const w=dom.window, d=w.document, saved=[], notices=[],uploads=[],revoked=[];let blobN=0;
- w.HTMLMediaElement.prototype.pause=function(){};w.TOKEN='test-token';w.TAB='replies';w.Q='';w.structuredClone=structuredClone;
+ const realTimeout=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>realTimeout(fn,(ms===500||ms===1500)?1:(fastStall&&ms===45000?5:ms),...args);
+ w.HTMLMediaElement.prototype.pause=function(){};w.TOKEN=token;w.TAB='replies';w.Q='';w.structuredClone=structuredClone;
  w.esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  w.toast=x=>notices.push(x);w.closeSheet=()=>{};
  w.URL.createObjectURL=()=>`blob:test-${++blobN}`;w.URL.revokeObjectURL=url=>revoked.push(url);
@@ -21,14 +22,20 @@ async function harness({failUploadAt=0,failSaveOnce=false}={}){
  class XHR{
   constructor(){this.upload={};this.headers={};this.status=200}
   open(method,url){this.method=method;this.url=url}
+  abort(){this.aborted=true}
   setRequestHeader(k,v){this.headers[k]=v}
   send(file){uploads.push({file,headers:this.headers});this.upload.onprogress?.({lengthComputable:true,loaded:1,total:2});queueMicrotask(()=>{
-    if(failUploadAt===uploads.length){this.status=500;this.responseText=JSON.stringify({error:'رفع تجريبي فشل'})}
+    const attempt=uploads.filter(x=>x.file.name===file.name).length;
+    const failure=uploadOutcome?.(file,attempt,uploads.length)||(failUploadAt===uploads.length?{status:500,error:'رفع تجريبي فشل'}:null);
+    if(failure?.event==='stall')return;
+    if(failure?.event==='network'){this.onerror();return}
+    if(failure?.event==='timeout'){this.ontimeout();return}
+    if(failure){this.status=failure.status||500;this.responseText=JSON.stringify({error:failure.error||'رفع تجريبي فشل'})}
     else {this.responseText=JSON.stringify({replyContent:'local:/saved/'+file.name})}
     this.onload();
   })}
  }
- w.XMLHttpRequest=XHR;w.eval(source);await w.RepliesUI.render(d.getElementById('root'));await tick();
+ if(!realXHR)w.XMLHttpRequest=XHR;w.eval(source);await w.RepliesUI.render(d.getElementById('root'));await tick();
  return {w,d,saved,notices,uploads,revoked,open:rule=>w.RepliesUI.openEditor(rule),close:()=>dom.window.close()};
 }
 function rule(type,content,other={}){return {id:'r1',trigger:'hello',triggerType:'exact',replyType:type,replyContent:JSON.stringify(content),target:'all',scope:'both',isActive:true,...other}}
@@ -46,11 +53,9 @@ test('album multiple selection, saved media, ordering, progress, failed upload a
   assert.equal(d.querySelectorAll('[data-album-item]').length,4);assert.match(d.querySelector('#arAlbumCount').textContent,/4/);
   let rows=d.querySelectorAll('[data-album-item]');assert.ok(rows[2].querySelector('img'));assert.ok(rows[3].querySelector('video'));
   rows[3].querySelector('.al-up').click();rows=d.querySelectorAll('[data-album-item]');assert.equal(rows[2].querySelector('.al-type').value,'video');
-  rows[2].querySelector('.al-cap').value='فيديو جديد';submit(w,d);await tick();await tick();
-  assert.equal(h.uploads.length,2);assert.equal(h.saved.length,0);assert.ok(h.notices.some(x=>x.includes('رفع تجريبي فشل')));
-  assert.equal(d.querySelector('#arSave').disabled,false);assert.equal(rows[2].querySelector('.al-local').value,'local:/saved/new.mp4');
-  assert.equal(rows[2].querySelector('.al-cap').value,'فيديو جديد');assert.equal(d.querySelector('#arAlbumProgress').hidden,false);
-  submit(w,d);await tick();await tick();assert.equal(h.uploads.length,3);assert.equal(h.saved.length,1);
+  rows[2].querySelector('.al-cap').value='فيديو جديد';submit(w,d);await tick();await tick();await tick();await tick();
+  assert.equal(h.uploads.length,3);assert.equal(h.saved.length,1);
+  assert.deepEqual(h.uploads.map(x=>x.file.name),['new.mp4','new.jpg','new.jpg']);
   const payload=JSON.parse(h.saved[0].replyContent);assert.deepEqual(payload.items.map(x=>x.ref),['local:/saved/old.jpg','https://example.org/a.mp4','local:/saved/new.mp4','local:/saved/new.jpg']);
   assert.equal(payload.items[0].caption,'قديم أ');assert.equal(payload.items[2].caption,'فيديو جديد');
   assert.equal(h.uploads[0].headers['content-type'],'application/octet-stream');assert.ok(h.revoked.length>=2);
@@ -164,4 +169,87 @@ test('album preview navigates, video is kept during live update, and preview blo
 test('every selectable type opens its preview without exceptions',async()=>{
  const h=await harness(),{w,d}=h;let errors=[];w.addEventListener('error',ev=>errors.push(ev.error||ev.message));
  try{h.open(rule('text','hello'));await tick();d.querySelector('#arPreviewToggle').click();const select=d.querySelector('#arType');for(const opt of select.options){select.value=opt.value;change(w,select);assert.equal(d.querySelector('#arPreview').hidden,false, opt.value);assert.match(d.querySelector('#arPreview').textContent,/لا إرسال/,opt.value)}assert.deepEqual(errors,[])}finally{h.close()}
+});
+
+
+test('failed file is retried automatically, later files proceed, and already uploaded files are not repeated',async()=>{
+ const h=await harness({uploadOutcome:(file,n)=>file.name==='b.jpg'&&n===1?{event:'network'}:null}),{w,d}=h;
+ try{
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');
+  files(picker,['a.jpg','b.jpg','c.jpg','d.jpg'].map(name=>new w.File(['x'],name,{type:'image/jpeg'})));change(w,picker);
+  submit(w,d);await tick();await tick();await tick();await tick();
+  assert.deepEqual(h.uploads.map(x=>x.file.name),['a.jpg','b.jpg','c.jpg','d.jpg','b.jpg']);assert.equal(h.saved.length,1);
+  assert.deepEqual(JSON.parse(h.saved[0].replyContent).items.map(x=>x.ref),['local:/saved/a.jpg','local:/saved/b.jpg','local:/saved/c.jpg','local:/saved/d.jpg']);
+ }finally{h.close()}
+});
+
+test('permanent upload failure preserves file names and subsequent save only retries missing files',async()=>{
+ const h=await harness({uploadOutcome:(file,n)=>file.name==='b.jpg'&&n===1?{status:400,error:'صيغة غير صالحة'}:null}),{w,d}=h;
+ try{
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');
+  files(picker,['a.jpg','b.jpg','c.jpg'].map(name=>new w.File(['x'],name,{type:'image/jpeg'})));change(w,picker);submit(w,d);await tick();await tick();
+  assert.deepEqual(h.uploads.map(x=>x.file.name),['a.jpg','b.jpg','c.jpg']);assert.equal(h.saved.length,0);
+  const rows=d.querySelectorAll('[data-album-item]');assert.match(rows[1].querySelector('.al-upload-status').textContent,/b.jpg.*صيغة غير صالحة/);
+  assert.equal(rows[1]._albumFile.name,'b.jpg');assert.equal(rows[0]._albumFile,null);assert.equal(rows[2]._albumFile,null);
+  assert.match(d.querySelector('#arAlbumProgress').textContent,/b.jpg/);assert.equal(d.querySelector('#arSave').disabled,false);
+  submit(w,d);await tick();await tick();assert.deepEqual(h.uploads.map(x=>x.file.name),['a.jpg','b.jpg','c.jpg','b.jpg']);assert.equal(h.saved.length,1);
+  assert.deepEqual(JSON.parse(h.saved[0].replyContent).items.map(x=>x.ref),['local:/saved/a.jpg','local:/saved/b.jpg','local:/saved/c.jpg']);
+ }finally{h.close()}
+});
+
+test('repeated timeouts are bounded, keep pending file and retry only it on next save',async()=>{
+ const h=await harness({uploadOutcome:(file,n)=>file.name==='stuck.jpg'&&n<=3?{event:'timeout'}:null}),{w,d}=h;
+ try{
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');
+  files(picker,['stuck.jpg','ok.jpg'].map(name=>new w.File(['x'],name,{type:'image/jpeg'})));change(w,picker);submit(w,d);
+  for(let i=0;i<8;i++)await tick();
+  assert.deepEqual(h.uploads.map(x=>x.file.name),['stuck.jpg','ok.jpg','stuck.jpg','stuck.jpg']);assert.equal(h.saved.length,0);
+  assert.match(d.querySelector('.al-upload-status').textContent,/stuck.jpg.*مهلة/);assert.match(d.querySelector('#arAlbumProgress').textContent,/حفظ/);
+  submit(w,d);await tick();await tick();assert.deepEqual(h.uploads.map(x=>x.file.name),['stuck.jpg','ok.jpg','stuck.jpg','stuck.jpg','stuck.jpg']);assert.equal(h.saved.length,1);
+ }finally{h.close()}
+});
+
+test('if saving the rule fails after upload, next save uses stored references without uploading again',async()=>{
+ const h=await harness({failSaveOnce:true}),{w,d}=h;
+ try{
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');files(picker,['a.jpg','b.jpg'].map(name=>new w.File(['x'],name,{type:'image/jpeg'})));change(w,picker);
+  submit(w,d);await tick();await tick();assert.equal(h.saved.length,0);assert.equal(h.uploads.length,2);
+  submit(w,d);await tick();await tick();assert.equal(h.uploads.length,2);assert.equal(h.saved.length,1);
+ }finally{h.close()}
+});
+
+
+test('real HTTP uploads resume failed item through authenticated reply upload route',async()=>{
+ const http=require('node:http'),os=require('node:os'),fsp=require('node:fs/promises');
+ const tmp=await fsp.mkdtemp(path.join(os.tmpdir(),'album-http-')),before=process.cwd(),oldEnv=process.env.BOT_EXTERNAL_DEPS_DIR;
+ let server,h;
+ try{
+  process.env.BOT_EXTERNAL_DEPS_DIR=tmp;process.chdir(tmp);
+  const {registerWebApp}=await import('../../dist/webapp.mjs');
+  const {tokenForUser}=await import('../../dist/webapp-auth.mjs');
+  const {createAutoReplyWebService,validateWebReply}=await import('../../dist/auto-reply-web.mjs');
+  const svc=createAutoReplyWebService({}),seen=[];
+  const replyService={...svc,async upload(uid,data){seen.push(data.name);if(data.name==='b.jpg'&&seen.filter(x=>x==='b.jpg').length===1){const err=Error('مشكلة مؤقتة في الخادم');err.status=503;throw err}return svc.upload(uid,data)}};
+  const routes=new Map();registerWebApp({get(){},post(route,...handlers){routes.set(route,handlers)},use(){}},{replyService});
+  const middleware=routes.get('/api/replies/upload');assert.equal(middleware.length,3);
+  server=http.createServer((req,res)=>{const u=new URL(req.url,'http://localhost');req.query=Object.fromEntries(u.searchParams);res.status=function(code){this.statusCode=code;return this};res.json=function(data){this.setHeader('content-type','application/json');this.end(JSON.stringify(data))};let i=0;const next=err=>{if(err){res.statusCode=500;return res.end('error')}const fn=middleware[i++];if(fn)Promise.resolve(fn(req,res,next)).catch(()=>{res.statusCode=500;res.end('error')})};next()});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}/`,token=tokenForUser('album-owner');
+  h=await harness({realXHR:true,origin,token});const {w,d}=h;h.open(rule('album',{items:[]}));await tick();
+  const picker=d.querySelector('#arAlbumFiles');files(picker,[new w.File(['first'],'a.jpg',{type:'image/jpeg'}),new w.File(['second'],'b.jpg',{type:'image/jpeg'}),new w.File(['third'],'c.jpg',{type:'image/jpeg'})]);change(w,picker);submit(w,d);
+  for(let i=0;i<200&&h.saved.length===0;i++)await tick();
+  assert.deepEqual(seen,['a.jpg','b.jpg','c.jpg','b.jpg']);assert.equal(h.saved.length,1);
+  const validated=validateWebReply('album-owner',h.saved[0]),items=JSON.parse(validated.replyContent).items;
+  assert.deepEqual(await Promise.all(items.map(x=>fsp.readFile(x.ref.slice(6),'utf8'))),['first','second','third']);
+ }finally{h?.close();if(server)await new Promise(resolve=>server.close(resolve));process.chdir(before);if(oldEnv===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldEnv;await fsp.rm(tmp,{recursive:true,force:true})}
+});
+
+
+test('stalled upload is aborted and retries without reuploading successful files',async()=>{
+ const h=await harness({fastStall:true,uploadOutcome:(file,attempt)=>file.name==='stuck.jpg'&&attempt===1?{event:'stall'}:null}),{w,d}=h;
+ try{
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');
+  files(picker,[new w.File(['a'],'good.jpg',{type:'image/jpeg'}),new w.File(['b'],'stuck.jpg',{type:'image/jpeg'})]);change(w,picker);submit(w,d);
+  for(let i=0;i<30&&h.saved.length===0;i++)await tick();
+  assert.deepEqual(h.uploads.map(x=>x.file.name),['good.jpg','stuck.jpg','stuck.jpg']);assert.equal(h.saved.length,1);
+ }finally{h.close()}
 });
