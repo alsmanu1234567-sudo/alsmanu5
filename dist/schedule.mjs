@@ -1,3 +1,4 @@
+import {createWhatsAppNumberResolver, verifiedSocketPhone, socketConnected} from '../services/whatsapp-number-context.mjs';
 
 // [SCHED-FIX-V2] العثور على أي سوكت متصل للمستخدم — يدعم مفاتيح الأرقام المتعددة userId_+phone
 function _findSock(inMemoryDB, userId, sourceNumber = "") {
@@ -7,8 +8,7 @@ function _findSock(inMemoryDB, userId, sourceNumber = "") {
     for (const [k, entry] of inMemoryDB.sessions.entries()) {
       if (String(k)!==String(userId) && String(k)!==`sess_${userId}` && !String(k).startsWith(`${userId}_`)) continue;
       const sock=entry?.sock || entry;
-      const actual=String(sock?.user?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-      if (actual===wanted && typeof sock?.sendMessage==='function') return sock;
+      if (verifiedSocketPhone(sock)===wanted && typeof sock?.sendMessage==='function' && entry?.cancelled!==true && socketConnected(sock)) return sock;
     }
     return null;
   }
@@ -21,6 +21,22 @@ function _findSock(inMemoryDB, userId, sourceNumber = "") {
     if (v?.sock?.sendMessage) return v.sock;
   }
   return null;
+}
+
+// Newly saved web tasks carry an immutable internal number id as well as the
+// phone recorded at approval time. Unbound legacy tasks retain old behavior
+// until an explicit migration/review; they are NOT silently rebound.
+function _scheduleSocket(item, userId, inMemoryDB) {
+  if (!item.sourceNumberId) return _findSock(inMemoryDB, userId, item.sourceNumber);
+  if (typeof _deps.getUserNumbers !== 'function') {
+    const error=Error('تعذر التحقق من ملكية رقم المهمة');error.code='SENDER_CONFIG';throw error;
+  }
+  const resolver=createWhatsAppNumberResolver({getUserNumbers:_deps.getUserNumbers,sessions:inMemoryDB?.sessions});
+  const context=resolver.resolve(String(userId),String(item.sourceNumberId),{requireConnected:true});
+  if (context.phone.slice(1) !== String(item.sourceNumber || '')) {
+    const error=Error('تغيّر رقم المهمة المرتبط؛ راجعها قبل الإرسال');error.code='SENDER_CHANGED';throw error;
+  }
+  return context.socket;
 }
 
 let _deps = {};
@@ -543,7 +559,11 @@ export async function processDueSchedules(bot2, now = Date.now()) {
         if (item?.status !== "pending") continue;
         const dueAt = typeof item.sendAt === "number" ? item.sendAt : new Date(item.sendAt).getTime();
         if (!Number.isFinite(dueAt) || dueAt > now) continue;
-        const sock = _findSock(inMemoryDB, userId, item.sourceNumber);
+        let sock=null, senderError=null;
+        try { sock=_scheduleSocket(item,userId,inMemoryDB); } catch(error) { senderError=error; }
+        if (senderError && senderError.code !== 'NUMBER_OFFLINE') {
+          item.status='failed';item.error=String(senderError.message||'تعذر التحقق من رقم الإرسال').slice(0,160);item.failedAt=now;changed=true;continue;
+        }
         if (!sock?.sendMessage) {
           item.scheduledFor ??= dueAt;
           item.lastAttemptAt = now;
@@ -575,6 +595,7 @@ export async function processDueSchedules(bot2, now = Date.now()) {
           for (let i = 0; i < recipients.length; i++) {
             const recipient = recipients[i];
             if (deliveredRecipients.has(recipient)) continue;
+            if (item.sourceNumberId) sock=_scheduleSocket(item,userId,inMemoryDB);
             const message = item.templateVariables
               ? _templateVariables(item.message || "", item, recipient, now)
               : String(item.message || "");

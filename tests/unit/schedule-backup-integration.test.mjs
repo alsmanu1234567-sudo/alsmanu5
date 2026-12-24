@@ -12,7 +12,7 @@ test('scheduled image reply survives simulated GitHub push/pull, pauses, can be 
  try {
   const uid='1',now=Date.parse('2026-12-01T00:00:00Z'),root=path.join(tmp,'data','auto-reply-media',uid);fs.mkdirSync(root,{recursive:true});const image=Buffer.from('sample image bytes'),file=path.join(root,'photo.png');fs.writeFileSync(file,image);
   const users={[uid]:{telegramId:uid,scheduledMessages:[]}},replies={[uid]:[{id:'photo',replyType:'image',replyContent:'local:'+file}]};
-  const getUser=id=>users[id],saveUser=(id,patch)=>Object.assign(users[id],patch),getUserReplies=id=>replies[id]||[],setReplies=(id,list)=>{replies[id]=list},getUserNumbers=()=>[{number:'+249123456789'}];
+  const getUser=id=>users[id],saveUser=(id,patch)=>Object.assign(users[id],patch),getUserReplies=id=>replies[id]||[],setReplies=(id,list)=>{replies[id]=list},getUserNumbers=()=>[{id:'num_one',userId:uid,number:'+249123456789'}];
   const web=createScheduleWebService({getUser,saveUser,getUserReplies,getUserNumbers,now:()=>now});
   const job=web.save(uid,{sourceNumber:'249123456789',jid:'249987654321',sendAt:'2026-12-02T10:00',kind:'reply',replyId:'photo'});
   let stored;const github={fetch:async(url,opts={})=>{
@@ -26,8 +26,8 @@ test('scheduled image reply survives simulated GitHub push/pull, pauses, can be 
   const restored=await backup.githubPull('dev',{repo:'owner/private',path:'backups/jobs.json',mode:'replace'});assert.deepEqual(restored.restored.errors,[]);
   assert.equal(users[uid].scheduledMessages[0].status,'paused');assert.equal(users[uid].scheduledMessages[0].replyId,'photo');assert.deepEqual(fs.readFileSync(replies[uid][0].replyContent.slice(6)),image);
   web.save(uid,{id:job.id,activate:true,sourceNumber:'249123456789',jid:'249987654321',sendAt:'2026-12-02T11:00',kind:'reply',replyId:'photo'});
-  const socket={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};const sent=[];
-  setDeps({getAllUsers:()=>Object.values(users),getUser,saveUser,getUserReplies,inMemoryDB:{sessions:new Map([[uid,socket]])},sendScheduledReply:async data=>{sent.push({recipient:data.recipient,bytes:fs.readFileSync(data.reply.replyContent.slice(6))})}});
+  const socket={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{}};const sent=[];
+  setDeps({getAllUsers:()=>Object.values(users),getUser,saveUser,getUserReplies,getUserNumbers,inMemoryDB:{sessions:new Map([[uid,socket]])},sendScheduledReply:async data=>{sent.push({recipient:data.recipient,bytes:fs.readFileSync(data.reply.replyContent.slice(6))})}});
   await processDueSchedules({sendMessage:async()=>{}},users[uid].scheduledMessages[0].sendAt);
   assert.equal(users[uid].scheduledMessages[0].status,'sent');assert.deepEqual(sent,[{recipient:'249987654321@s.whatsapp.net',bytes:image}]);
  }finally{process.chdir(previous);fs.rmSync(tmp,{recursive:true,force:true});}

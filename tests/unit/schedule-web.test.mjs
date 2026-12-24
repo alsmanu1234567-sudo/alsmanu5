@@ -7,7 +7,7 @@ import {registerWebApp} from '../../dist/webapp.mjs';
 import {Script} from 'node:vm';
 import {readFileSync} from 'node:fs';
 const NOW=Date.parse('2026-12-01T00:00:00Z');
-function harness(){const users={'1':{telegramId:'1',scheduledMessages:[]},'2':{telegramId:'2',scheduledMessages:[]}};const replies={'1':[{id:'r',replyType:'image',replyContent:'local:data/auto-reply-media/1/a.png'},{id:'react',replyType:'reaction'}], '2':[{id:'foreign',replyType:'text'}]};const svc=createScheduleWebService({now:()=>NOW,getUser:id=>users[id],saveUser:(id,p)=>Object.assign(users[id],p),getUserNumbers:id=>id==='1'?[{number:'+249123456789'}]:[{number:'+249555555555'}],getUserReplies:id=>replies[id]});return {svc,users,replies}}
+function harness(){const users={'1':{telegramId:'1',scheduledMessages:[]},'2':{telegramId:'2',scheduledMessages:[]}};const replies={'1':[{id:'r',replyType:'image',replyContent:'local:data/auto-reply-media/1/a.png'},{id:'react',replyType:'reaction'}], '2':[{id:'foreign',replyType:'text'}]};const svc=createScheduleWebService({now:()=>NOW,getUser:id=>users[id],saveUser:(id,p)=>Object.assign(users[id],p),getUserNumbers:id=>id==='1'?[{id:'num_one',userId:'1',number:'+249123456789'}]:[{id:'num_two',userId:'2',number:'+249555555555'}],getUserReplies:id=>replies[id]});return {svc,users,replies,getUserNumbers:id=>id==='1'?[{id:'num_one',userId:'1',number:'+249123456789'}]:[{id:'num_two',userId:'2',number:'+249555555555'}]}}
 const input={sourceNumber:'249123456789',jid:'249987654321',sendAt:'2026-12-02T10:00',kind:'reply',replyId:'r'};
 test('create, edit, pause and delete with ownership checks and explicit sender',()=>{
  const h=harness(),item=h.svc.save('1',input);assert.equal(item.jid,'249987654321@s.whatsapp.net');assert.equal(item.sourceNumber,'249123456789');assert.equal(item.replyId,'r');
@@ -20,13 +20,13 @@ test('reaction needs a real message key',()=>{const h=harness();assert.throws(()
 test('due saved reply selects only the explicitly bound user socket and uses the existing rule',async()=>{
  const h=harness(),item=h.svc.save('1',input);item.sendAt=NOW-1;
  const wrong={user:{id:'249555555555@s.whatsapp.net'},sendMessage:async()=>{throw Error('wrong account')}};
- const correct={user:{id:'249123456789:1@s.whatsapp.net'},sendMessage:async()=>{}};const called=[];
- setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['2',wrong],['1_+249123456789',correct]])},sendScheduledReply:async x=>called.push(x)});
+ const correct={user:{id:'249123456789:1@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{}};const called=[];
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],getUserNumbers:h.getUserNumbers,inMemoryDB:{sessions:new Map([['2',wrong],['1_+249123456789',correct]])},sendScheduledReply:async x=>called.push(x)});
  await processDueSchedules({sendMessage:async()=>{}},NOW);assert.equal(called.length,1);assert.equal(called[0].sock,correct);assert.equal(called[0].reply.replyType,'image');assert.equal(item.status,'sent');
 });
 test('missing saved reply fails visibly instead of sending an empty text',async()=>{
  const h=harness(),item=h.svc.save('1',input);item.sendAt=NOW-1;h.replies['1']=[];let sent=0;
- setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',{user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{sent++}}]])},sendScheduledReply:async()=>{sent++}});
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],getUserNumbers:h.getUserNumbers,inMemoryDB:{sessions:new Map([['1',{user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{sent++}}]])},sendScheduledReply:async()=>{sent++}});
  await processDueSchedules({sendMessage:async()=>{}},NOW);assert.equal(sent,0);assert.equal(item.status,'failed');assert.match(item.error,/غير موجود/);
 });
 test('dispatcher reuses the engine, removes fake quotes, preserves real reaction key and fails on no send',async()=>{
@@ -46,8 +46,8 @@ test('web app registers guarded schedule routes and valid Arabic page script',()
 
 test('running jobs are locked and interrupted jobs fail for manual review, not silently resent',async()=>{
  const h=harness(),item=h.svc.save('1',input);item.sendAt=NOW-1;const states=[];
- const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};
- setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>{states.push(p.scheduledMessages[0].status);Object.assign(h.users[id],p)},getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{
+ const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{}};
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>{states.push(p.scheduledMessages[0].status);Object.assign(h.users[id],p)},getUserReplies:id=>h.replies[id],getUserNumbers:h.getUserNumbers,inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{
   assert.equal(h.users['1'].scheduledMessages[0].status,'sending');assert.throws(()=>h.svc.remove('1',item.id),/قيد الإرسال/);
  }});
  await processDueSchedules({sendMessage:async()=>{}},NOW);assert.deepEqual(states,['sending','sent']);
@@ -84,16 +84,16 @@ test('schedule UI submits selected reply and sender using the web app API conven
 
 test('recurring web job returns to pending with the next Khartoum occurrence',async()=>{
  const h=harness(),item=h.svc.save('1',{...input,recurringType:'daily'});const due=item.sendAt;
- const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};
- setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{}});
+ const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{}};
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],getUserNumbers:h.getUserNumbers,inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{}});
  await processDueSchedules({sendMessage:async()=>{}},due);assert.equal(item.status,'pending');assert.equal(item.sendAt,due+86400000);assert.equal(item.sentCount,1);
 });
 
 test('paused drafts and limited recurrence keep correct execution counts',async()=>{
  const h=harness(),draft=h.svc.save('1',{...input,activate:false,label:'تذكير',recurringType:'daily',recurrenceLimit:2});
  assert.equal(draft.status,'paused');assert.equal(draft.label,'تذكير');assert.equal(draft.recurrenceLimit,2);
- const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{}};let sends=0;
- setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{sends++}});
+ const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{}};let sends=0;
+ setDeps({getAllUsers:()=>Object.values(h.users),getUser:id=>h.users[id],saveUser:(id,p)=>Object.assign(h.users[id],p),getUserReplies:id=>h.replies[id],getUserNumbers:h.getUserNumbers,inMemoryDB:{sessions:new Map([['1',sock]])},sendScheduledReply:async()=>{sends++}});
  await processDueSchedules({sendMessage:async()=>{}},draft.sendAt);assert.equal(sends,0);
  const active=h.svc.save('1',{...input,id:draft.id,activate:true,label:'تذكير',recurringType:'daily',recurrenceLimit:2});
  await processDueSchedules({sendMessage:async()=>{}},active.sendAt);assert.equal(sends,1);assert.equal(active.status,'pending');assert.equal(active.sentCount,1);

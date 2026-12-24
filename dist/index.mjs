@@ -330352,7 +330352,7 @@ async function handleBridgeCallback(bot2, chatId, userId, data) { _bridgeMod.set
 // src/bot/features/schedule/index.ts — فُصِل في dist/schedule.mjs [PATCH_SCHEDULE_SPLIT_APPLIED]
 async function handleScheduleCallback(bot2, chatId, userId, data) { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard }); return _scheduleMod.handleScheduleCallback(bot2, chatId, userId, data); }
 // [SCHED-FIX] تهيئة deps للجدولة + معالج النص وحلقة الإرسال
-function _initScheduleDeps() { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard, getUserReplies,
+function _initScheduleDeps() { _scheduleMod.setDeps({ getUser, saveUser, setState, clearState, getState, getAllUsers, inMemoryDB, cancelKeyboard, scheduleMenuKeyboard, getUserReplies, getUserNumbers,
   sendScheduledReply: async ({sock,userId,recipient,reply,item}) => {
     const {dispatchScheduledReply}=await import("../services/scheduled-reply-dispatch.mjs");
     return dispatchScheduledReply({sock,userId,recipient,reply,item,findDispatcher:s=>_replyDiagnosticDispatchers.get(s)});

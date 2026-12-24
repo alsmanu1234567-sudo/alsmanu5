@@ -58,7 +58,7 @@ export function ownedNumberForSocket(numbers,sock,uidValue) {
   return n;
 }
 
-function defaultConnected(sock) {
+export function socketConnected(sock) {
   // Unknown is not connected. Avoid selecting another number if this socket's
   // liveness cannot be determined. Callers may supply a proven runtime check.
   if (sock?.ws?.readyState != null) return sock.ws.readyState === 1;
@@ -69,7 +69,7 @@ function defaultConnected(sock) {
  * This never mutates the active number, writes data, scans other owners, or
  * falls back to the first connected session.
  */
-export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnected=defaultConnected}={}) {
+export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnected=socketConnected}={}) {
   if (typeof getUserNumbers !== 'function' || !sessions || typeof sessions.get !== 'function' || typeof isConnected !== 'function') {
     throw new TypeError('getUserNumbers, sessions and isConnected are required');
   }

@@ -135,7 +135,7 @@ test('offline sender immediately records reason, original time and next retry, t
 
 test('send errors record failure and reason without automatically retrying the send',async()=>{
  const item={id:'failed',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'hello',sendAt:FIXED_NOW-1};const user={telegramId:'1',scheduledMessages:[item]};let attempts=0;
- const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{attempts++;throw Error('connection lost')}};
+ const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{attempts++;throw Error('connection lost')}};
  setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  await processDueSchedules(null,FIXED_NOW);await processDueSchedules(null,FIXED_NOW+300000);
  assert.equal(attempts,1);assert.equal(item.status,'failed');assert.match(item.error,/connection lost/);assert.equal(item.lastAttemptAt,FIXED_NOW);
@@ -145,7 +145,7 @@ test('changes made during an awaited send are retained and deleted jobs are not 
  let release;const gate=new Promise(r=>release=r);const attempts=[];
  const first={id:'first',status:'pending',sourceNumber:'249123456789',jid:'249111111111@s.whatsapp.net',message:'one',sendAt:FIXED_NOW-1};
  const second={id:'second',status:'pending',sourceNumber:'249123456789',jid:'249222222222@s.whatsapp.net',message:'two',sendAt:FIXED_NOW-1};
- const user={telegramId:'1',scheduledMessages:[first,second]};const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async(jid)=>{attempts.push(jid);await gate}};
+ const user={telegramId:'1',scheduledMessages:[first,second]};const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async(jid)=>{attempts.push(jid);await gate}};
  setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  const pending=processDueSchedules(null,FIXED_NOW);assert.equal(first.status,'sending');
  const added={id:'new',status:'paused'};user.scheduledMessages=[first,added];release();await pending;
@@ -155,7 +155,7 @@ test('changes made during an awaited send are retained and deleted jobs are not 
 test('a stalled Telegram notification does not block other scheduled sends',async()=>{
  const items=['a','b'].map((id,i)=>({id,status:'pending',sourceNumber:'249123456789',jid:`24911111111${i}@s.whatsapp.net`,message:'hello',sendAt:FIXED_NOW-1}));
  const user={telegramId:'1',telegramChatId:'chat',scheduledMessages:items};let count=0;
- const sock={user:{id:'249123456789@s.whatsapp.net'},sendMessage:async()=>{count++}};
+ const sock={user:{id:'249123456789@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>{count++}};
  setDeps({getAllUsers:()=>[user],getUser:()=>user,saveUser:(_id,p)=>Object.assign(user,p),inMemoryDB:{sessions:new Map([['1',sock]])}});
  await processDueSchedules({sendMessage:()=>new Promise(()=>{})},FIXED_NOW);assert.equal(count,2);assert.deepEqual(items.map(x=>x.status),['sent','sent']);
 });

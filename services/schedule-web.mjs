@@ -8,14 +8,19 @@ export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUse
  const rows=uid=>{const u=getUser(String(uid));if(!u)throw Error('المستخدم غير موجود');return Array.isArray(u.scheduledMessages)?u.scheduledMessages:[]};
  const write=(uid,list)=>saveUser(String(uid),{scheduledMessages:list});
  return {
-  overview(uid){return {health:typeof getLoopHealth==='function'?getLoopHealth():null,schedules:rows(uid),replies:(getUserReplies(String(uid))||[]).map(r=>({id:String(r.id),name:String(r.name||r.trigger||r.id),type:String(r.replyType||'text')})),numbers:(getUserNumbers(String(uid))||[]).map(n=>({number:n.number,label:n.label||n.number}))}},
+  overview(uid){return {health:typeof getLoopHealth==='function'?getLoopHealth():null,schedules:rows(uid),replies:(getUserReplies(String(uid))||[]).map(r=>({id:String(r.id),name:String(r.name||r.trigger||r.id),type:String(r.replyType||'text')})),numbers:(getUserNumbers(String(uid))||[]).map(n=>({id:n.id,number:n.number,label:n.label||n.number}))}},
   save(uid,data={}){
    uid=String(uid);const list=rows(uid).slice(),id=String(data.id||'');const index=id?list.findIndex(x=>String(x.id)===id):-1;
    if(id&&index<0)throw Error('الموعد غير موجود');
    if(index>=0&&list[index].status==='sending')throw Error('لا يمكن تعديل موعد قيد الإرسال');
    const previous=index>=0?list[index]:null;
    if(Array.isArray(previous?.recipients) && previous.recipients.length>1) throw Error('هذا الموعد له عدة مستلمين؛ عدّله من قسم الجدولة في البوت حتى لا تضيع بقية المستلمين');
-   const source=digits(data.sourceNumber);if(!source||!(getUserNumbers(uid)||[]).some(n=>digits(n.number)===source))throw Error('اختر رقماً يخص حسابك');
+   const source=digits(data.sourceNumber),owned=(getUserNumbers(uid)||[]).filter(n=>digits(n.number)===source);
+   if(!source||owned.length!==1)throw Error('اختر رقماً فريداً يخص حسابك');
+   const sourceNumberId=owned[0].id;
+   if(typeof sourceNumberId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(sourceNumberId))throw Error('معرّف الرقم غير متاح؛ أعد ربط الرقم أو راجع إعداده');
+   if(data.sourceNumberId!=null&&String(data.sourceNumberId)!==sourceNumberId)throw Error('معرّف الرقم لا يطابق رقم الإرسال');
+   if(owned[0].userId!=null&&String(owned[0].userId)!==uid)throw Error('اختر رقماً يخص حسابك');
    const target=jid(data.jid),at=parseScheduleTime(String(data.sendAt||'').replace('T',' '),{now:now(),timeZone:'Africa/Khartoum'});if(!at)throw Error('اختر تاريخاً ووقتاً قادمين بتوقيت الخرطوم');
    const kind=data.kind==='reply'?'reply':'text',replyId=String(data.replyId||'');
    const selected=(getUserReplies(uid)||[]).find(r=>String(r.id)===replyId);
@@ -32,7 +37,7 @@ export function createScheduleWebService({getUser,saveUser,getUserNumbers,getUse
    const sentCount=recurringType && previous?.recurringType ? Math.max(0,Number(previous.sentCount)||0) : 0;
    if(recurringType && limit>0 && sentCount>=limit)throw Error('الحد المحدد لا يتجاوز عدد مرات الإرسال المنفذة؛ زِد الحد أو انسخ الموعد');
    const retained={...(previous||{})};for(const key of ['recipients','deliveredRecipients','recurring','recurringType','recurrenceLimit','sentCount','localHour','localMinute','localDay','message','replyId','targetMessageId','targetParticipant','targetFromMe','label','error','lastError','_retries','failedAt','lastAttemptAt','scheduledFor','sentAt','completedAt','startedAt','restoreNotice'])delete retained[key];
-   const lp=timeParts(at),item={...retained,id:id||randomUUID(),jid:target,sourceNumber:source,kind,...(label?{label}:{}),...(kind==='reply'?{replyId,...(selected.replyType==='reaction'?{targetMessageId,targetFromMe:!!data.targetFromMe,...(targetParticipant?{targetParticipant}:{})}:{})}:{message}),sendAt:at,timeZone:'Africa/Khartoum',...(recurringType?{recurringType,localHour:lp.hour,localMinute:lp.minute,localDay:lp.day,recurrenceLimit:limit,...(sentCount?{sentCount}:{})}:{}),status:data.activate===true?'pending':data.activate===false?'paused':previous?(previous.status==='pending'?'pending':'paused'):'pending',createdAt:previous?.createdAt||now()};
+   const lp=timeParts(at),item={...retained,id:id||randomUUID(),jid:target,sourceNumber:source,sourceNumberId,kind,...(label?{label}:{}),...(kind==='reply'?{replyId,...(selected.replyType==='reaction'?{targetMessageId,targetFromMe:!!data.targetFromMe,...(targetParticipant?{targetParticipant}:{})}:{})}:{message}),sendAt:at,timeZone:'Africa/Khartoum',...(recurringType?{recurringType,localHour:lp.hour,localMinute:lp.minute,localDay:lp.day,recurrenceLimit:limit,...(sentCount?{sentCount}:{})}:{}),status:data.activate===true?'pending':data.activate===false?'paused':previous?(previous.status==='pending'?'pending':'paused'):'pending',createdAt:previous?.createdAt||now()};
    if(index>=0)list[index]=item;else list.push(item);write(uid,list);return item;
   },
   remove(uid,id){const list=rows(uid),item=list.find(x=>String(x.id)===String(id));if(!item)throw Error('الموعد غير موجود');if(item.status==='sending')throw Error('الموعد قيد الإرسال');write(uid,list.filter(x=>String(x.id)!==String(id)));return {ok:true}},
