@@ -1,0 +1,92 @@
+// Foundation for per-number isolation. This module has no storage or global
+// selection and is deliberately not wired into legacy web routes yet.
+// Callers must pass the identity obtained from server-side authentication.
+
+function fail(code, message, status=400) {
+  const error = new Error(message);
+  error.code = code;
+  error.status = status;
+  throw error;
+}
+
+function ownerId(value) {
+  const uid = typeof value === 'string' ? value : (typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : '');
+  if (!/^\d{1,20}$/.test(uid)) fail('INVALID_OWNER', 'هوية الحساب المصادق عليه غير صالحة', 401);
+  return uid;
+}
+
+function numberId(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+    fail('NUMBER_REQUIRED', 'اختر رقماً مرتبطاً بحسابك');
+  }
+  return value;
+}
+
+function phoneDigits(value) {
+  const phone = typeof value === 'string' ? value.trim() : '';
+  if (!/^\+?\d{6,20}$/.test(phone)) return null;
+  return phone.replace(/^\+/, '');
+}
+
+function socketPhone(sock) {
+  const jid = typeof sock?.user?.id === 'string' ? sock.user.id : '';
+  const match = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(jid);
+  return match ? match[1] : null;
+}
+
+function defaultConnected(sock) {
+  // Unknown is not connected. Avoid selecting another number if this socket's
+  // liveness cannot be determined. Callers may supply a proven runtime check.
+  if (sock?.ws?.readyState != null) return sock.ws.readyState === 1;
+  return sock?.ws?.isOpen === true;
+}
+
+/** Resolve an owned number id and, when requested, its verified live socket.
+ * This never mutates the active number, writes data, scans other owners, or
+ * falls back to the first connected session.
+ */
+export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnected=defaultConnected}={}) {
+  if (typeof getUserNumbers !== 'function' || !sessions || typeof sessions.get !== 'function' || typeof isConnected !== 'function') {
+    throw new TypeError('getUserNumbers, sessions and isConnected are required');
+  }
+
+  function resolve(uidValue, idValue, {requireConnected=false}={}) {
+    const uid=ownerId(uidValue), id=numberId(idValue);
+    const numbers=getUserNumbers(uid);
+    if (!Array.isArray(numbers)) fail('NUMBERS_UNAVAILABLE', 'تعذر قراءة أرقام الحساب', 503);
+    const matches=numbers.filter(n => n && n.id === id);
+    if (!matches.length) fail('NUMBER_NOT_FOUND', 'الرقم غير موجود في حسابك', 404);
+    if (matches.length !== 1) fail('NUMBER_AMBIGUOUS', 'معرّف الرقم مكرر؛ تحقق من بيانات الحساب', 409);
+    const record=matches[0];
+    if (record.userId != null && String(record.userId) !== uid) fail('NUMBER_NOT_FOUND', 'الرقم غير موجود في حسابك', 404);
+    const phone=phoneDigits(record.number);
+    if (!phone) fail('NUMBER_INVALID', 'رقم الهاتف المحفوظ غير صالح', 409);
+    if (numbers.filter(n => n && phoneDigits(n.number) === phone).length !== 1) {
+      fail('NUMBER_AMBIGUOUS', 'رقم الهاتف مكرر؛ تحقق من بيانات الحساب', 409);
+    }
+
+    // The registry currently holds user+phone aliases and sess_<sessionId>.
+    // Legacy single-number aliases are considered only after checking the
+    // socket's actual WhatsApp identity against the owned phone below.
+    const keys=new Set([`${uid}_+${phone}`, `${uid}_${phone}`, uid, `sess_${uid}`]);
+    const sessionId=typeof record.sessionId === 'string' ? record.sessionId : '';
+    if (sessionId === uid || sessionId.startsWith(`${uid}_`)) {
+      keys.add(sessionId);
+      keys.add(`sess_${sessionId}`);
+    }
+    const live=new Set();
+    for (const key of keys) {
+      const entry=sessions.get(key), sock=entry?.sock || entry;
+      if (!sock || typeof sock.sendMessage !== 'function' || socketPhone(sock) !== phone) continue;
+      if (entry?.cancelled === true) continue;
+      let connected=false;
+      try { connected=isConnected(sock, entry) === true; } catch { connected=false; }
+      if (connected) live.add(sock);
+    }
+    if (live.size > 1) fail('SESSION_AMBIGUOUS', 'توجد أكثر من جلسة متصلة لهذا الرقم؛ أعد الاتصال', 409);
+    const sock=live.values().next().value || null;
+    if (requireConnected && !sock) fail('NUMBER_OFFLINE', 'الرقم المحدد غير متصل؛ لم يُستخدم رقم آخر', 409);
+    return Object.freeze({uid, numberId:id, phone:`+${phone}`, connected:!!sock, socket:sock});
+  }
+  return Object.freeze({resolve});
+}

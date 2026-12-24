@@ -5,9 +5,11 @@ import { EventEmitter } from 'node:events';
 import { setupMsgPipeline, teardownSocket } from '../../engine/msg-pipeline.mjs';
 import { evaluateIncoming } from '../../services/messages-settings.mjs';
 import * as routing from '../../services/auto-reply-routing.mjs';
+import {matchesReplySchedule,matchesReplyLanguage} from '../../services/auto-reply-policy.mjs';
+import {sendLongReplyText} from '../../services/auto-reply-long-text.mjs';
 import { unwrapViewOnce } from '../../dist/lib/view-once.mjs';
 import { setInteractiveBaileysForTests, extractInteractiveResponseId } from '../../services/interactive.js';
-import { sendInteractiveAutoReply, formatInteractiveFallback } from '../../services/auto-reply-interactive.mjs';
+import { sendInteractiveAutoReply, formatInteractiveFallback, resolveInteractiveAction } from '../../services/auto-reply-interactive.mjs';
 import { wantsTemplateLayout } from '../../services/button-template.mjs';
 import {testSavedReply,listReplyTrace} from '../../services/developer/reply-diagnostics.mjs';
 
@@ -19,20 +21,21 @@ assert.ok(start>0 && end>start);
 const create=new Function('deps',`with(deps){${source.slice(start,end).replaceAll("import.meta.url", JSON.stringify(new URL("../../dist/index.mjs",import.meta.url).href)).replaceAll("import('../services/", "import('" + new URL("../../services/",import.meta.url).href)}; return _dispatchIncomingMsg;}`);
 const tick=()=>new Promise(r=>setTimeout(r,80));
 let seq=0;
-function harness({settings={},rule={},uid=`ingress-${++seq}`}={}) {
+function harness({settings={},rule={},uid=`ingress-${++seq}`,phone='111',getReplies=null}={}) {
  const replies=[{id:'r',isActive:true,target:'all',scope:'both',trigger:'hi',triggerType:'exact',replyType:'text',replyContent:'hello',...rule}];
  const user={msgSettings:settings,numbers:[],messageStats:{received:0,sent:0}};
  const sent=[], relayed=[], errors=[]; const ev=new EventEmitter();
- const sock={ev,user:{id:'111@s.whatsapp.net'},sendMessage:async(j,c,o)=>{sent.push({j,c,o});return {key:{id:`out${sent.length}`}}},relayMessage:async(j,m,o)=>{relayed.push({j,m,o});ev.emit('messages.update',[{key:{id:o.messageId},update:{status:2}}]);return {}}};
+ const sock={ev,user:{id:`${phone}@s.whatsapp.net`},sendMessage:async(j,c,o)=>{sent.push({j,c,o});return {key:{id:`out${sent.length}`}}},relayMessage:async(j,m,o)=>{relayed.push({j,m,o});ev.emit('messages.update',[{key:{id:o.messageId},update:{status:2}}]);return {}}};
  const logger={info(){},warn(){},error(...args){errors.push(args)}};
  const deps={userId:uid, logger, recordReplyTrace(){}, BOT_START_TS:Math.floor(Date.now()/1000),inMemoryDB:{},botRef:null,
   _isViewOnceIngress:()=>false,_chatLogMod:{recordMessage(){}},_voGroupSubject:()=>'',_viewOnceMod:{unwrapViewOnce},_voTracePush(){},
   getUser:()=>user,getUserNumbers:()=>[],saveUser(){},_recordGroupMemberMessage(){},cachePush(){},addContact(){},
   extractText:m=>m.message?.conversation || m.message?.imageMessage?.caption || '',extractInteractiveResponseId,
-  evaluateIncoming,getBridgeRelays:()=>[], getUserReplies:()=>replies,...routing,
+  evaluateIncoming,getBridgeRelays:()=>[], getUserReplies:getReplies||(()=>replies),...routing,
   typingSettings:()=>({enabled:false}),replyCutoff:()=>0,_isAutoReplyPaused:()=>false,_generalSettings:()=>({}),incrementReplyStat(){},_noteGlobalReply(){},
   renderReplyName:async({template})=>({text:template,mentions:[]}),_guardMod:{mentionFor(){}},
-  _readReplyImage:async()=>null,sendInteractiveAutoReply,formatInteractiveFallback,wantsTemplateLayout};
+  _readReplyImage:async()=>null,sendInteractiveAutoReply,formatInteractiveFallback,wantsTemplateLayout,matchesReplySchedule,matchesReplyLanguage,resolveInteractiveAction,
+  _arSendOrExec:async({sock,jid,text})=>sendLongReplyText(sock,jid,text)};
  const dispatch=create(deps);
  process.env.WA_HA_QUEUE='0';
  setupMsgPipeline(sock,uid,async()=>{},async(msg,id,s)=>{try {await dispatch(s,id,msg)} catch(e){errors.push(String(e));throw e}});
@@ -116,4 +119,18 @@ test('التتبّع يربط استلام الرسالة ببداية معال�
  const rows=listReplyTrace(h.uid).filter(x=>x.messageId==='trace-test');
  assert.ok(rows.some(x=>x.phase==='ingress'));assert.ok(rows.some(x=>x.phase==='queue-start'));assert.equal(h.sent.length,1);
  }finally{h.close()}
+});
+
+// Documents a present migration blocker, not multi-number isolation: the live
+// dispatcher currently requests the same account-scoped replies on both sockets.
+test('baseline: bundled dispatcher reads replies by user for both numbers',async()=>{
+ const requested=[],shared=[{id:'r',isActive:true,target:'all',scope:'both',trigger:'hi',triggerType:'exact',replyType:'text',replyContent:'shared legacy reply'}];
+ const getReplies=(...args)=>{requested.push(args);return shared};
+ const a=harness({uid:'88001',phone:'249100000001',getReplies}),b=harness({uid:'88001',phone:'249100000002',getReplies});
+ try{
+  await a.dispatch(a.sock,'88001',msg('444@s.whatsapp.net','ma'));
+  await b.dispatch(b.sock,'88001',msg('444@s.whatsapp.net','mb'));
+  assert.equal(a.sent[0]?.c.text,'shared legacy reply');assert.equal(b.sent[0]?.c.text,'shared legacy reply');
+  assert.deepEqual(requested,[['88001'],['88001']]);
+ }finally{a.close();b.close()}
 });
