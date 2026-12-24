@@ -1,3 +1,5 @@
+import {matchesReplySchedule, matchesReplyLanguage} from '../services/auto-reply-policy.mjs';
+import {sendLongReplyText} from '../services/auto-reply-long-text.mjs';
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
 import {DEFAULT_TELEGRAM_TOKEN} from '../services/default-telegram-token.mjs';
 import {setupTelegramDiagnostics} from '../services/telegram-network-diagnostics.mjs';
@@ -125014,6 +125016,10 @@ function scheduleReplyDelete(sock, jid, sent, seconds) {
   _replyDeleteTimers.add(timer);
   return timer;
 }
+function scheduleRelayedReplyDelete(sock, jid, result, seconds) {
+  if (result?.messageId) return scheduleReplyDelete(sock,jid,{key:{remoteJid:jid,fromMe:true,id:result.messageId}},seconds);
+  return null;
+}
 function persistReplies() {
   const obj2 = {};
   for (const [k2, v] of inMemoryDB.autoReplies.entries()) {
@@ -125298,6 +125304,8 @@ var init_database = __esm({
       reactionEmoji: String,
       rotatingMessages: [String],
       rotatingInterval: Number,
+      dailyLimit: Number, perUserLimit: Number, perUserWindowHours: Number, deleteAfterSec: Number,
+      scheduleFrom: String, scheduleTo: String, scheduleTimeZone: String, scheduleDays: [Number], langFilter: String,
       // [CMD-OPT-IN v8.83.0] 🎯 مفتاح في إعدادات الرد نفسه: عند تفعيله فقط،
       // إذا كان نص الرد/الزر أمراً (مثل /mg) يُنفَّذ كأمر بدل إرساله حرفياً.
       // افتراضي false ⇒ لا تغيير على أي رد قائم.
@@ -297641,17 +297649,18 @@ function registerMessageHandler(sock, userId) {
   // لا مسار ثانٍ، لا نسخة ثانية من الأوامر — نفس المحرك بالضبط.
   // ══════════════════════════════════════════════════════════════════
   async function _arSendOrExec({ sock: s2, jid: j2, msg: m2, userId: u2, text: t2, rule: r2 }) {
-    const body = String(t2 ?? "").trim();
-    if (!body) return { ok: false };
+    const body = String(t2 ?? "");
+    if (!body.trim()) return { ok: false };
+    const sendText = () => sendLongReplyText(s2,j2,body,{onSent:sent=>{if(r2?.deleteAfterSec>0) scheduleReplyDelete(s2,j2,sent,r2.deleteAfterSec)}});
     // [CMD-OPT-IN v8.83.0] ⛔ بلا تفعيل «تشغيل الأوامر» على هذا الرد ⇒ نص كما هو دائماً.
     // المفتاح في إعدادات الرد نفسه، وأصله false فلا يتغيّر سلوك أي رد قائم.
     if (!r2?.runAsCommand) {
-      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      try { await sendText(); return { ok: true, executed: false }; }
       catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
     }
     if (!_arLooksLikeCommand(body)) {
       // السلوك القديم حرفياً
-      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      try { await sendText(); return { ok: true, executed: false }; }
       catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
     }
     const res = await _arExecuteCommand({
@@ -297661,7 +297670,7 @@ function registerMessageHandler(sock, userId) {
     });
     // إن تعذّر التنفيذ (سبب غير معروف) ⇒ لا نُسقط الرسالة: نُرسل النص كما هو
     if (!res?.executed) {
-      try { await s2.sendMessage(j2, { text: body }); } catch { }
+      try { await sendText(); } catch { }
     }
     return res;
   }
@@ -297819,20 +297828,8 @@ function registerMessageHandler(sock, userId) {
         if (_sharedMatch) matched = true;
         if (!matched) { replyTrace('rule-skip', 'كلمة المفتاح لا تطابق', reply); continue; }
         replyTrace('matched', 'تطابق الهدف والنطاق والكلمة', reply);
-        if (reply.scheduleFrom && reply.scheduleTo) {
-          const now = /* @__PURE__ */ new Date();
-          const [fh, fm] = reply.scheduleFrom.split(":").map(Number);
-          const [th, tm] = reply.scheduleTo.split(":").map(Number);
-          const nowMins = now.getHours() * 60 + now.getMinutes();
-          const fromMins = fh * 60 + fm;
-          const toMins = th * 60 + tm;
-          if (fromMins <= toMins ? (nowMins < fromMins || nowMins > toMins) : (nowMins < fromMins && nowMins > toMins)) { replyTrace('rule-skip', 'خارج الجدول', reply); continue; }
-        }
-        if (reply.langFilter) {
-          const isArabic = /[\u0600-\u06FF]/.test(text);
-          if (reply.langFilter === "arabic" && !isArabic) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
-          if (reply.langFilter === "english" && isArabic) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
-        }
+        if (!matchesReplySchedule(reply)) { replyTrace('rule-skip', 'خارج الجدول أو يوم العمل', reply); continue; }
+        if (!matchesReplyLanguage(reply.langFilter, text)) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
         const numCfg = _findNumBySock(getUserNumbers(userId));
         if (numCfg?.randomDelayEnabled) {
           const delay2 = 1e3 + Math.floor(Math.random() * 4e3);
@@ -297866,7 +297863,7 @@ function registerMessageHandler(sock, userId) {
           try { _noteGlobalReply(userId); const _gKey2 = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`; inMemoryDB[_gKey2] = (Number(inMemoryDB[_gKey2]) || 0) + 1; } catch { }
         }
         if (reply.replyType === 'carousel') {
-          try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); logger.info({ strategy: _car?.strategy, cards: _car?.cards, serverStatus: _car?.serverStatus || 'unknown' }, 'Carousel auto-reply relayed (not proof of display)'); }
+          try { const _car = await sendCarouselAutoReply(sock, jid, reply, { userId, footer: _gsFooter }); if (!directTest && reply.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,_car,reply.deleteAfterSec); logger.info({ strategy: _car?.strategy, cards: _car?.cards, serverStatus: _car?.serverStatus || 'unknown' }, 'Carousel auto-reply relayed (not proof of display)'); }
           catch(err) { if (selectedReply) throw err; logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { if (selectedReply) throw fallbackErr; logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
           break;
         }
@@ -297988,16 +297985,18 @@ function registerMessageHandler(sock, userId) {
               // [v8.99.14] الألبوم = رسالة جذر بعدّاد + رسالة لكل وسيط مرتبطة
               // بـ albumParentKey ⇒ messageAssociation MEDIA_ALBUM (سطر 247416).
               const _root = await sock.sendMessage(jid, _b2.content(_r2), { quoted: msg });
+              if (!directTest && reply.deleteAfterSec > 0 && _root) scheduleReplyDelete(sock, jid, _root, reply.deleteAfterSec);
               let _ok = 0;
               for (const item of _r2.items) {
                 try {
                   const buf = await _loadMedia(item.ref);
                   if (!buf?.length) { if (selectedReply) throw new Error("تعذّر قراءة أحد ملفات الألبوم"); continue; }
-                  await sock.sendMessage(jid, {
+                  const _albumSent = await sock.sendMessage(jid, {
                     ...(item.type === 'video' ? { video: buf } : { image: buf }),
                     ...(item.caption ? { caption: item.caption } : {}),
                     albumParentKey: _root?.key,
                   });
+                  if (!directTest && reply.deleteAfterSec > 0 && _albumSent) scheduleReplyDelete(sock, jid, _albumSent, reply.deleteAfterSec);
                   _ok += 1;
                 } catch (itErr) { if (selectedReply) throw itErr;
                   logger.warn({ err: String(itErr?.message || itErr) }, 'Album item skipped');
@@ -298079,6 +298078,7 @@ function registerMessageHandler(sock, userId) {
             const _gen = _lib.generateWAMessageFromContent(jid, _payload, { userJid: sock.user?.id });
             if (!_gen?.key?.id) throw new Error('تعذر بناء رسالة نتيجة التصويت');
             await sock.relayMessage(jid, _gen.message, { messageId: _gen.key.id });
+            if (!directTest && reply.deleteAfterSec > 0) scheduleReplyDelete(sock,jid,_gen,reply.deleteAfterSec);
             logger.info({ type: 'poll_result', options: _pr.options.length, total: _pr.totalVotes }, 'Poll-result auto-reply sent');
           } catch (err) { if (selectedReply) throw err;
             logger.error({ err }, 'Poll-result auto-reply failed');
@@ -298102,6 +298102,7 @@ function registerMessageHandler(sock, userId) {
               try {
                 const { sendClassicLocationAutoReply } = await import('../services/classic-buttons-experiment.mjs');
                 const classic = await sendClassicLocationAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter, quoted: directTest ? undefined : msg });
+                if (!directTest && reply.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,classic,reply.deleteAfterSec);
                 replyTrace('send-result', `classic: ${classic?.serverStatus || 'unknown'}`, reply);
                 break;
               } catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err;
@@ -298109,12 +298110,13 @@ function registerMessageHandler(sock, userId) {
               }
             } else {
               // Keep the previous path for existing URL/list choices.
-              try { const templateResult = await sendTemplateAutoReply(sock, jid, reply); replyTrace('send-result', `template: ${templateResult?.serverStatus || 'unknown'}`, reply); break; }
+              try { const templateResult = await sendTemplateAutoReply(sock, jid, reply); if (!directTest && reply.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,templateResult,reply.deleteAfterSec); replyTrace('send-result', `template: ${templateResult?.serverStatus || 'unknown'}`, reply); break; }
               catch (err) { replyTrace('send-error', String(err?.message || err), reply); if (selectedReply) throw err; logger.warn({ err }, 'Template buttons failed; trying modern buttons'); }
             }
           }
           try {
             const result = await sendInteractiveAutoReply(sock, jid, reply, { image: _btnImage, footer: _gsFooter });
+            if (!directTest && reply.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,result,reply.deleteAfterSec);
             replyTrace('send-result', `interactive: ${result?.serverStatus || 'unknown'}`, reply);
             if (result?.serverStatus === 'unknown' && !isGroup) logger.warn({ jid, replyId: reply.id }, '[AUTO-REPLY] interactive relay has no server acknowledgement yet');
           }
@@ -298326,7 +298328,8 @@ function registerMessageHandler(sock, userId) {
           const stepAction = resolveInteractiveAction(stepRule, Number(stepMatch[3]), stepMatch[2]);
           if (stepAction?.nextStep) {
             // [STEP-IMAGE v8.83.0] صورة الخطوة التالية تُحلّ من معرض المالك
-            await sendInteractiveAutoReply(sock, jid, stepRule, { stepKey: stepAction.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+            const sentStep=await sendInteractiveAutoReply(sock, jid, stepRule, { stepKey: stepAction.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+            if (stepRule.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,sentStep,stepRule.deleteAfterSec);
           } else if (stepAction?.answer) {
             // [CMD-EXEC v8.83.0] 🎯 إن كان الرد أمراً فيُنتفَّذ كما لو كتبه المالك
             await _arSendOrExec({ sock, jid, msg, userId, text: stepAction.answer, rule: stepRule });
@@ -298349,7 +298352,8 @@ function registerMessageHandler(sock, userId) {
         }
         const action = resolveInteractiveAction(rule, Number(match[2]));
         if (action?.nextStep) {
-          await sendInteractiveAutoReply(sock, jid, rule, { stepKey: action.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+          const sentStep=await sendInteractiveAutoReply(sock, jid, rule, { stepKey: action.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+          if (rule.deleteAfterSec > 0) scheduleRelayedReplyDelete(sock,jid,sentStep,rule.deleteAfterSec);
         } else if (action?.answer) {
           await _arSendOrExec({ sock, jid, msg, userId, text: action.answer, rule });
         }
@@ -335673,6 +335677,7 @@ app.use((0, import_cors.default)());
 // Binary reply uploads avoid base64 inflation; retain legacy JSON support.
 app.use("/api/replies/upload", import_express4.default.raw({ type: "application/octet-stream", limit: "40mb" }));
 app.use("/api/replies/upload", import_express4.default.json({ limit: "6mb" }));
+app.use("/api/replies/save", import_express4.default.json({ limit: "8mb" }));
 app.use("/api/status/publish", import_express4.default.json({ limit: "28mb" }));
 app.use("/api/developer", import_express4.default.json({ limit: "1mb" }));
 // [MEDIA-TOOLS v8.96.0] ملف الكوكيز قد يصل كـ text/plain (لصق خام) — نقرأه كنص

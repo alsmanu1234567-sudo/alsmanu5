@@ -85,12 +85,15 @@ export async function readAbsoluteImage(fullPath) {
 // Keep the extension allowlist narrow so arbitrary uploaded documents are never
 // served as active web content under the app's origin.
 const VIDEO_MIME_BY_EXT = Object.freeze({'.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.ogv':'video/ogg'});
-export async function openVideoPreview(uid, ref) {
+const AUDIO_MIME_BY_EXT = Object.freeze({'.mp3':'audio/mpeg','.ogg':'audio/ogg','.opus':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.wav':'audio/wav','.webm':'audio/webm'});
+export async function openVideoPreview(uid, ref) {return openPlayablePreview(uid,ref,VIDEO_MIME_BY_EXT)}
+export async function openAudioPreview(uid, ref) {return openPlayablePreview(uid,ref,AUDIO_MIME_BY_EXT)}
+async function openPlayablePreview(uid, ref, allowed) {
   const raw=String(ref||'').trim();
   if(!raw.startsWith('local:')) throw new Error('مرجع الفيديو غير صالح');
   const full=path.resolve(raw.slice(6)),root=userMediaDir(uid);
   if(!full.startsWith(root+path.sep)) throw new Error('الفيديو لا يخص حسابك');
-  const mimetype=VIDEO_MIME_BY_EXT[path.extname(full).toLowerCase()];
+  const mimetype=allowed[path.extname(full).toLowerCase()];
   if(!mimetype) throw new Error('صيغة معاينة الفيديو غير مدعومة');
   const {realpath,open}=await import('node:fs/promises');
   const {constants}=await import('node:fs');

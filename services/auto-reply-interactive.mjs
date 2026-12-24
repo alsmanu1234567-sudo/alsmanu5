@@ -50,7 +50,7 @@ function normalizeEntry(entry, index, fallbackType, stepKeys, label) {
   const where = `${label} ${index + 1}`;
   const type = entryType(entry, fallbackType);
   const title = asText(entry?.label ?? entry?.title, 24, `عنوان ${where}`, true);
-  let value = asText(entry?.value ?? entry?.id, type === 'quick' ? 1000 : 1024, `قيمة ${where}`);
+  let value = type === 'quick' ? String(entry?.value ?? entry?.id ?? '') : asText(entry?.value ?? entry?.id, 1024, `قيمة ${where}`);
   if (type === 'url') value = asHttpUrl(value, `رابط ${where}`);
   else if (type === 'call') {
     const digits = value.replace(/\D/gu, '');
@@ -58,7 +58,7 @@ function normalizeEntry(entry, index, fallbackType, stepKeys, label) {
     value = digits;
   } else if (type === 'copy' && !value) {
     throw new Error(`${where}: اكتب النص الذي يُنسخ`);
-  } else if (type === 'quick' && !value) {
+  } else if (type === 'quick' && !value.trim()) {
     value = title;
   }
   let next = String(entry?.next ?? entry?.nextStep ?? '').trim();
@@ -271,6 +271,14 @@ function _tplWrap(strategy, templateMessage) {
  * يرسل الأزرار الأفقية (حتى 3) — ويؤكّد الوصول بإقرار الخادم.
  * يرمي عند أول فشل مؤكَّد ⇒ المستدعي يسقط إلى الأزرار الحديثة.
  */
+export function templateEntriesForRule(rule, entries) {
+  return (entries || []).map((entry, index) => {
+    const type=String(entry?.type || entry?.kind || (rule?.replyType === 'button_url' ? 'url' : 'quick')).toLowerCase();
+    if (!['quick','reply','رد'].includes(type)) return entry;
+    return {...entry,value:`arbtn:${rule?.id || 'validation'}:${index}`};
+  });
+}
+
 export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null, ackTimeout = 6000 } = {}) {
   if (typeof sock?.relayMessage !== 'function') throw new Error('الجلسة لا تدعم الأزرار الأفقية');
   const cfg = JSON.parse(rule.replyContent || '{}');
@@ -278,7 +286,7 @@ export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null
     text: cfg.text,
     title: String(cfg.footer || '').slice(0, 60),
     footer: '',
-    buttons: cfg.entries || [],
+    buttons: templateEntriesForRule(rule, cfg.entries),
   });
   const lib = baileys || await import('@whiskeysockets/baileys');
   const { generateWAMessageFromContent } = lib;
@@ -304,7 +312,7 @@ export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null
       const ack = await watch.result;
       if (ack.status === 'rejected') throw new Error(`رفض الخادم${ack.code ? ` (${ack.code})` : ''}`);
       // A timeout is not a rejection: retrying could duplicate a delivered message.
-      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, acked: ack.status === 'accepted', serverStatus: ack.status };
+      return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, messageId, acked: ack.status === 'accepted', serverStatus: ack.status };
     } catch (error) {
       errors.push(`${strategy}: ${String(error?.message || error).slice(0, 120)}`);
     }

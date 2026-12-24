@@ -1,3 +1,4 @@
+import {normalizeReplyPolicy} from '../services/auto-reply-policy.mjs';
 import {validateCarousel} from '../services/auto-reply-carousel.mjs';
 import {richTypeBuilder} from '../services/reply-rich-types.mjs';
 import {richType2Builder} from '../services/reply-rich-types2.mjs';
@@ -9,7 +10,7 @@ import {typingSettings,validateTypingSettings} from '../services/reply-typing.mj
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { validateInteractiveConfig } from '../services/auto-reply-interactive.mjs';
+import { validateInteractiveConfig, templateEntriesForRule } from '../services/auto-reply-interactive.mjs';
 import { normalizeImageRef } from '../services/reply-media.mjs';
 import { listTemplates, applyTemplate as applyReplyTemplate } from '../services/reply-templates.mjs';
 
@@ -82,7 +83,7 @@ export function validateWebReply(uid, input, existing = {}) {
   const scope=String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');
   // [FOLDERS] تصنيف الردود داخل مجلدات لتسهيل الوصول
   const folder=STR(input.folder ?? existing.folder ?? '',40,'اسم المجلد');
-  let replyContent=STR(input.replyContent,50000,'محتوى الرد');
+  let replyContent=replyType.startsWith('button_') ? String(input.replyContent??'').trim() : STR(input.replyContent,50000,'محتوى الرد');
   let rotatingMessages=[], morphEdits=[];
   if(replyType==='ai' && !replyContent) replyContent='__ai_default__';
   if(replyType==='xo') replyContent='__xo_game__';
@@ -128,7 +129,7 @@ export function validateWebReply(uid, input, existing = {}) {
     let cfgBtn = {};
     try { cfgBtn = JSON.parse(replyContent || '{}'); } catch { cfgBtn = {}; }
     if (cfgBtn.buttonStyle === 'template') {
-      try { buildTemplateMessage({ text: cfgBtn.text, footer: '', buttons: cfgBtn.entries || [] }); }
+      try { buildTemplateMessage({ text: cfgBtn.text, footer: '', buttons: templateEntriesForRule({id:input.id,replyType}, cfgBtn.entries) }); }
       catch (e) { if (e?.message) throw Error(e.message); }
     } else {
       try { buildMessageParams(cfgBtn); }
@@ -175,10 +176,7 @@ export function validateWebReply(uid, input, existing = {}) {
         .filter((x) => x && x.length <= 80 && /^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(x))
     )].slice(0, 500);
   }
-  const langFilter=String(input.langFilter||''); if(!['','arabic','english'].includes(langFilter)) throw Error('فلتر اللغة غير صالح');
-  const scheduleFrom=String(input.scheduleFrom||''),scheduleTo=String(input.scheduleTo||'');
-  const time=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
-  if ((scheduleFrom||scheduleTo) && (!time.test(scheduleFrom)||!time.test(scheduleTo))) throw Error('أدخل وقت البداية والنهاية بصيغة 24 ساعة');
+  const policy=normalizeReplyPolicy(input,existing);
   const imageRef = normalizeReplyImage(uid, replyType, input, existing);
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
@@ -190,8 +188,8 @@ export function validateWebReply(uid, input, existing = {}) {
     isActive: input.isActive !== false,
     // [CMD-OPT-IN v8.83.0] 🎯 مفتاح «تشغيل الأوامر» لكل رد — يُحفظ مع الرد
     runAsCommand: input.runAsCommand === true,
-    dailyLimit:integer(input.dailyLimit,'الحد اليومي'),perUserLimit:integer(input.perUserLimit,'حد الشخص'),
-    scheduleFrom:scheduleFrom||null,scheduleTo:scheduleTo||null,langFilter:langFilter||null,rotatingMessages,morphEdits,
+    dailyLimit:integer(input.dailyLimit??existing.dailyLimit,'الحد اليومي'),perUserLimit:integer(input.perUserLimit??existing.perUserLimit,'حد الشخص'),
+    ...policy,rotatingMessages,morphEdits,
     ...(["xo_ultra","xo_multi","ludo"].includes(replyType) ? {xoFallbackEnabled:input.xoFallbackEnabled !== false, xoFallbackText:STR(input.xoFallbackText||"",2000,"رسالة الرابط")} : {}),
     ...(MEDIA.has(replyType) ? {_audioMime: STR(input._audioMime || existing._audioMime || '',120,'نوع الملف'), _fileName: STR(input._fileName || existing._fileName || '',160,'اسم الملف')} : {})};
 }

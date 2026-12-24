@@ -8,7 +8,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
 async function harness({failUploadAt=0,failSaveOnce=false}={}){
  const dom=new JSDOM('<!doctype html><html><body><main id="root"></main><div id="sheetBg"></div><div id="sheet"></div></body></html>',{url:'https://ui.test/',runScripts:'outside-only'});
  const w=dom.window, d=w.document, saved=[], notices=[],uploads=[],revoked=[];let blobN=0;
- w.TOKEN='test-token';w.TAB='replies';w.Q='';w.structuredClone=structuredClone;
+ w.HTMLMediaElement.prototype.pause=function(){};w.TOKEN='test-token';w.TAB='replies';w.Q='';w.structuredClone=structuredClone;
  w.esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  w.toast=x=>notices.push(x);w.closeSheet=()=>{};
  w.URL.createObjectURL=()=>`blob:test-${++blobN}`;w.URL.revokeObjectURL=url=>revoked.push(url);
@@ -139,4 +139,29 @@ test('accepts a 30-file batch and shows saved local video thumbnail',async()=>{
   assert.match(d.querySelector('[data-album-item] video').getAttribute('src'),/\/api\/replies\/video-preview\?/);
   assert.match(d.querySelectorAll('[data-album-item]')[1].querySelector('img').getAttribute('src'),/\/api\/replies\/image\?/);
  }finally{h.close()}
+});
+
+test('preview is hidden, interactive button steps work and policy round trips',async()=>{
+ const h=await harness(),{w,d}=h;
+ try{
+  const long='نص طويل 🙂 '.repeat(300);h.open(rule('button_quick',{text:'اختر',entries:[{label:'فتح',value:long,next:'s1'}],steps:{s1:{title:'خطوة',text:'داخل',entries:[{label:'إجابة',value:long}]}}},{dailyLimit:4,perUserLimit:2,perUserWindowHours:4,deleteAfterSec:30,scheduleDays:[1],scheduleTimeZone:'UTC'}));await tick();
+  const p=d.querySelector('#arPreview'),toggle=d.querySelector('#arPreviewToggle');assert.equal(p.hidden,true);toggle.click();assert.equal(p.hidden,false);assert.match(p.textContent,/لا إرسال/);
+  p.querySelector('[data-pv="entry"]').click();assert.match(p.textContent,/داخل/);p.querySelector('[data-pv="entry"]').click();assert.match(p.textContent,/نص طويل/);
+  toggle.click();assert.equal(p.hidden,true);toggle.click();assert.match(p.textContent,/اختر/);
+  assert.equal(d.querySelector('.br-value').value,long);assert.equal(d.querySelector('#arDaily').value,'4');assert.equal(d.querySelector('#arWindow').value,'4');
+  submit(w,d);await tick();assert.equal(h.saved.length,1);assert.equal(h.saved[0].deleteAfterSec,'30');assert.equal(h.saved[0].scheduleTimeZone,'UTC');assert.deepEqual(Array.from(h.saved[0].scheduleDays),[1]);assert.equal(JSON.parse(h.saved[0].replyContent).entries[0].value,long);
+ }finally{h.close()}
+});
+test('album preview navigates, video is kept during live update, and preview blob is revoked',async()=>{
+ const h=await harness(),{w,d}=h;
+ try{
+  h.open(rule('album',{caption:'أ',items:[{type:'image',ref:'https://example.org/a.jpg'},{type:'video',ref:'https://example.org/b.mp4'}]}));await tick();
+  d.querySelector('#arPreviewToggle').click();assert.ok(d.querySelector('#arPreview img'));d.querySelector('[data-pv="album-next"]').click();let vid=d.querySelector('#arPreview video');assert.ok(vid);
+  let cap=d.querySelector('#arAlbumCaption');cap.value='جديد';cap.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(d.querySelector('#arPreview video'),vid);assert.match(d.querySelector('#arPreview').textContent,/جديد/);
+  d.querySelector('#arCancel').click();h.open(rule('video_msg',{ref:'',caption:'x'}));await tick();const f=d.querySelector('#arVidFile');files(f,[new w.File(['x'],'x.mp4',{type:'video/mp4'})]);change(w,f);d.querySelector('#arPreviewToggle').click();const url=d.querySelector('#arPreview video').getAttribute('src');d.querySelector('#arPreviewToggle').click();assert.ok(h.revoked.includes(url));
+ }finally{h.close()}
+});
+test('every selectable type opens its preview without exceptions',async()=>{
+ const h=await harness(),{w,d}=h;let errors=[];w.addEventListener('error',ev=>errors.push(ev.error||ev.message));
+ try{h.open(rule('text','hello'));await tick();d.querySelector('#arPreviewToggle').click();const select=d.querySelector('#arType');for(const opt of select.options){select.value=opt.value;change(w,select);assert.equal(d.querySelector('#arPreview').hidden,false, opt.value);assert.match(d.querySelector('#arPreview').textContent,/لا إرسال/,opt.value)}assert.deepEqual(errors,[])}finally{h.close()}
 });
