@@ -998,7 +998,8 @@ function installOutgoingRecorder(sock) {
 function uninstallOutgoingRecorder(sock) {
   const entry = outgoingRecorders.get(sock);
   if (!entry) return;
-  if (sock.sendMessage === entry.wrapped) sock.sendMessage = entry.original;
+  const current=sock.sendMessage;
+  if (current === entry.wrapped || current?.[Symbol.for('arena.guardFence.originalMethod')] === entry.wrapped) sock.sendMessage = entry.original;
   outgoingRecorders.delete(sock);
 }
 // [DELETE-FIX v8.97.0] مفاتيح الرسائل التي حُذفت فعلاً في كل مجموعة.
@@ -1414,6 +1415,7 @@ async function requestModerationDelete(sock, groupJid, key) {
 }
 
 export async function handleModeration({ userId, sock, message, cfg }) {
+  sock?.[Symbol.for('arena.guardFence.assertValid')]?.();
   const key = message?.key || {};
   const groupJid = key.remoteJid;
   rememberMessage(groupJid, message); // [DELETE] نحتفظ بالمفاتيح لحذف آخر N رسالة
@@ -1423,6 +1425,7 @@ export async function handleModeration({ userId, sock, message, cfg }) {
   const memberJid = jidOf(key.participant || message?.participant);
   if (!memberJid) return { handled: false };
   if (await isGroupAdmin(sock, groupJid, memberJid)) return { handled: false };
+  sock?.[Symbol.for('arena.guardFence.assertValid')]?.();
 
   const msg = unwrapMedia(message.message || {});
   const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || msg.documentMessage?.caption || "";

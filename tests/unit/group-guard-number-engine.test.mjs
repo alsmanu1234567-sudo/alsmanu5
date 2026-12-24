@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
-import {guardScopeUrl,guardModuleScope} from '../../services/group-guard-scope.mjs';
+import {guardScopeUrl,guardModuleScope} from '../../services/group-guard-scope.mjs';import {createGuardSocketFence} from '../../services/group-guard-socket-fence.mjs';
 const root=mkdtempSync(path.join(tmpdir(),'guard-number-engine-'));mkdirSync(path.join(root,'bot-data'),{recursive:true});
 process.env.BOT_EXTERNAL_DEPS_DIR=root;
 const guardUrl=new URL('../../services/group-guard.mjs',import.meta.url),deputyUrl=new URL('../../dist/lib/deputy-admins.mjs',import.meta.url);
@@ -37,6 +37,18 @@ test('settings, flood windows, warnings, deputy permissions and message memory r
  assert.equal(a.recentMessagesFor(group).some(x=>x.id==='same-id'),true);assert.equal(b.recentMessagesFor(group).some(x=>x.id==='same-id'),true);
  a.markMessagesDeleted(group,['only-a']);assert.equal(b.recentMessagesFor(group).some(x=>x.id==='only-a'),false);
  a.detachGroupGuard({userId:'101',sock:sa});b.detachGroupGuard({userId:'101',sock:sb});
+});
+test('fenced guard attach/detach restores local wrapper and drops stale actions',async()=>{
+ let valid=true,release;const sent=[];const raw={ev:new EventEmitter(),user:{id:'249100000000@s.whatsapp.net'},
+  groupMetadata:()=>new Promise(r=>{release=r;}),async sendMessage(jid,payload){sent.push(payload);return {key:{id:'out',remoteJid:jid}};}};
+ const originalRaw=raw.sendMessage,fence=createGuardSocketFence({socket:raw,isValid:()=>valid}),sock=fence.socket,originalView=sock.sendMessage;
+ a.attachGroupGuard({userId:'101',sock});assert.notEqual(sock.sendMessage,originalView);assert.equal(raw.sendMessage,originalRaw);
+ a.detachGroupGuard({userId:'101',sock});assert.equal(sock.sendMessage,originalView);a.attachGroupGuard({userId:'101',sock});
+ const message={key:{id:'stale',remoteJid:group,participant:member},message:{conversation:'https://example.com'}};
+ const priorWarnings=a.warningCount('101',group,member);
+ const action=a.handleModeration({userId:'101',sock,message,cfg:a.getGroupConfig('101',group)}).catch(()=>null);
+ valid=false;release({participants:[{id:member}]});await action;assert.equal(sent.length,0);assert.equal(a.warningCount('101',group,member),priorWarnings);
+ a.detachGroupGuard({userId:'101',sock});fence.dispose();assert.equal(raw.ev.listenerCount('messages.upsert'),0);
 });
 test('persisted message key histories stay scoped to the originating number',async()=>{
  const dummy={};
