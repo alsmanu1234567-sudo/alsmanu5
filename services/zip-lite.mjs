@@ -87,7 +87,9 @@ export function createZip(entries) {
 }
 
 /** يقرأ ZIP ويعيد [{name, data}] */
-export function readZip(buf) {
+export function readZip(buf, limits = {}) {
+  const maxEntries=limits.maxEntries ?? Infinity,maxEntryBytes=limits.maxEntryBytes ?? Infinity,maxTotalBytes=limits.maxTotalBytes ?? Infinity;
+  if (![maxEntries,maxEntryBytes,maxTotalBytes].every(n=>n===Infinity || (Number.isSafeInteger(n) && n>=0))) throw new TypeError("ZIP limits invalid");
   if (!Buffer.isBuffer(buf) || buf.length < 22) throw new Error("ملف مضغوط غير صالح");
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 66000); i -= 1) {
@@ -95,12 +97,16 @@ export function readZip(buf) {
   }
   if (eocd < 0) throw new Error("لم يُعثر على فهرس الملف المضغوط");
   const count = buf.readUInt16LE(eocd + 10);
+  if(count>maxEntries)throw new Error("عدد ملفات ZIP يتجاوز الحد");
+  let total=0;
   let ptr = buf.readUInt32LE(eocd + 16);
   const out = [];
   for (let i = 0; i < count; i += 1) {
     if (ptr + 46 > buf.length || buf.readUInt32LE(ptr) !== 0x02014b50) throw new Error("فهرس الملف المضغوط تالف");
     const method = buf.readUInt16LE(ptr + 10);
     const compSize = buf.readUInt32LE(ptr + 20);
+    const declaredSize=buf.readUInt32LE(ptr + 24);
+    if(declaredSize>maxEntryBytes || total+declaredSize>maxTotalBytes)throw new Error("حجم ZIP المفكوك يتجاوز الحد");
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
@@ -130,7 +136,10 @@ export function readZip(buf) {
     if (dataStart + compSize > buf.length) throw new Error(`بيانات مقطوعة في ${name}`);
     let data;
     if (method === 0) data = Buffer.from(chunk);
-    else if (method === 8) data = inflateRawSync(chunk);
+    else if (method === 8) {
+      const cap=Math.min(maxEntryBytes,maxTotalBytes-total,declaredSize);
+      data=Number.isFinite(cap) ? inflateRawSync(chunk,{maxOutputLength:Math.max(1,cap)}) : inflateRawSync(chunk);
+    }
     else throw new Error("طريقة ضغط غير مدعومة");
     // [v8.97.8] 🎯 فحص CRC — كان غائباً تماماً:
     // أرشيف تالف (نقل مقطوع، رفع ناقص) كان **يُقبل بصمت** فتُكتب جلسة فاسدة
@@ -139,6 +148,7 @@ export function readZip(buf) {
     const expectedSize = buf.readUInt32LE(ptr + 24);
     if (data.length !== expectedSize) throw new Error(`حجم غير مطابق في ${name}: ${data.length} ≠ ${expectedSize}`);
     if (crc(data) !== expectedCrc) throw new Error(`بصمة CRC غير مطابقة في ${name} — الأرشيف تالف`);
+    total+=data.length;
     out.push({ name, data });
     ptr += 46 + nameLen + extraLen + commentLen;
   }

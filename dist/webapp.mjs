@@ -1,10 +1,11 @@
+import {importNewOwnedSession} from '../services/safe-session-import.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
-import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as groupGuard from "../services/group-guard.mjs";
 import * as aiCard from "../services/ai-card.mjs";
-import { createZip, readZip } from "../services/zip-lite.mjs";
+import { createZip } from "../services/zip-lite.mjs";
 // ═══════════════════════════════════════════════════════════════════
 // webapp.mjs — واجهة ويب داخلية لإدارة التحويلات
 // تعمل داخل نفس خادم البوت — لا تحتاج أي شيء خارجي
@@ -566,42 +567,10 @@ export function registerWebApp(app, { chatNumberResolver, scheduleService, reply
     const zipBuf = Buffer.from(raw, "base64");
     if (!zipBuf.length) throw new Error("الملف فارغ");
     if (zipBuf.length > 24 * 1024 * 1024) throw new Error("حجم الملف يتجاوز 24 ميغابايت");
-    const entries = readZip(zipBuf);
-    const creds = entries.find((entry) => entry.name === "creds.json" || entry.name.endsWith("/creds.json"));
-    if (!creds) throw new Error("الملف لا يحتوي جلسة واتساب (creds.json مفقود)");
-    let phone = String(req.body?.phone || "").replace(/\D/g, "");
-    if (!phone) {
-      try {
-        const parsed = JSON.parse(creds.data.toString("utf8"));
-        phone = String(parsed?.me?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-      } catch { }
-    }
-    if (!phone || phone.length < 8) throw new Error("تعذر تحديد رقم الجلسة؛ اكتب الرقم مع رمز الدولة");
-    const key = `${uid}_${phone}`;
-    const target = join(sessionRoot(), key);
-    try { if (existsSync(target)) rmSync(target, { recursive: true, force: true }); } catch { }
-    mkdirSync(target, { recursive: true });
-    let written = 0;
-    for (const entry of entries) {
-      const name = entry.name.replace(/\\/g, "/").replace(new RegExp("^[.]?/"), "");
-      if (!name || name.includes("..") || name.startsWith("/")) continue;
-      const dest = join(target, name);
-      if (!dest.startsWith(target)) continue;
-      mkdirSync(join(dest, ".."), { recursive: true });
-      writeFileSync(dest, entry.data);
-      written += 1;
-    }
-    if (!written) throw new Error("لم يُكتب أي ملف من الأرشيف");
-    let reconnected = false;
-    try {
-      if (typeof sessionBridge?.reconnect === "function") {
-        await sessionBridge.reconnect(uid);
-        reconnected = true;
-      }
-    } catch (error) {
-      return { ok: true, key, written, reconnected, warning: String(error?.message || error).slice(0, 160) };
-    }
-    return { ok: true, key, written, reconnected };
+    const {key,written}=importNewOwnedSession({root:sessionRoot(),uid,zip:zipBuf,requestedPhone:req.body?.phone || ''});
+    // reconnect(uid) reconnects every number, not just this imported one.
+    // Never start other sessions implicitly as a side-effect of an import.
+    return { ok: true, key, written, reconnected:false, warning:'استُوردت الجلسة دون اتصال تلقائي؛ اربط الرقم المطلوب صراحةً' };
   }));
 
   const messagesWeb = () => {if(!messagesService)throw Error('قسم الرسائل غير جاهز');return messagesService;};

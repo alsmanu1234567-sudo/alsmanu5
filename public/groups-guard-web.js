@@ -1325,7 +1325,7 @@
             </div>
             <div class="gg-card">
               <h3>استيراد جلسة</h3>
-              <div class="mut">اختر ملف ZIP سبق تصديره. سيُستبدل أي جلسة لنفس الرقم وتُعاد محاولة الاتصال تلقائياً.</div>
+              <div class="mut">اختر ملف ZIP سبق تصديره. يجب أن يطابق الرقم بيانات الجلسة، ولن تُستبدل جلسة موجودة، ولن يبدأ الاتصال تلقائياً بعد الاستيراد.</div>
               <input class="gg-in" id="ssPhone" placeholder="الرقم مع رمز الدولة (اختياري إذا الملف يحتويه)" dir="ltr">
               <input class="gg-in" id="ssFile" type="file" accept=".zip,application/zip" style="margin-top:8px">
               <div class="gg-actions"><button class="gg-btn" id="ssImport">⬆️ استيراد وربط</button></div>
