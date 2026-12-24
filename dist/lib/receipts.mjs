@@ -20,7 +20,7 @@ const chatters = () => {
   try { return globalThis.__CHATLOG__?.chatEvents || null; } catch { return null; }
 };
 
-const k = (uid, jid, id) => `${String(uid || "")}|${String(jid || "")}|${String(id || "")}`;
+const k = (uid, jid, id, sourceNumberId = null) => JSON.stringify([String(uid || ''),sourceNumberId,String(jid || ''),String(id || '')]);
 
 function entryFor(key) {
   let entry = store.get(key);
@@ -60,11 +60,11 @@ function publicEntry(entry) {
   };
 }
 
-function emit(uid, jid, id, entry) {
+function emit(uid, jid, id, entry, sourceNumberId = null) {
   stats.emitted += 1;
   try {
     chatters()?.emit("receipt", {
-      uid: String(uid || ""),
+      uid: String(uid || ""), sourceNumberId,
       jid: String(jid || ""),
       id: String(id || ""),
       ...publicEntry(entry),
@@ -73,15 +73,15 @@ function emit(uid, jid, id, entry) {
 }
 
 /** الحالة المجمّعة من messages.update. لا تُنزل الحالة للأسفل أبداً. */
-export function noteStatus({ uid, jid, id, status } = {}) {
+export function noteStatus({ uid, jid, id, status, sourceNumberId = null } = {}) {
   const n = Number(status);
   if (!uid || !jid || !id || !Number.isFinite(n)) return null;
-  const entry = entryFor(k(uid, jid, id));
+  const entry = entryFor(k(uid, jid, id, sourceNumberId));
   stats.statusUpdates += 1;
   if (n >= entry.ack) entry.ack = n;
   entry.updatedAt = Date.now();
   const out = publicEntry(entry);
-  emit(uid, jid, id, entry);
+  emit(uid, jid, id, entry, sourceNumberId);
   return out;
 }
 
@@ -89,9 +89,9 @@ export function noteStatus({ uid, jid, id, status } = {}) {
  * إيصال عضو واحد. الشكل من Baileys: { userJid, receiptTimestamp, readTimestamp, playedTimestamp }
  * الوصول يُستنتج من وجود الإيصال، والقراءة من readTimestamp، والتشغيل من playedTimestamp.
  */
-export function noteReceipt({ uid, jid, id, receipt } = {}) {
+export function noteReceipt({ uid, jid, id, receipt, sourceNumberId = null } = {}) {
   if (!uid || !jid || !id || !receipt || typeof receipt !== "object") return null;
-  const entry = entryFor(k(uid, jid, id));
+  const entry = entryFor(k(uid, jid, id, sourceNumberId));
   stats.receipts += 1;
   // إيصال بلا مُعرّف عضو يُحتسب للمحادثة نفسها (محادثة فردية)
   const participant = String(receipt.userJid || receipt.participant || jid);
@@ -102,27 +102,27 @@ export function noteReceipt({ uid, jid, id, receipt } = {}) {
   if (next > entry.ack) entry.ack = next;
   entry.updatedAt = Date.now();
   const out = publicEntry(entry);
-  emit(uid, jid, id, entry);
+  emit(uid, jid, id, entry, sourceNumberId);
   return out;
 }
 
-export function receiptFor(uid, jid, id) {
-  const entry = store.get(k(uid, jid, id));
+export function receiptFor(uid, jid, id, {sourceNumberId = null} = {}) {
+  const entry = store.get(k(uid, jid, id, sourceNumberId));
   return entry ? publicEntry(entry) : null;
 }
 
 /** خريطة إيصالات لرسائل محددة (تستخدمها واجهة السجل عند التحميل). */
-export function snapshot(uid, jid, ids = []) {
+export function snapshot(uid, jid, ids = [], {sourceNumberId = null} = {}) {
   const out = {};
   for (const id of ids || []) {
-    const entry = store.get(k(uid, jid, id));
+    const entry = store.get(k(uid, jid, id, sourceNumberId));
     if (entry) out[String(id)] = publicEntry(entry);
   }
   return out;
 }
 
 /** يوصّل المستمعين على سوكت واحد فقط مرة واحدة (يُستدعى عند كل ربط). */
-export function attachReceipts(sock, uid) {
+export function attachReceipts(sock, uid, {getSourceNumberId = null} = {}) {
   try {
     const ev = sock?.ev;
     if (!ev || typeof ev.on !== "function" || !uid) return false;
@@ -131,8 +131,10 @@ export function attachReceipts(sock, uid) {
     ev.on("messages.update", (updates = []) => {
       for (const update of updates || []) {
         try {
+          const sourceNumberId=typeof getSourceNumberId==='function'?getSourceNumberId():null;
+          if(typeof getSourceNumberId==='function' && !sourceNumberId)continue;
           noteStatus({
-            uid,
+            uid, sourceNumberId,
             jid: update?.key?.remoteJid,
             id: update?.key?.id,
             status: update?.update?.status,
@@ -143,7 +145,9 @@ export function attachReceipts(sock, uid) {
     ev.on("message-receipt.update", (items = []) => {
       for (const item of items || []) {
         try {
-          noteReceipt({ uid, jid: item?.key?.remoteJid, id: item?.key?.id, receipt: item?.receipt });
+          const sourceNumberId=typeof getSourceNumberId==='function'?getSourceNumberId():null;
+          if(typeof getSourceNumberId==='function' && !sourceNumberId)continue;
+          noteReceipt({ uid, sourceNumberId, jid: item?.key?.remoteJid, id: item?.key?.id, receipt: item?.receipt });
         } catch { }
       }
     });

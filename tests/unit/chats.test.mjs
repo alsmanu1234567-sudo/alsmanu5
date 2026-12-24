@@ -48,11 +48,13 @@ test("الدردشة الفردية مقبولة في رسائل/بث/إرسال
 
 test("قائمة الشات تعرض الفردي فقط وتُخفي المُخفى", () => {
   const block = webapp.slice(webapp.indexOf('app.get("/api/wa/chats", guard'), webapp.lastIndexOf('[AUTO-JOIN v8.56.0]'));
-  // [CHATS v8.59.1] الفردي صار يشمل @s.whatsapp.net و@lid
-  assert.match(block, /if \(!\/@s\\\.whatsapp\\\.net\$\/i\.test\(jid\) && !\/@lid\$\/i\.test\(jid\)\) continue;/);
-  assert.match(block, /if \(contact\?\.hidden\) continue;/);
-  assert.match(block, /kind: "direct"/);
-  assert.match(block, /Contacts\.listContacts\(uid\)/);
+  // The helper admits PN and LID, while the HTTP tests verify filtered results.
+  assert.match(block, /Contacts\.isChatJid\(jid\)/);
+  assert.match(block, /if\s*\(contact\?\.hidden\)\s*continue/);
+  assert.match(block, /kind:\s*["']direct["']/);
+  assert.match(block, /Contacts\.listContacts\(uid,scope\)/);
+  assert.equal(Contacts.isChatJid('123456789@lid'),true);
+  assert.equal(Contacts.isChatJid('123@g.us'),false);
 });
 
 /* ───────────── ٢) دفتر الجهات ───────────── */
@@ -202,6 +204,8 @@ test("تشغيل الواجهة فعلياً: تجلب القائمة وتعرض
     querySelectorAll: () => [], set onclick(_v) { }, focus() { }, setAttribute() { }, click() { },
   });
   const view = stubNode();
+  const sourceNode=stubNode(), listNode=stubNode();
+  view.querySelector=(sel)=>sel==='#ch-source'?sourceNode:sel==='#ch-list'?listNode:null;
   const document = {
     head: { appendChild() { } }, body: { appendChild() { } },
     createElement: stubNode, getElementById: () => null,
@@ -217,6 +221,7 @@ test("تشغيل الواجهة فعلياً: تجلب القائمة وتعرض
     setTimeout, clearTimeout, setInterval, clearInterval,
     fetch: async (url) => {
       fetched.push(String(url));
+      if(String(url).startsWith('/api/wa/chat/numbers'))return {ok:true,json:async()=>({numbers:[{id:'num_A',number:'+249100000001',connected:true}]})};
       return {
         ok: true,
         json: async () => ({
@@ -232,9 +237,12 @@ test("تشغيل الواجهة فعلياً: تجلب القائمة وتعرض
   vm.runInContext(chatsUi, context);
   assert.ok(context.window.ChatsUI, "لم تُسجّل واجهة الشات");
   await context.window.ChatsUI.render(view);
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(fetched.some((url) => url.startsWith("/api/wa/chats")), "لم تطلب القائمة");
-  assert.match(view.innerHTML, /محمد/);
-  assert.match(view.innerHTML, /سارة/);
-  assert.match(view.innerHTML, /data-jid="249912345678@s\.whatsapp\.net"/);
+  assert.ok(!fetched.some(url=>url.startsWith('/api/wa/chats')), 'لا طلب قبل اختيار الرقم');
+  assert.equal(typeof sourceNode.onchange,'function');
+  await sourceNode.onchange({target:{value:'num_A'}});
+  assert.ok(fetched.some((url) => url.startsWith("/api/wa/chats?") && url.includes('sourceNumberId=num_A')), "لم تطلب القائمة للرقم المحدد");
+  assert.match(listNode.innerHTML, /محمد/);
+  assert.match(listNode.innerHTML, /سارة/);
+  assert.match(listNode.innerHTML, /data-jid="249912345678@s\.whatsapp\.net"/);
+  context.window.ChatsUI.stopAutoRefresh();
 });

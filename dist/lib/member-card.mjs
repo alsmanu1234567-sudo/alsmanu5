@@ -10,42 +10,59 @@
 // كل شيء best-effort وبحدود آمنة: لا يرمي، ولا يكتب على القرص.
 // ═══════════════════════════════════════════════════════════════════
 import { createHash } from "node:crypto";
+import { verifiedSocketPhone } from "../../services/whatsapp-number-context.mjs";
 
 const META_TTL_MS = 60_000;
-const metaCache = new Map(); // jid → { at, meta }
-const picCache = new Map();  // "jid|id" → { at, buffer, mimetype }
+// Cache results per actual socket. A WhatsApp profile or group metadata can
+// differ between accounts even when jid and participant are identical.
+// This is only a safety boundary until callers supply stable number IDs.
+let metaCache = new WeakMap();
+let picCache = new WeakMap();
+function socketCache(store, sock) {
+  if (!sock || (typeof sock !== 'object' && typeof sock !== 'function')) return null;
+  let cache=store.get(sock);if(!cache){cache=new Map();store.set(sock,cache)}return cache;
+}
 const PIC_TTL_MS = 10 * 60_000;
 const PIC_MAX = 4 * 1024 * 1024;
 
 export function _resetMemberCard() {
-  metaCache.clear();
-  picCache.clear();
+  metaCache = new WeakMap();
+  picCache = new WeakMap();
 }
 
 const norm = (j) => String(j || "").split("@")[0].split(":")[0].replace(/\D/g, "").replace(/^0+/, "");
-const sameJid = (a, b) => norm(a) && norm(a) === norm(b);
-
+function canonicalPerson(jid) {
+  const raw=String(jid || '').trim().toLowerCase(),at=raw.lastIndexOf('@');
+  if(at<1)return null;
+  const domain=raw.slice(at+1),local=raw.slice(0,at).replace(/:\d+$/,'');
+  if(!/^\d+$/.test(local))return null;
+  if(domain==='s.whatsapp.net' || domain==='c.us')return `pn:${local}`;
+  if(domain==='lid')return `lid:${local}`;
+  return null;
+}
+const sameJid = (a,b) => {const x=canonicalPerson(a),y=canonicalPerson(b);return Boolean(x && y && x===y);};
 function selfJidOf(sock) {
-  try {
-    const raw = String(sock?.user?.id || "");
-    if (!raw) return "";
-    return norm(raw) + "@s.whatsapp.net";
-  } catch { return ""; }
+  const phone=verifiedSocketPhone(sock);
+  return phone ? `${phone}@s.whatsapp.net` : '';
 }
 
 async function groupMeta(sock, jid) {
-  const hit = metaCache.get(jid);
+  const cache=socketCache(metaCache,sock);
+  if(!cache || typeof sock.groupMetadata !== 'function') return null;
+  const hit = cache.get(jid);
   if (hit && Date.now() - hit.at < META_TTL_MS) return hit.meta;
   const meta = await sock.groupMetadata(jid);
-  metaCache.set(jid, { at: Date.now(), meta });
-  if (metaCache.size > 60) metaCache.delete(metaCache.keys().next().value);
+  cache.set(jid, { at: Date.now(), meta });
+  if (cache.size > 60) cache.delete(cache.keys().next().value);
   return meta;
 }
 
 /** يجلب صورة العضو كـ Buffer (مع كاش قصير في الرام). */
 export async function memberPicture(sock, jid, id) {
-  const key = `${jid}|${norm(id)}`;
-  const hit = picCache.get(key);
+  const cache=socketCache(picCache,sock);
+  if(!cache || typeof sock.profilePictureUrl !== 'function') return null;
+  const key = JSON.stringify([String(jid),String(id)]);
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.at < PIC_TTL_MS) return hit;
   let url = null;
   try { url = await sock.profilePictureUrl(id, "image"); } catch { url = null; }
@@ -60,8 +77,8 @@ export async function memberPicture(sock, jid, id) {
     const buf = Buffer.from(await r.arrayBuffer());
     if (!buf.length || buf.length > PIC_MAX) return null;
     const out = { at: Date.now(), buffer: buf, mimetype: r.headers.get("content-type") || "image/jpeg" };
-    picCache.set(key, out);
-    if (picCache.size > 80) picCache.delete(picCache.keys().next().value);
+    cache.set(key, out);
+    if (cache.size > 80) cache.delete(cache.keys().next().value);
     return out;
   } catch { return null; }
 }
@@ -73,7 +90,7 @@ export async function memberPicture(sock, jid, id) {
 export async function getMemberCard({ uid, jid, id, sock, guard }) {
   const out = {
     jid, id,
-    number: norm(id) || null,
+    number: /@(?:s\.whatsapp\.net|c\.us)$/i.test(String(id || '')) ? (norm(id) || null) : null,
     name: null, notify: null, about: null,
     isAdmin: false, isSuperAdmin: false, isMe: false,
     joinedAt: null,
@@ -157,22 +174,24 @@ export async function memberAction({ uid, jid, id, action, sock, guard }) {
 }
 
 /** نسخ صورة العضو إلى صورة البوت الشخصية. */
-export async function copyProfilePicture({ jid, id, sock }) {
+export async function copyProfilePicture({ jid, id, sock, validateSocket = null }) {
   const pic = await memberPicture(sock, jid, id);
   if (!pic?.buffer?.length) throw new Error("هذا العضو لا يملك صورة بروفايل ظاهرة");
   const self = selfJidOf(sock);
   if (!self) throw new Error("تعذّر تحديد رقم البوت");
   if (typeof sock.updateProfilePicture !== "function") throw new Error("إصدار واتساب لا يدعم تغيير الصورة");
+  if(validateSocket)await validateSocket();
   await sock.updateProfilePicture(self, pic.buffer);
   return { ok: true, bytes: pic.buffer.length, mimetype: pic.mimetype };
 }
 
 /** نسخ اسم العضو إلى اسم البوت. */
-export async function copyProfileName({ jid, id, sock, card }) {
+export async function copyProfileName({ jid, id, sock, card, validateSocket = null }) {
   const name = String(card?.name || "").trim() || (await getMemberCard({ uid: "", jid, id, sock, guard: null })).name;
   const clean = String(name || "").trim().slice(0, 25);
   if (!clean) throw new Error("لا يوجد اسم لنسخه");
   if (typeof sock.updateProfileName !== "function") throw new Error("إصدار واتساب لا يدعم تغيير الاسم");
+  if(validateSocket)await validateSocket();
   await sock.updateProfileName(clean);
   return { ok: true, name: clean };
 }

@@ -62,7 +62,7 @@ test("الرسائل الواردة تبدأ بـ ack=0", () => {
 });
 
 // ── [v8.53.0] توحيد مُعرّف المستخدم: الرسائل لا تختفي بين المسارين ──
-test("رسالة مسجّلة بمُعرّف داخلي تُقرأ بمُعرّف المالك", () => {
+test("السجل لا يربط مُعرّفاً غير موثّق بحساب المالك", () => {
   _resetChatLog();
   globalThis.__UID_CANON__ = (u) => String(process.env.DEVELOPER_ID || "7428421245");
   try {
@@ -70,9 +70,8 @@ test("رسالة مسجّلة بمُعرّف داخلي تُقرأ بمُعرّ�
     recordMessage("mongo-internal-65f3a", JID, msg("U1", "رسالة من عضو", false));
     // الويب آب يقرأ بمُعرّف تيليجرام
     const list = listMessages(UID, JID);
-    assert.equal(list.length, 1, "كانت الرسالة تختفي بسبب اختلاف المُعرّف");
-    assert.equal(list[0].text, "رسالة من عضو");
-    assert.equal(list[0].id, "U1");
+    assert.equal(list.length, 0);
+    assert.equal(listMessages("mongo-internal-65f3a",JID)[0].id,"U1");
   } finally {
     delete globalThis.__UID_CANON__;
   }
@@ -91,7 +90,7 @@ test("البثّ اللحظي يحمل المُعرّف الموحّد", () => {
     delete globalThis.__UID_CANON__;
   }
   assert.equal(got.length, 1);
-  assert.equal(got[0].uid, UID, "يجب أن يحمل المُعرّف الموحّد ليطابق فلتر SSE");
+  assert.equal(got[0].uid, "internal-xyz", "لا يُربط حساب بمالك آخر");
 });
 
 test("sockFor يعزل سوكت المجموعة حسب الرقم عند تعدد الأرقام", () => {

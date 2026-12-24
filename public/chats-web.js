@@ -11,7 +11,7 @@
     catch { return window.TOKEN || ''; }
   };
   let root = null;
-  let state = { chats: [], filter: '', busy: false, message: '', refreshing: false, lastRefresh: 0 };
+  let state = { chats: [], numbers: [], sourceNumberId: '', scopeEpoch: 0, filter: '', busy: false, message: '', refreshing: false, lastRefresh: 0 };
 
   // [CHATS v8.59.1] سبب «أضغط إضافة ولا يصير شي»: نافذة الإضافة/الإعدادات تُلحق
   // بـdocument.body لا بجذر التبويب، وكان el() يبحث داخل الجذر فقط ⇒ كل عناصر
@@ -27,14 +27,25 @@
   const val = (id) => el(id)?.value || '';
 
   async function api(path, body) {
+    const scoped=path.startsWith('/api/wa/chats');
+    const epoch=state.scopeEpoch,sourceNumberId=state.sourceNumberId;
+    if(scoped && !sourceNumberId)throw Error('اختر رقم واتساب لهذا القسم أولاً');
+    if(scoped) {
+      if(body)body={...body,sourceNumberId};
+      else path+=(path.includes('?')?'&':'?')+'sourceNumberId='+encodeURIComponent(sourceNumberId);
+    }
     const headers = { 'x-webapp-token': tokenOf() };
     const init = body
       ? { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }
       : { headers };
-    const response = await fetch(path, init);
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json.error) throw Error(json.error || ('HTTP ' + response.status));
-    return json;
+    const checkScope=()=>{if(scoped && (epoch!==state.scopeEpoch || sourceNumberId!==state.sourceNumberId)){const error=Error('تغيّر رقم المحادثة');error.code='CHAT_SCOPE_CHANGED';throw error;}};
+    try {
+      const response = await fetch(path, init);
+      const json = await response.json().catch(() => ({}));
+      checkScope();
+      if (!response.ok || json.error) throw Error(json.error || ('HTTP ' + response.status));
+      return json;
+    } catch(error){checkScope();throw error;}
   }
 
   function toast(message) {
@@ -55,7 +66,7 @@
     } catch { return ''; }
   }
 
-  const PIC = (jid) => `/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&token=${encodeURIComponent(tokenOf())}`;
+  const PIC = (jid) => `/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(state.sourceNumberId)}&token=${encodeURIComponent(tokenOf())}`;
   const initial = (name, number) => esc(String(name || number || '?').replace(/^\+/, '').trim().charAt(0) || '?');
 
   function row(chat) {
@@ -69,7 +80,7 @@
       </div>
       <div class="ch-main">
         <div class="ch-top"><b>${esc(chat.name)}</b><span class="ch-time">${esc(timeOf(chat.lastTs))}</span></div>
-        <div class="ch-num">+${esc(chat.number || '')}</div>
+        <div class="ch-num">${chat.number ? '+'+esc(chat.number) : esc(chat.jid)}</div>
         <div class="ch-prev">${esc(preview)}</div>
       </div>
       <div class="ch-side">
@@ -86,6 +97,7 @@
       || String(chat.number || '').includes(needle)
       || String(chat.preview || '').toLowerCase().includes(needle));
     if (!rows.length) {
+      if(!state.sourceNumberId)return '<div class="ch-empty"><b>اختر رقمك للشات</b>لن تُعرض محادثات رقم آخر تلقائياً.</div>';
       return `<div class="ch-empty">${state.chats.length
         ? '<b>∅ لا نتائج</b>جرّب بحثاً آخر.'
         : '<b>// لا محادثات بعد</b>أي شخص يراسلك سيظهر هنا تلقائياً.<br>ويمكنك إضافة شخص برقمه من الزر أعلى.'}</div>`;
@@ -189,6 +201,7 @@
         <div class="tt"><b>الشات</b><small>// DIRECT_CHANNELS · ${state.chats.length}</small></div>
         <button class="ch-add" id="ch-add">＋ إضافة رقم</button>
       </div>
+      <label class="ch-field"><span>رقم واتساب لهذا القسم</span><select id="ch-source" class="ch-find"><option value="">اختر رقمك</option>${state.numbers.map(n=>`<option value="${esc(n.id)}" ${state.sourceNumberId===n.id?'selected':''}>${esc(n.label || n.number)} · ${n.connected?'متصل':'غير متصل'}</option>`).join('')}</select></label>
       <div class="ch-tools"><input class="ch-find" id="ch-find" type="search" placeholder="// ابحث باسم أو رقم أو نص رسالة…" value="${esc(state.filter)}"></div>
       <div class="ch-list" id="ch-list">${listHTML()}</div>
       ${state.message ? `<div class="ch-msg">${esc(state.message)}</div>` : ''}
@@ -203,7 +216,15 @@
   }
 
   function wire() {
-    el('ch-add')?.addEventListener('click', openAddSheet);
+    const source=el('ch-source');
+    if(source)source.onchange=async event=>{
+      const id=String(event.target.value || '');
+      state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';closeSheet();repaintList();
+      if(!id)return;
+      try { const out=await api('/api/wa/chats');state.chats=out.chats || [];repaintList(); }
+      catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED' && id===state.sourceNumberId)toast(error.message);}
+    };
+    const add=el('ch-add');if(add)add.onclick=()=>{if(!state.sourceNumberId){toast('اختر رقمك للشات أولاً');return;}openAddSheet();};
     const find = el('ch-find');
     if (find) {
       find.oninput = (event) => { state.filter = event.target.value.trim(); repaintList(); };
@@ -223,7 +244,7 @@
     const chat = state.chats.find((item) => item.jid === jid);
     if (!chat) return;
     if (!window.ChatUI?.open) { toast('واجهة الدردشة غير محمّلة'); return; }
-    window.ChatUI.open({ jid: chat.jid, name: chat.name, phoneNumber: chat.number });
+    window.ChatUI.open({ jid: chat.jid, name: chat.name, sourceNumberId: state.sourceNumberId });
   }
 
   function sheet(inner) {
@@ -282,13 +303,21 @@
     setTimeout(() => { try { el('ch-phone')?.focus?.(); } catch { } }, 60);
   }
 
-  async function openSettings(jid) {
-    const chat = state.chats.find((item) => item.jid === jid) || { jid, name: jid.split('@')[0], number: jid.split('@')[0] };
+  async function openSettings(jid,sourceOverride) {
+    if(sourceOverride && sourceOverride!==state.sourceNumberId) {
+      const result=await api('/api/wa/chat/numbers');state.numbers=result.numbers || [];
+      if(!state.numbers.some(n=>n.id===sourceOverride))throw Error('الرقم غير متاح لحسابك');
+      state.scopeEpoch+=1;state.sourceNumberId=sourceOverride;state.chats=[];
+      const list=await api('/api/wa/chats');state.chats=list.chats || [];if(root)paint(root);
+    }
+    if(!state.sourceNumberId)throw Error('اختر رقمك للشات أولاً');
+    const epoch=state.scopeEpoch;
+    const chat = state.chats.find((item) => item.jid === jid) || { jid, name: jid, number: null };
     sheet(`<h3>⚙ إعدادات الشخص</h3>
       <p class="sub">// CONTACT_SETTINGS</p>
       <div class="ch-prof">
         <div class="av"><img src="${esc(PIC(jid))}" alt="" onerror="this.style.display='none'"><span style="font-size:24px;color:#ffb3bd">☠</span></div>
-        <div class="nm"><b id="ch-prof-name">${esc(chat.name)}</b><span>+${esc(chat.number || '')}</span>
+        <div class="nm"><b id="ch-prof-name">${esc(chat.name)}</b><span>${chat.number ? '+'+esc(chat.number) : esc(jid)}</span>
           <small id="ch-prof-about">جارٍ تحميل الملف…</small></div>
       </div>
       <label class="ch-field"><span>الاسم الذي تريده (يتقدّم على اسم واتساب)</span><input id="ch-edit-name" value="${esc(chat.customName || '')}" placeholder="${esc(chat.pushName || chat.name || '')}"></label>
@@ -309,6 +338,7 @@
       const nameNode = el('ch-prof-name');
       if (nameNode) nameNode.textContent = profile.name;
     } catch { }
+    if(epoch!==state.scopeEpoch)return;
 
     el('ch-open-chat')?.addEventListener('click', () => { closeSheet(); openChat(jid); });
     el('ch-save-name')?.addEventListener('click', async () => {
@@ -318,7 +348,7 @@
       try {
         await api('/api/wa/chats/name', { jid, name });
         const chat2 = state.chats.find((item) => item.jid === jid);
-        if (chat2) { chat2.customName = name || null; chat2.name = name || chat2.pushName || ('+' + chat2.number); }
+        if (chat2) { chat2.customName = name || null; chat2.name = name || chat2.pushName || (chat2.number ? '+' + chat2.number : chat2.jid); }
         msg('✅ حُفظ الاسم');
         repaintList();
       } catch (error) { msg('❌ ' + error.message); }
@@ -328,7 +358,7 @@
       try {
         await api('/api/wa/chats/name', { jid, name: '' });
         const chat2 = state.chats.find((item) => item.jid === jid);
-        if (chat2) { chat2.customName = null; chat2.name = chat2.pushName || ('+' + chat2.number); }
+        if (chat2) { chat2.customName = null; chat2.name = chat2.pushName || (chat2.number ? '+' + chat2.number : chat2.jid); }
         const input = el('ch-edit-name'); if (input) input.value = '';
         msg('✅ رجع لاسم واتساب'); repaintList();
       } catch (error) { msg('❌ ' + error.message); }
@@ -365,8 +395,11 @@
       root = view;
       view.innerHTML = '<div class="ch-empty"><b>// SCANNING</b>جارٍ جلب المحادثات…</div>';
       try {
-        const out = await api('/api/wa/chats');
-        state.chats = out.chats || [];
+        const numberResult=await api('/api/wa/chat/numbers');
+        state.numbers=numberResult.numbers || [];
+        if(!state.numbers.some(n=>n.id===state.sourceNumberId)){state.scopeEpoch+=1;state.sourceNumberId='';}
+        state.chats=[];
+        if(state.sourceNumberId){const out=await api('/api/wa/chats');state.chats=out.chats || [];}
         paint(view);
         window.ChatsUI.startAutoRefresh();
       } catch (error) {
@@ -379,7 +412,7 @@
     // بلا وميض: نحدّث النموذج ثم نعيد رسم الصفوف فقط، ونتجاهل النداءات المتلاحقة.
     refresh(quiet) {
       const now = Date.now();
-      if (state.refreshing) return Promise.resolve();
+      if (!state.sourceNumberId || state.refreshing) return Promise.resolve();
       if (quiet && now - (state.lastRefresh || 0) < 250) return Promise.resolve();
       state.lastRefresh = now;
       state.refreshing = true;

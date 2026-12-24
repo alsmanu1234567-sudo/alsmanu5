@@ -20,7 +20,7 @@ function digits(value) {
 function maskMember(member) {
   if (!member) return null;
   const id = String(member.id || member.jid || "");
-  const number = digits(id.split("@")[0]);
+  const number = /@(?:s\.whatsapp\.net|c\.us)$/i.test(id) ? digits(id.split("@")[0]) : null;
   return {
     id,
     number,
@@ -54,7 +54,7 @@ export async function groupPicture(sock, { uid, jid, phoneNumber = null }) {
 }
 
 /** تفاعل مشرف المجموعة مع الخيارات (بلا إسقاط البروفايل إن فشل أحدها). */
-async function applyGroupSettings(sock, jid, { announcement, locked, approvalMode }) {
+async function applyGroupSettings(sock, jid, { announcement, locked, approvalMode }, validateSocket = null) {
   const results = [];
   const steps = [
     { on: announcement, field: "announcement", value: announcement ? "announcement" : "not_announcement" },
@@ -65,6 +65,7 @@ async function applyGroupSettings(sock, jid, { announcement, locked, approvalMod
     if (typeof step.on !== "boolean") continue;
     if (typeof sock.groupSettingUpdate !== "function") { results.push({ field: step.field, ok: false, error: "غير مدعوم في هذا الإصدار" }); continue; }
     try {
+      if(validateSocket)await validateSocket();
       await sock.groupSettingUpdate(jid, step.value);
       results.push({ field: step.field, ok: true, enabled: step.on });
     } catch (error) {
@@ -78,13 +79,13 @@ async function applyGroupSettings(sock, jid, { announcement, locked, approvalMod
  * بروفايل المجموعة الكامل كما تعرضه الواجهة.
  * @returns {Promise<{jid, name, description, pictureUrl, members, config, guard}>}
  */
-export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, guard = null }) {
+export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, guard = null, strictSocket = false }) {
   const chatJid = String(jid || "").trim();
   if (!chatJid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
   // [GROUP-PROFILE v8.59.0] قد لا يملك سجل المحادثة سوكتاً بعد إعادة التشغيل،
   // فنبحث عن سوكت الرقم الذي يملك هذه المجموعة قبل أن نستسلم.
   let socket = sock;
-  if (!socket) {
+  if (!socket && !strictSocket) {
     try { socket = await findGroupSocket(uid, chatJid, phoneNumber); } catch { socket = null; }
   }
   sock = socket;
@@ -109,6 +110,7 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
 
   // ① بيانات المجموعة من نفس مسار لوحة المجموعات (يحمل صلاحياتنا)
   try {
+    if(strictSocket)throw Error('strict profile uses only the supplied socket');
     const detail = await getWebGroupDetails(String(uid), chatJid, phoneNumber || undefined);
     result.name = detail.name || null;
     result.description = detail.description || "";
@@ -128,6 +130,12 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
       result.name = result.name || meta.subject || null;
       result.description = result.description || String(meta.desc || "");
       const participants = Array.isArray(meta.participants) ? meta.participants : [];
+      if(strictSocket) {
+        const canon=(value)=>{const x=String(value || '').trim().toLowerCase();const at=x.lastIndexOf('@');if(at<1)return null;const domain=x.slice(at+1),local=x.slice(0,at).replace(/:\d+$/,'');if(!/^\d+$/.test(local))return null;if(domain==='s.whatsapp.net'||domain==='c.us')return 'pn:'+local;if(domain==='lid')return 'lid:'+local;return null;};
+        const own=new Set([sock?.user?.id,sock?.user?.jid,sock?.user?.pn,sock?.user?.lid].map(canon).filter(Boolean));
+        const me=participants.find(p=>[p?.id,p?.jid,p?.pn,p?.lid].map(canon).some(v=>v && own.has(v)));
+        result.isAdmin=me?.admin==='admin' || me?.admin==='superadmin' || me?.isAdmin===true;
+      }
       if (!result.memberCount) result.memberCount = Number(meta.size) || participants.length;
       if (!result.adminCount) result.adminCount = participants.filter((p) => p?.admin === "admin" || p?.admin === "superadmin").length;
       if (!result.members.length) result.members = participants.slice(0, 500).map(maskMember).filter(Boolean);
@@ -151,6 +159,7 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
 
   // ④ الحماية (نفس إعدادات قسم المجموعات — لا مصدر ثانٍ للحقيقة)
   try {
+    if(strictSocket)throw Error('unscoped guard settings unavailable in strict profile');
     const config = groupGuard.getGroupConfig(String(uid), chatJid);
     const { cards: _drop, ...rest } = config;
     result.guard = {
@@ -162,13 +171,14 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
     };
   } catch { result.guard = null; }
 
+  if(strictSocket)result.guardIsolationPending=true;
   result.pictureUrl = `/api/wa/chat/group/pic?jid=${encodeURIComponent(chatJid)}&v=${Date.now()}`;
   result.hasPicture = true; // الواجهة تُخفي الصورة عند 404 وتُبقي الأيقونة
   return result;
 }
 
 /** تنفيذ فعل على المجموعة (خيارات/طرد/ترقية/نشر/وصف/مغادرة). */
-export async function groupAction({ uid, jid, action, sock, payload = {} }) {
+export async function groupAction({ uid, jid, action, sock, payload = {}, validateSocket = null, strictSocket = false }) {
   const chatJid = String(jid || "").trim();
   if (!chatJid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
   if (!sock) throw new Error("واتساب غير متصل");
@@ -179,7 +189,7 @@ export async function groupAction({ uid, jid, action, sock, payload = {} }) {
       announcement: typeof payload.announcement === "boolean" ? payload.announcement : undefined,
       locked: typeof payload.locked === "boolean" ? payload.locked : undefined,
       approvalMode: typeof payload.approvalMode === "boolean" ? payload.approvalMode : undefined,
-    });
+    }, validateSocket);
     if (!results.length) throw new Error("لم تُرسل أي خيار للتغيير");
     const failed = results.filter((row) => !row.ok);
     if (failed.length === results.length) throw new Error(failed[0].error || "رفض واتساب التغيير");
@@ -189,27 +199,32 @@ export async function groupAction({ uid, jid, action, sock, payload = {} }) {
   if (name === "subject") {
     const subject = String(payload.subject || "").trim();
     if (!subject || subject.length > 100) throw new Error("اسم المجموعة من 1 إلى 100 حرف");
+    if(validateSocket)await validateSocket();
     await sock.updateSubject(chatJid, subject);
     return { ok: true, action: name, message: "تم تغيير اسم المجموعة" };
   }
 
   if (name === "description") {
     const description = String(payload.description || "").slice(0, 900);
+    if(validateSocket)await validateSocket();
     await sock.updateGroupDescription(chatJid, description);
     return { ok: true, action: name, message: "تم تحديث وصف المجموعة" };
   }
 
   if (name === "leave") {
+    if(validateSocket)await validateSocket();
     await sock.groupLeave(chatJid);
     return { ok: true, action: name, message: "خرجت من المجموعة" };
   }
 
   if (name === "revoke-invite") {
+    if(validateSocket)await validateSocket();
     const code = await sock.groupRevokeInvite(chatJid);
     return { ok: true, action: name, inviteLink: code ? PUBLIC_GROUP + code : null, message: "تم تجديد رابط الدعوة" };
   }
 
   if (name === "guard") {
+    if(strictSocket)throw new Error('إعدادات الحماية لم تُعزل على مستوى الرقم بعد؛ لم يُغيَّر أي إعداد');
     const patch = payload.patch && typeof payload.patch === "object" ? payload.patch : {};
     const allowed = {};
     for (const [key, value] of Object.entries(patch)) allowed[key] = value;

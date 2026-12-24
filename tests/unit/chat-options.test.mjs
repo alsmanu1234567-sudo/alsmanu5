@@ -81,6 +81,8 @@ test("sendSpam يرسل بالعدد المطلوب فقط ويحترم الحد
   const DmSend = await import("../../dist/lib/dm-send.mjs");
   const sent = [];
   const sock = { sendMessage: async (jid, payload) => { sent.push(payload.text); return { key: { id: "x" + sent.length } }; } };
+  const originalFetch=globalThis.fetch;globalThis.fetch=async()=>{throw Error('offline test');};
+  try {
   const out = await DmSend.sendSpam({ uid: UID, jid: GROUP, text: "تجربة", count: 3, delayMs: 250, sock });
   assert.equal(out.sent, 3);
   assert.equal(out.requested, 3);
@@ -88,6 +90,7 @@ test("sendSpam يرسل بالعدد المطلوب فقط ويحترم الحد
   assert.deepEqual(new Set(sent), new Set(["تجربة"]));
   const capped = await DmSend.sendSpam({ uid: UID, jid: GROUP, text: "س", count: 999, delayMs: 250, sock });
   assert.equal(capped.requested, 50);
+  } finally {globalThis.fetch=originalFetch;}
 });
 
 test("sendSpam يرفض نصاً فارغاً وسوكت مفقوداً", async () => {

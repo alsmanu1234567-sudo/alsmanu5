@@ -2,7 +2,7 @@
 // يمنع تكرار عطل «لا يحدث شيء عند الضغط».
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-const src = readFileSync("/home/user/alsmanu6/public/group-chat-web.js", "utf8");
+const src = readFileSync(new URL("../../public/group-chat-web.js", import.meta.url), "utf8");
 
 const registry = new Map();
 function makeNode(tag = "div") {
@@ -59,7 +59,7 @@ const ctx = vm.createContext({
 });
 vm.runInContext(src, ctx);
 
-ctx.window.ChatUI.open({ jid: "120363000000000099@g.us", name: "قروب" });
+ctx.window.ChatUI.open({ jid: "120363000000000099@g.us", name: "قروب", sourceNumberId: "num_A" });
 await new Promise((r) => setTimeout(r, 20));
 
 const { test } = await import("node:test");
@@ -99,7 +99,7 @@ test("الخلفية تُقفل عند فتح البطاقة وتُفتح عند
 test("في الشات الفردي: ⋯ يفتح الخيارات و⚙ يفتح إعدادات الشخص", async () => {
   const before = registry.get("hck-chatopts");
   ctx.window.ChatUI.close();
-  ctx.window.ChatUI.open({ jid: "249900000001@s.whatsapp.net", name: "محمد" });
+  ctx.window.ChatUI.open({ jid: "249900000001@s.whatsapp.net", name: "محمد", sourceNumberId: "num_A" });
   await new Promise((r) => setTimeout(r, 20));
   const btn = registry.get("hck-chatopts-btn");
   assert.ok(btn && typeof btn.onclick === "function", "زر ⋯ غير مربوط في الفردي");
@@ -107,4 +107,33 @@ test("في الشات الفردي: ⋯ يفتح الخيارات و⚙ يفتح
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(registry.get("hck-chatopts").style.display, "block", "الخيارات لا تُفتح في الفردي");
   assert.equal(before.style.display === "block" || true, true);
+});
+
+test('late history for another source cannot overwrite the open chat',async()=>{
+  ctx.window.ChatUI.close();
+  let release;const original=ctx.fetch;
+  ctx.fetch=async(url,options)=>{
+    const u=String(url);
+    if(u.includes('/chat/messages')&&u.includes('sourceNumberId=num_A'))return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({messages:[{id:'a',text:'PRIVATE A',ts:1}],group:{name:'A'}})});});
+    if(u.includes('/chat/messages')&&u.includes('sourceNumberId=num_B'))return {ok:true,json:async()=>({messages:[{id:'b',text:'PRIVATE B',ts:2}],group:{name:'B'}})};
+    return original(url,options);
+  };
+  ctx.window.ChatUI.open({jid:'249900000001@s.whatsapp.net',sourceNumberId:'num_A'});
+  ctx.window.ChatUI.open({jid:'249900000001@s.whatsapp.net',sourceNumberId:'num_B'});
+  await new Promise(r=>setTimeout(r,20));assert.match(registry.get('hck-body').innerHTML,/PRIVATE B/);
+  release();await new Promise(r=>setTimeout(r,20));assert.match(registry.get('hck-body').innerHTML,/PRIVATE B/);assert.doesNotMatch(registry.get('hck-body').innerHTML,/PRIVATE A/);
+  ctx.window.ChatUI.close();ctx.fetch=original;
+});
+
+test('late network error from previous source does not replace current history',async()=>{
+  let rejectOld;const original=ctx.fetch;
+  ctx.fetch=async(url,options)=>{const u=String(url);
+    if(u.includes('/chat/messages')&&u.includes('sourceNumberId=num_A'))return new Promise((_,reject)=>{rejectOld=reject;});
+    if(u.includes('/chat/messages')&&u.includes('sourceNumberId=num_B'))return {ok:true,json:async()=>({messages:[{id:'b',text:'SAFE B',ts:2}],group:{name:'B'}})};
+    return original(url,options);};
+  ctx.window.ChatUI.open({jid:'249900000001@s.whatsapp.net',sourceNumberId:'num_A'});
+  ctx.window.ChatUI.open({jid:'249900000001@s.whatsapp.net',sourceNumberId:'num_B'});
+  await new Promise(r=>setTimeout(r,20));rejectOld(Error('old connection failed'));await new Promise(r=>setTimeout(r,20));
+  assert.match(registry.get('hck-body').innerHTML,/SAFE B/);assert.doesNotMatch(registry.get('hck-body').innerHTML,/old connection failed/);
+  ctx.window.ChatUI.close();ctx.fetch=original;
 });

@@ -124,27 +124,12 @@ export function createLiveHub(options = {}) {
   return { push, since, subscribe, wait, snapshot, get seq() { return seq; } };
 }
 
-/**
- * مُطابِق مُعرّف «حصانة من الاختلاف»: يقارن مجموعتي أسماء بدل نص واحد.
- * ينجح إذا تشابهت المجموعتان في أي عنصر (الخام أو المُوحَّد أو مُعرّف المالك).
- */
-export function makeSameBucket(canonUid, ownerIds = []) {
-  const owners = new Set((ownerIds || []).map((x) => String(x || '').trim()).filter(Boolean));
-  const bag = (uid) => {
-    const raw = String(uid || '').trim();
-    const out = new Set();
-    if (raw) out.add(raw);
-    const canon = safe(() => String(canonUid(raw) || '').trim(), '');
-    if (canon) out.add(canon);
-    for (const owner of owners) out.add(owner);
-    // [v8.53.0] مُعرّفا تيليجرام قد يظهران كـ number أو string
-    if (/^\d+$/.test(raw)) out.add(raw.replace(/^0+/, ''));
-    return out;
-  };
+/** Compare authenticated event owners without expanding unverified aliases. */
+export function makeSameBucket(_canonUid, _ownerIds = []) {
+  // Event ownership is the Telegram uid supplied by the server, not a bag of
+  // aliases containing the developer uid. Unknown aliases fail closed.
   return (a, b) => {
-    const left = bag(a);
-    const right = bag(b);
-    for (const value of left) if (right.has(value)) return true;
-    return false;
+    const left=String(a || '').trim(),right=String(b || '').trim();
+    return Boolean(left && right && left===right);
   };
 }

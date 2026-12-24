@@ -81,7 +81,7 @@ export function isInteractionOnly(message) {
 // [TRANSLATE v8.60.0] ترجمة واردة: إن كان للمحادثة لغة هدف مفعّلة، تُترجم
 // الرسالة بعد تسجيلها فتُستبدل في السجل قبل أن تُقرأ في الواجهة، مع حفظ
 // الأصل. تعمل هنا لأن هذه النقطة تمرّ منها كل رسالة واردة.
-export async function translateIncoming(uid, jid, msg) {
+export async function translateIncoming(uid, jid, msg, {sourceNumberId = null} = {}) {
   try {
     const store = CL();
     const id = String(msg?.key?.id || "");
@@ -90,8 +90,9 @@ export async function translateIncoming(uid, jid, msg) {
     if (!message || reactionOf(message) || revokeOf(message) || editOf(message)) return false;
     const { incomingLanguage } = await import("./chat-options.mjs");
     // [TRANSLATE v8.63.0] بعض الأحداث لا تحمل userId صالحاً ⇒ نستخدم المالك
-    const uidForSettings = String(uid || "").trim() || String(globalThis.__OWNER_UID__ || "").trim();
-    const lang = incomingLanguage(uidForSettings, jid);
+    const uidForSettings = String(uid || "").trim();
+    if(!uidForSettings)return false;
+    const lang = incomingLanguage(uidForSettings, jid, {sourceNumberId});
     if (!lang) return false;
     const { textOf } = await import("./chat-log.mjs");
     const original = textOf(message);
@@ -99,20 +100,20 @@ export async function translateIncoming(uid, jid, msg) {
     const { translateIfNeeded } = await import("./translate.mjs");
     const out = await translateIfNeeded(original, lang);
     if (!out?.ok || !out.translated || !out.text) return false;
-    store?.setTranslated?.(uid, jid, id, { text: out.text, lang, detected: out.detected, source: original });
+    store?.setTranslated?.(uid, jid, id, { text: out.text, lang, detected: out.detected, source: original, sourceNumberId });
     return true;
   } catch { return false; }
 }
 
 /** [TRANSLATE v8.60.0] نسخة غير متزامنة: تُسجّل ثم تُترجم (تستخدمها الاختبارات). */
-export async function applyIncomingMessageAsync(uid, jid, msg) {
-  const consumed = applyIncomingMessage(uid, jid, msg);
-  if (!consumed) await translateIncoming(uid, jid, msg);
+export async function applyIncomingMessageAsync(uid, jid, msg, scope = {}) {
+  const consumed = applyIncomingMessage(uid, jid, msg, scope);
+  if (!consumed) await translateIncoming(uid, jid, msg, scope);
   return consumed;
 }
 
 /** رسالة واردة/صادرة من messages.upsert — يُرجع true إذا استُهلكت. */
-export function applyIncomingMessage(uid, jid, msg) {
+export function applyIncomingMessage(uid, jid, msg, {sourceNumberId = null} = {}) {
   try {
     const store = CL();
     const message = msg?.message;
@@ -120,7 +121,7 @@ export function applyIncomingMessage(uid, jid, msg) {
     // protocolMessage أيضاً فيجب ألا يُفسَّر كحذف.
     const edit = editOf(message);
     if (edit) {
-      store?.setEdited?.(uid, jid, edit.targetId, edit.text);
+      store?.setEdited?.(uid, jid, edit.targetId, edit.text, Date.now(), {sourceNumberId});
       return true;
     }
     const reaction = reactionOf(message);
@@ -132,15 +133,15 @@ export function applyIncomingMessage(uid, jid, msg) {
         emoji: typeof reaction.text === "string" ? reaction.text : "",
         sender: who,
         name: msg?.pushName || null,
-        fromMe: Boolean(reaction.key?.fromMe || msg?.key?.fromMe),
+        fromMe: Boolean(reaction.key?.fromMe || msg?.key?.fromMe), sourceNumberId,
       });
       return true;
     }
     const revoke = revokeOf(message);
     if (revoke) {
       const edit = editOf(message);
-      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text); return true; }
-      store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at);
+      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text, Date.now(), {sourceNumberId}); return true; }
+      store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at, {sourceNumberId});
       return true;
     }
   } catch { }
@@ -148,14 +149,14 @@ export function applyIncomingMessage(uid, jid, msg) {
 }
 
 /** تحديث من messages.update: { key, update: { message, messageStubType, status } } */
-export function applyIncomingUpdate(uid, jid, update) {
+export function applyIncomingUpdate(uid, jid, update, {sourceNumberId = null} = {}) {
   try {
     const store = CL();
     const message = update?.update?.message;
     if (!message) return false;
     const edit = editOf(message);
     if (edit) {
-      store?.setEdited?.(uid, jid, edit.targetId, edit.text);
+      store?.setEdited?.(uid, jid, edit.targetId, edit.text, Date.now(), {sourceNumberId});
       return true;
     }
     const reaction = reactionOf(message);
@@ -167,15 +168,15 @@ export function applyIncomingUpdate(uid, jid, update) {
         emoji: typeof reaction.text === "string" ? reaction.text : "",
         sender: who,
         name: null,
-        fromMe: Boolean(reaction.key?.fromMe || update?.key?.fromMe),
+        fromMe: Boolean(reaction.key?.fromMe || update?.key?.fromMe), sourceNumberId,
       });
       return true;
     }
     const revoke = revokeOf(message);
     if (revoke) {
       const edit = editOf(message);
-      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text); return true; }
-      store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at);
+      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text, Date.now(), {sourceNumberId}); return true; }
+      store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at, {sourceNumberId});
       return true;
     }
   } catch { }

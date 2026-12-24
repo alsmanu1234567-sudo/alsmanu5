@@ -82,14 +82,14 @@ test("تشغيل الواجهة فعلياً: النداء الموضعي وال
   }
 
   const positional = await runWith(["120363000000000777@g.us", "مجموعة الاختبار", "249111"]);
-  assert.ok(positional.some((url) => url.startsWith("/api/wa/chat/messages")), "النداء الموضعي لم يطلب السجل");
-  assert.ok(positional.some((url) => url.includes("120363000000000777%40g.us") || url.includes("120363000000000777@g.us")));
+  assert.ok(positional.some((url) => url.startsWith("/api/wa/chat/numbers")), "النداء القديم يطلب اختيار رقم صريح");
+  assert.ok(!positional.some((url) => url.startsWith("/api/wa/chat/messages")), "لا يجوز فتح السجل برقم مستنتج");
 
-  const objectArg = await runWith([{ jid: "120363000000000778@g.us", name: "أخرى", phoneNumber: "249112" }]);
+  const objectArg = await runWith([{ jid: "120363000000000778@g.us", name: "أخرى", sourceNumberId: "num_A" }]);
   assert.ok(objectArg.some((url) => url.startsWith("/api/wa/chat/messages")), "النداء الكائني لم يطلب السجل");
 
   // [CHATS v8.58.0] المحادثة الفردية صارت تُفتح بنفس الواجهة (قسم الشات)
-  const direct = await runWith([{ jid: "249912345678@s.whatsapp.net", name: "شخص", phoneNumber: "249912345678" }]);
+  const direct = await runWith([{ jid: "249912345678@s.whatsapp.net", name: "شخص", sourceNumberId: "num_A" }]);
   assert.ok(direct.some((url) => url.startsWith("/api/wa/chat/messages")), "المحادثة الفردية لم تُفتح");
 
   const rejected = await runWith(["120363000000000779@newsletter"]);

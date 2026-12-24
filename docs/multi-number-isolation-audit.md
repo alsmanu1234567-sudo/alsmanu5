@@ -1,6 +1,6 @@
 # تدقيق أولي لعزل أرقام واتساب
 
-الأساس: `origin/main` عند `835debd`. هذا تدقيق جزئي وخطوة هندسية غير مفعلة، وليس نظام عزل جاهزاً أو خطة ترحيل منفذة. لا توجد قائمة اختيار رقم، ولم يُرحّل أو يُنسخ أي سجل أو ملف. التغييرات المنفذة محدودة بالمسارات المبيّنة أدناه.
+الأساس: `origin/main` عند `835debd`. هذا التدقيق جزئي وليس نظام عزل جاهزاً أو خطة ترحيل منفذة. أُضيف محلياً اختيار رقم صريح داخل الشات؛ لم يُرحّل أو يُنسخ أي سجل أو ملف قديم. بعض الوصف التاريخي أدناه يصف خط الأساس؛ قسم الحالة الراهنة في آخر الملف هو الأحدث.
 
 ## ما تأكد من الكود
 
@@ -37,3 +37,27 @@
 - `webResolveGroupSocket` في مسار المجموعة التي تحمل رقمًا محفوظًا أو مطلوبًا يتحقق من سجل مجموعة الرقم، وملكية سجل السوكت، واتصاله، وهوية PN الفعلية؛ ولا يقبل سوكت سجل الشات المفضّل بديلاً عن الرقم. يلزم تحديث مجموعات الرقم عندما لا يوجد له سجل مطابق.
 - **غير مكتمل:** المجموعة القديمة التي لا تحمل رقمًا ما زالت تستخدم المسار القديم، وسجلات المجموعات والشات والوسائط والحماية لم تُفصل بمعرّف الرقم الثابت. لا يُعد هذا عزلًا للشات.
 - يجب عدم تمرير `phoneNumber` مباشرة كرقم الإرسال في الدردشة الفردية قبل إصلاح العقد: `public/chats-web.js` يمرر `chat.number` وهو رقم الطرف الآخر، و`/api/wa/chat/messages` يعيد رقم الطرف الآخر في `group.phoneNumber`. يجب فصل هوية المرسل عن هوية المستلم وتصميم تخزين السجل قبل ربط أي اختيار رقم.
+
+### أعمال جارية على عزل الشات — غير مكتملة
+
+- أُلغي ربط كل معرّف تيليجرام تلقائيًا بمعرّف المطوّر داخل سجل الرسائل وخيارات الشات ومطابقة البث. الحسابات القديمة التي كانت تعتمد على ذلك الربط غير المثبت قد تحتاج مراجعة صريحة؛ لا يُنسخ سجل قديم إلى حساب آخر. سجل `chat-log` الحالي في الذاكرة ولا يضمن الاحتفاظ به بعد الإقلاع.
+- كاش بطاقات الأعضاء (الميتاداتا والصور) صار منفصلاً لكل كائن سوكت كإجراء احترازي، لكنه ليس بعدُ تخزينًا بمفتاح معرّف الرقم الثابت، كما أن كاشات ومسارات أخرى ما زالت مشتركة.
+- محلياً أصبح `chat-log` يقبل نطاق UID ومعرّف الرقم وJID مع نطاق قديم منفصل. هذا لا يثبت اكتمال العزل: بعض مسارات المجموعات وواجهة العميل ما زالت غير موصولة، ومخازن الوحدات الأخرى المشتركة ما زالت قائمة خارج مسارات الشات المعدّلة.
+- عقد الواجهة الفردية يضع رقم المستلِم في `phoneNumber`؛ لا يجوز اعتباره رقم الإرسال أو تمريره كمعرّف رقم. لم تتم إضافة محدد رقم عام.
+
+### Chat work in progress — HTTP number scope (historical snapshot)
+
+Local, **uncommitted** changes scope the following production routes by authenticated Telegram UID and owned `sourceNumberId`: messages, live stream/wait, chat list/contact names/hidden state, options, typing, direct and group text/media sends, scoped quotes, message reactions and edits, translation lookup, selected picture routes, media downloads and scoped diagnostics. Group send/picture also requires a saved group record for the selected PN; an unbound legacy group is not proof of membership. The sender revalidates the live socket and PN. The bounded volatile media cache is keyed by UID, number ID, JID and message ID and does not read the legacy shared `vo-ram` cache. Contact records use a separate scoped tree; old contacts, settings and unassigned log entries are not automatically assigned. `@lid` is not returned as a phone number in the changed chat paths.
+
+The ingress selector is wired to check the event socket against a uniquely owned, registered, connected PN; unknown/stale sockets are not written into the unassigned chat-log or receipts scope through the changed ingress paths. This is unit-tested with fake EventEmitters and sockets, **not** an actual running `dist/index.mjs` WhatsApp connection. Some unrelated runtime stores and fallback features remain shared and require separate audit.
+
+`chat-number-http.test.mjs` and `group-chat-number-http.test.mjs` exercise production Express routes with fake transports: A/B isolation, direct/group sends, shared IDs in media cache, independent pictures, account ownership, offline/no-identity failures, quotes and diagnostics. `chat-contacts-restart-scope.test.mjs` and `chat-options-restart-scope.test.mjs` test persisted settings in separate Node processes. Chat message history and media caches are RAM-only; restart tests do not prove persisted message history. These tests do not prove a live WhatsApp connection or real Android/WebView behavior.
+
+### الحالة الراهنة لتحديث الشات المرحلي — غير مكتمل
+
+- واجهتا الشات تتطلبان `sourceNumberId` صريحاً، مع محدد داخل القسم وعند فتح مجموعة من واجهة قديمة. أضيفت اختبارات VM لتبديل الرقم أثناء طلب القائمة والسجل، بما فيها فشل شبكة متأخر. التحقق ليس اختبار متصفح أو Android/WebView حقيقياً.
+- مسارات profile/action/member للمجموعة تستخدم سوكت الرقم المملوك، وتعيد التحقق. لا يُسمح بتعديل إعدادات guard من واجهة الشات النطاقية، ولا يُعرض سجل تحذيرات مشترك فيها كأنه معزول. **محرك الحماية ذاته وتخزينه وجداوله وكاشه وتقاريره ما زالت مشتركة، بما في ذلك تطبيق الحماية تلقائياً، وبالتالي لم يكتمل عزل المجموعة.**
+- مستمع إدخال الرسائل الجديد يُربط بمعالج السوكت الفعلي ويتحقق من رقم السوكت، وينفذ اختبارات عبر EventEmitter وخدمات HTTP بسوكتات محاكاة، لا يشغّل واتساب الحي أو `dist/index.mjs` كاملاً. بعض مسارات المحرك القديمة أو التخزين خارج الشات ما زالت مشتركة. حفظ سجل الشات وكاش وسائطه في RAM فقط؛ اختبارات إعادة التشغيل تخص جهات الاتصال والإعدادات لا الرسائل.
+- آخر regression للشات والجدولة والهوية وAI: **229/229** في `/home/user/chat-isolation-regression-final2.log`. فحص آخر أوسع للمجموعات والتحويل وview-once: **209/214** في `/home/user/chat-associated-regression-final.log`. الفشل الخمسة الباقية موجودة أيضاً عند فحص النسخة `e04fc17` من الفرع في `/home/user/baseline-associated-actual.log`: ثلاثة اختبارات copy/view-once، واختبار view-once آخر، واختبار تصدير جلسة (عدة اختبارات منها تفحص نصوص المصدر القديمة). هذا لا يثبت صحة المسارات، ولا ينبغي إخفاء هذه الإخفاقات.
+- ما زال مطلوباً تصميم عزل شامل لمحرك `services/group-guard.mjs` وإدخال الأحداث والسوكت والتوقيتات والتقارير وتخزين UID/رقم/JID ومراجعة توافق أوامر تيليجرام وبيانات المجموعة القديمة، ثم اختبارات متزامنة وإعادة تشغيل وتوافق، وتدقيق المسارات غير المعدلة. لا تُنسب البيانات القديمة تلقائياً ولا تُحذف. بعد ذلك تُعاد اختبارات أوسع ويُراجع سبب إخفاقات خط الأساس.
+- لم يُجرَ اختبار واتساب حي أو ترحيل أو دمج إلى main أو نشر على خادم المستخدم. يُرفع تحديث الشات كتحديث مرحلي فقط ولا يعني اكتمال عزل الحماية.

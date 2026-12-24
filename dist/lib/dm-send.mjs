@@ -6,6 +6,7 @@
 // الرسالة في السجل فوراً كي تظهر في القسم الجديد.
 // ═══════════════════════════════════════════════════════════════════════════════
 import { sockForUid as liveSockForUid } from "./live-socks.mjs";
+import {socketConnected} from "../../services/whatsapp-number-context.mjs";
 import { resolveChatSockSync, socketUsable } from "./chat-sockets.mjs";
 import { outgoingLanguages } from "./chat-options.mjs";
 import { translateText } from "./translate.mjs";
@@ -54,9 +55,9 @@ export async function resolveDirectSockAsync(uid, jid, options = {}) {
 
 /** [CHAT-OPTIONS v8.60.0] يحوّل نصاً واحداً إلى لغات مختارة: النص الأصلي +
  *  كل ترجمة على سطر منفصل. يُستخدم للرسائل الصادرة قبل الإرسال فعلياً. */
-export async function localizeOutgoing(uid, jid, text) {
+export async function localizeOutgoing(uid, jid, text, {sourceNumberId = null} = {}) {
   const body = String(text || "").trim();
-  const langs = (() => { try { return outgoingLanguages(uid, jid); } catch { return []; } })();
+  const langs = (() => { try { return outgoingLanguages(uid, jid, {sourceNumberId}); } catch { return []; } })();
   if (!body || !langs.length) return { text: body, translations: [], langs };
   const translations = [];
   for (const lang of langs) {
@@ -86,22 +87,23 @@ function languageFlag(code) {
 
 /** [CHAT-OPTIONS v8.60.0] السبام: نفس الرسالة عدداً محدوداً بفاصل زمني.
  *  الحد الأعلى 50 رسالة والفاصل 250ms–5s — لا شيء أسرع من ذلك على واتساب. */
-export async function sendSpam({ uid, jid, text, count = 3, delayMs = 800, sock = null } = {}) {
+export async function sendSpam({ uid, jid, text, count = 3, delayMs = 800, sock = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   const body = String(text || "").trim();
   const total = Math.max(1, Math.min(50, Number(count) || 0));
   if (!chatJid) throw new Error("اختر محادثة أولاً");
   if (!body) throw new Error("اكتب الرسالة التي تريد تكرارها");
   const gap = Math.max(250, Math.min(5000, Number(delayMs) || 800));
-  const socket = sock || resolveDirectSock(uid, chatJid);
+  const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
-  const localized = await localizeOutgoing(uid, chatJid, body);
+  const localized = await localizeOutgoing(uid, chatJid, body, {sourceNumberId});
   // [FIX-EMPTY v8.88.0] نفس الحارس للسبام
   if (!String(localized.text || "").trim()) localized.text = body;
   let sent = 0;
   const errors = [];
   for (let index = 0; index < total; index += 1) {
     try {
+      if(sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || await resolveSocket() !== socket || !socketConnected(socket))) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع');
       await socket.sendMessage(chatJid, { text: localized.text });
       sent += 1;
     } catch (error) {
@@ -117,7 +119,7 @@ export async function sendSpam({ uid, jid, text, count = 3, delayMs = 800, sock 
 /** [EDIT v8.59.1] تعديل رسالة أرسلتها أنت (فردي أو مجموعة).
  *  واتساب يقبل التعديل على رسائلنا خلال 15 دقيقة، والسجل يُحدَّث دائماً حتى
  *  لو رفض واتساب (المالك يريد رؤية النسختين في نفس الفقاعة). */
-export async function editMessage({ uid, jid, messageId, text, fromMe = false, participant = null, sock = null } = {}) {
+export async function editMessage({ uid, jid, messageId, text, fromMe = false, participant = null, sock = null, sourceNumberId = null, resolveSocket = null, validateScope = null } = {}) {
   const chatJid = String(jid || "").trim();
   const targetId = String(messageId || "").trim();
   const body = String(text || "").trim();
@@ -126,30 +128,35 @@ export async function editMessage({ uid, jid, messageId, text, fromMe = false, p
   if (!body) throw new Error("اكتب النص الجديد أولاً");
   if (body.length > 3500) throw new Error("الرسالة أطول من 3500 حرف");
   const store = await chatLogModule();
-  const applyLocal = () => { try { store?.setEdited?.(uid, chatJid, targetId, body); } catch { } };
+  const applyLocal = () => {
+    if(sourceNumberId != null && (typeof validateScope !== 'function' || !validateScope()))throw new Error('نطاق الرقم لم يعد متاحاً');
+    try { store?.setEdited?.(uid, chatJid, targetId, body, Date.now(), {sourceNumberId}); } catch { }
+  };
   if (!fromMe) { applyLocal(); return { ok: true, id: targetId, text: body, synced: false, message: "محفوظ محلياً (ليست رسالتك)" }; }
-  const socket = sock || resolveDirectSock(uid, chatJid);
-  if (!socket?.sendMessage) { applyLocal(); return { ok: true, id: targetId, text: body, synced: false, message: "حُفظ التعديل محلياً — واتساب غير متصل" }; }
+  const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
+  if (!socket?.sendMessage) { if(sourceNumberId != null)throw new Error('الرقم المحدد غير متصل');applyLocal(); return { ok: true, id: targetId, text: body, synced: false, message: "حُفظ التعديل محلياً — واتساب غير متصل" }; }
   const key = { remoteJid: chatJid, id: targetId, fromMe: true, ...(participant ? { participant: String(participant) } : {}) };
   try {
+    if(sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع');
     await socket.sendMessage(chatJid, { text: body, edit: key });
     applyLocal();
     return { ok: true, id: targetId, text: body, synced: true, message: "تم تعديل الرسالة على واتساب" };
   } catch (error) {
+    if(sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw error;
     applyLocal();
     return { ok: true, id: targetId, text: body, synced: false, message: "حُفظ التعديل هنا لكن واتساب رفضه: " + String(error?.message || error).slice(0, 120) };
   }
 }
 
 /** [CHAT-INTERACT v8.59.0] تفاعل على رسالة موجودة (فردي أو مجموعة). */
-export async function sendReaction({ uid, jid, messageId, emoji, fromMe = false, participant = null, sock = null } = {}) {
+export async function sendReaction({ uid, jid, messageId, emoji, fromMe = false, participant = null, sock = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   const targetId = String(messageId || "").trim();
-  const text = String(emoji || "").trim();
+  const text = String(emoji ?? "").trim();
   if (!chatJid) throw new Error("معرّف المحادثة غير صالح");
   if (!targetId) throw new Error("لم تُحدَّد الرسالة");
-  if (!text) throw new Error("اختر تفاعلاً أولاً");
-  const socket = sock || resolveDirectSock(uid, chatJid);
+  if (emoji == null) throw new Error("اختر تفاعلاً أولاً");
+  const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
   const key = {
     remoteJid: chatJid,
@@ -158,16 +165,17 @@ export async function sendReaction({ uid, jid, messageId, emoji, fromMe = false,
     ...(participant ? { participant: String(participant) } : {}),
   };
   // نفس التفاعل مرتين = إزالة (سلوك واتساب)
+  if(sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع');
   const sent = await socket.sendMessage(chatJid, { react: { text, key } });
   try {
     const store = await chatLogModule();
-    store?.setReaction?.(uid, chatJid, targetId, { emoji: text, sender: "me", fromMe: true });
+    store?.setReaction?.(uid, chatJid, targetId, { emoji: text, sender: "me", fromMe: true, sourceNumberId });
   } catch { }
   return { ok: true, id: targetId, emoji: text, key: sent?.key || null };
 }
 
-function guardCooldown(uid, jid) {
-  const key = `${uid}|${jid}`;
+function guardCooldown(uid, jid, sourceNumberId = null) {
+  const key = JSON.stringify([String(uid),sourceNumberId,String(jid)]);
   const now = Date.now();
   const last = lastSend.get(key) || 0;
   if (now - last < COOLDOWN_MS) throw new Error("تمهّل لحظة قبل الرسالة التالية");
@@ -178,7 +186,7 @@ function guardCooldown(uid, jid) {
   return key;
 }
 
-async function record(uid, jid, sent, payload, sock) {
+async function record(uid, jid, sent, payload, sock, sourceNumberId = null) {
   try {
     const store = await chatLogModule();
     store?.recordMessage?.(uid, jid, {
@@ -186,29 +194,30 @@ async function record(uid, jid, sent, payload, sock) {
       message: payload,
       messageTimestamp: Math.floor(Date.now() / 1000),
       pushName: "أنت",
-    }, { sock, groupName: null });
+    }, { sock, groupName: null, sourceNumberId });
   } catch { }
 }
 
-export async function sendDirectText({ uid, jid, text, quoted = null, sock = null } = {}) {
+export async function sendDirectText({ uid, jid, text, quoted = null, sock = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   const body = String(text || "").trim();
   if (!isDirectJid(chatJid)) throw new Error("المحادثة ليست فردية — استخدم دردشة المجموعة");
   if (!body) throw new Error("اكتب رسالة أولاً");
   if (body.length > 3500) throw new Error("الرسالة أطول من 3500 حرف");
-  const socket = sock || resolveDirectSock(uid, chatJid);
+  const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
-  const key = guardCooldown(uid, chatJid);
+  const key = guardCooldown(uid, chatJid, sourceNumberId);
   // [CHAT-OPTIONS v8.60.0] «رسائلي تُترجم تلقائياً قبل أن تصل» — النص الأصلي
   // يبقى أولاً ثم الترجمة تحته، فالطرف الآخر يقرأ ما يفهم.
-  const localized = await localizeOutgoing(uid, chatJid, body);
+  const localized = await localizeOutgoing(uid, chatJid, body, {sourceNumberId});
   // [FIX-EMPTY v8.88.0] لا نُرسل فقاعة فارغة تحت أي ظرف
   const _finalText = String(localized.text || "").trim() ? localized.text : body;
   if (!String(_finalText || "").trim()) throw new Error("النص فارغ — اكتب رسالة غير فارغة");
   const payload = { text: _finalText };
   try {
+    if (sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع؛ لم يُستخدم رقم آخر');
     const sent = await socket.sendMessage(chatJid, payload, quoted ? { quoted } : undefined);
-    await record(uid, chatJid, sent, payload, socket);
+    await record(uid, chatJid, sent, sent?.message || { conversation: _finalText }, socket, sourceNumberId);
     return { ok: true, jid: chatJid, key: sent?.key || null, id: sent?.key?.id || null, translations: localized.translations };
   } catch (error) {
     lastSend.delete(key);
@@ -229,18 +238,21 @@ function mediaPayload({ buffer, kind = "image", caption = "", fileName = "", mim
   return { document: buffer, mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || undefined };
 }
 
-export async function sendDirectMedia({ uid, jid, buffer, kind, caption, fileName, mime, sock = null } = {}) {
+export async function sendDirectMedia({ uid, jid, buffer, kind, caption, fileName, mime, sock = null, quoted = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   if (!isDirectJid(chatJid)) throw new Error("المحادثة ليست فردية");
   if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
   if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
-  const socket = sock || resolveDirectSock(uid, chatJid);
+  const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
   const payload = mediaPayload({ buffer, kind, caption, fileName, mime });
-  const key = guardCooldown(uid, chatJid);
+  const key = guardCooldown(uid, chatJid, sourceNumberId);
   try {
-    const sent = await socket.sendMessage(chatJid, payload);
-    await record(uid, chatJid, sent, payload, socket);
+    if (sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع؛ لم يُستخدم رقم آخر');
+    const sent = await socket.sendMessage(chatJid, payload, quoted ? {quoted} : undefined);
+    const field=payload.audio ? 'audioMessage' : payload.video ? 'videoMessage' : payload.image ? 'imageMessage' : 'documentMessage';
+    const fallback={ [field]: {mimetype:payload.mimetype,caption:payload.caption,fileName:payload.fileName,ptt:payload.ptt,fileLength:buffer.length} };
+    await record(uid, chatJid, sent, sent?.message || fallback, socket, sourceNumberId);
     return { ok: true, jid: chatJid, id: sent?.key?.id || null };
   } catch (error) {
     lastSend.delete(key);

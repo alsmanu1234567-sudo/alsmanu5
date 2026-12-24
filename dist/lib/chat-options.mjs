@@ -36,25 +36,21 @@ function persist() {
   } catch { }
 }
 
-// [TRANSLATE v8.63.0] سبب حقيقي لعدم وصول الترجمة: الويب آب يحفظ الإعدادات
-// بمُعرّف المالك (ownerUid) بينما الباندل يقرأها بمُعرّف المستخدم الداخلي
-// (userId) ⇒ مفتاحان مختلفان فتبدو الترجمة «مفعّلة» في الواجهة ومعطّلة عند
-// الاستقبال. الآن كل المفاتيح تمرّ عبر __UID_CANON__ مثل سجل المحادثة.
+// Keep the authoritative Telegram uid; unverified legacy aliases are not
+// mapped to another account or copied to a new owner.
 function canonKey(uid) {
-  const raw = String(uid || "").trim();
-  if (!raw) return "";
-  try {
-    const f = globalThis.__UID_CANON__;
-    if (typeof f === "function") {
-      const out = String(f(raw) || raw).trim();
-      if (out) return out;
-    }
-  } catch { }
-  return raw;
+  // Account identifiers are authoritative; never infer ownership from a global
+  // developer identity. Existing settings remain on disk, without migration.
+  return String(uid || "").trim();
 }
 
 const key = (uid) => canonKey(uid);
-const chatKey = (jid) => String(jid || "").trim();
+const chatKey = (jid, sourceNumberId = null) => {
+  const target=String(jid || '').trim();
+  if(sourceNumberId == null)return target;
+  if(typeof sourceNumberId !== 'string'||!/^[A-Za-z0-9_-]{1,128}$/.test(sourceNumberId))throw Error('معرّف الرقم غير صالح');
+  return `number:${sourceNumberId}|${target}`;
+};
 
 function book(uid, create = false) {
   const id = key(uid);
@@ -68,8 +64,8 @@ function book(uid, create = false) {
 }
 
 /** إعدادات محادثة (كائن فارغ إن لم تُضبط). */
-export function getOptions(uid, jid) {
-  const chat = book(uid)[chatKey(jid)];
+export function getOptions(uid, jid, {sourceNumberId = null} = {}) {
+  const chat = book(uid)[chatKey(jid, sourceNumberId)];
   const incoming = chat?.incoming || chat?.translateIncoming || {};
   const outgoing = chat?.outgoing || chat?.translateOutgoing || {};
   return {
@@ -84,13 +80,13 @@ export function getOptions(uid, jid) {
 }
 
 /** تعديل جزئي آمن (يقبل { incoming:{...}, outgoing:{...}, spam:{...} }). */
-export function patchOptions(uid, jid, patch = {}) {
+export function patchOptions(uid, jid, patch = {}, {sourceNumberId = null} = {}) {
   const id = key(uid);
-  const target = chatKey(jid);
+  const target = chatKey(jid, sourceNumberId);
   if (!id) throw new Error("معرّف المستخدم غير صالح");
   if (!target) throw new Error("معرّف المحادثة مطلوب");
   const chats = book(uid, true);
-  const current = getOptions(uid, target);
+  const current = getOptions(uid, jid, {sourceNumberId});
   const next = { ...current, updatedAt: Date.now() };
 
   if (patch.incoming && typeof patch.incoming === "object") {
@@ -117,24 +113,24 @@ export function patchOptions(uid, jid, patch = {}) {
 
   chats[target] = next;
   // حدّ أعلى لعدد المحادثات المحفوظة
-  const entries = Object.entries(chats);
+  const entries = Object.entries(chats).filter(([k]) => sourceNumberId == null ? !k.startsWith("number:") : k.startsWith(`number:${sourceNumberId}|`));
   if (entries.length > MAX_CHATS) {
     entries.sort((a, b) => Number(a[1]?.updatedAt || 0) - Number(b[1]?.updatedAt || 0));
     for (const [oldJid] of entries.slice(0, entries.length - MAX_CHATS)) delete chats[oldJid];
   }
   persist();
-  return getOptions(uid, target);
+  return getOptions(uid, jid, {sourceNumberId});
 }
 
 /** اللغة التي تُترجم إليها الرسائل الواردة (أو null). */
-export function incomingLanguage(uid, jid) {
-  const cfg = getOptions(uid, jid).incoming;
+export function incomingLanguage(uid, jid, scope = {}) {
+  const cfg = getOptions(uid, jid, scope).incoming;
   return cfg.enabled && cfg.lang ? cfg.lang : null;
 }
 
 /** لغات ترجمة الرسائل الصادرة (مصفوفة فارغة = معطّل). */
-export function outgoingLanguages(uid, jid) {
-  const cfg = getOptions(uid, jid).outgoing;
+export function outgoingLanguages(uid, jid, scope = {}) {
+  const cfg = getOptions(uid, jid, scope).outgoing;
   return cfg.enabled && cfg.langs.length ? cfg.langs : [];
 }
 

@@ -37,7 +37,10 @@ test("④ إرسال فعلي: الترجمة تفشل ⇒ يصل النص ال�
   patchOptions(uid, jid, { outgoing: { enabled: true, langs: ["en", "fr"] } });
   const sent = [];
   const sock = { sendMessage: async (j, p) => { sent.push(p); return { key: { id: "k1", remoteJid: j, fromMe: true } }; } };
-  await sendDirectText({ uid, jid, text: "السلام عليكم", sock });
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async()=>{throw Error('offline test');};
+  try { await sendDirectText({ uid, jid, text: "السلام عليكم", sock }); }
+  finally {globalThis.fetch=originalFetch;}
   assert.equal(sent.length, 1);
   assert.ok(sent[0].text.trim(), "النص المُرسل غير فارغ");
   assert.equal(sent[0].text, "السلام عليكم", "الأصل يصل عند فشل الترجمة");

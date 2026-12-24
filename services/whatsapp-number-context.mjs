@@ -1,5 +1,5 @@
 // Foundation for per-number isolation. This module has no storage or global
-// selection and is deliberately not wired into legacy web routes yet.
+// selection; scoped consumers explicitly inject it while legacy paths require audit.
 // Callers must pass the identity obtained from server-side authentication.
 
 function fail(code, message, status=400) {
@@ -112,5 +112,32 @@ export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnec
     if (requireConnected && !sock) fail('NUMBER_OFFLINE', 'الرقم المحدد غير متصل؛ لم يُستخدم رقم آخر', 409);
     return Object.freeze({uid, numberId:id, phone:`+${phone}`, connected:!!sock, socket:sock});
   }
-  return Object.freeze({resolve});
+  function list(uidValue) {
+    const uid=ownerId(uidValue),records=getUserNumbers(uid);
+    if(!Array.isArray(records))fail('NUMBERS_UNAVAILABLE','تعذر قراءة أرقام الحساب',503);
+    const result=[];
+    for(const record of records) {
+      try {
+        const ctx=resolve(uid,record?.id,{requireConnected:false});
+        result.push({id:ctx.numberId,number:ctx.phone,label:String(record.label || ctx.phone).slice(0,100),connected:ctx.connected});
+      } catch { /* malformed and ambiguous records cannot be safely selected */ }
+    }
+    return result;
+  }
+  return Object.freeze({resolve,list});
+}
+
+/** Strict identity of an ingress socket. The socket must be the uniquely
+ * registered live socket of the owned PN; unknown or stale sockets never
+ * acquire a legacy chat scope. */
+export function createIngressNumberSelector({getUserNumbers,sessions,isConnected=socketConnected}={}) {
+  const resolver=createWhatsAppNumberResolver({getUserNumbers,sessions,isConnected});
+  return (uid,sock)=>{
+    try {
+      const record=ownedNumberForSocket(getUserNumbers(String(uid)),sock,String(uid));
+      if(!record)return null;
+      const found=resolver.resolve(String(uid),record.id,{requireConnected:true});
+      return found.socket===sock?record.id:null;
+    } catch { return null; }
+  };
 }

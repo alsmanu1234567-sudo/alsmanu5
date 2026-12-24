@@ -1,4 +1,5 @@
-import {ownedNumberForSocket} from '../services/whatsapp-number-context.mjs';
+import {attachChatIngress} from './lib/chat-ingress.mjs';
+import {ownedNumberForSocket, createWhatsAppNumberResolver, createIngressNumberSelector} from '../services/whatsapp-number-context.mjs';
 import {matchesReplySchedule, matchesReplyLanguage} from '../services/auto-reply-policy.mjs';
 import {sendLongReplyText} from '../services/auto-reply-long-text.mjs';
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
@@ -84,16 +85,9 @@ import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكت
 import * as _presenceMod from "./lib/always-online.mjs"; // PRESENCE_WIRE_V1 «متصل دائماً»
 import * as _guardMod from "../services/group-guard.mjs"; // PRESENCE_WIRE_V1 قراءة إعداد الحضور المحفوظ
 try { globalThis.__CHATLOG__ = _chatLogMod; } catch { }
-// [v8.53.0] مُعرّف واحد لسجل المحادثة: كل رسالة (واردة أو صادرة) تُخزَّن وتُقرأ
-// بمُعرّف المالك نفسه، فلا تختفي رسائل الأعضاء.
-try {
-  globalThis.__UID_CANON__ = (u) => {
-    try {
-      const owner = String(globalThis.__OWNER_UID__ || process.env.DEVELOPER_ID || process.env.OWNER_UID || "").trim();
-      return owner || String(u);
-    } catch { return String(u); }
-  };
-} catch { }
+// Preserve the actual Telegram account identifier. Mapping arbitrary users to
+// the developer previously merged logs and settings across accounts.
+try { globalThis.__UID_CANON__ = (u) => String(u || "").trim(); } catch { }
 // [TRANSLATE v8.64.0] نُثبّت المالك مرة واحدة كي تتطابق مفاتيح سجل المحادثة
 // وإعدادات الترجمة بين الباندل (userId) والويب آب (ownerUid).
 try {
@@ -297212,6 +297206,14 @@ function _startMemorySweep() {
   }
 }
 
+// Resolve ingress identity from the event's socket, never from a web selection.
+let _chatIngressNumberSelector = null;
+function _chatNumberIdForSocket(uid, sock) {
+  try {
+    _chatIngressNumberSelector ||= createIngressNumberSelector({getUserNumbers,sessions:inMemoryDB.sessions});
+    return _chatIngressNumberSelector(String(uid),sock);
+  } catch { return null; }
+}
 function registerMessageHandler(sock, userId) {
   if (_socketLifecycle.get(sock)?.cleaned) return;
   const life = _socketLife(sock, userId);
@@ -297332,15 +297334,15 @@ function registerMessageHandler(sock, userId) {
           const id = u?.key?.id, jid = u?.key?.remoteJid, st = u?.update?.status;
           if (!id || !jid) continue;
           // [CHAT_INTERACT_V1] تفاعل أو «حذف-لدي» يصل هنا بلا status
-          try { _chatInteractMod.applyIncomingUpdate(String(userId), jid, u); } catch {}
+          try { const sourceNumberId=_chatNumberIdForSocket(userId,sock);if(sourceNumberId)_chatInteractMod.applyIncomingUpdate(String(userId), jid, u, {sourceNumberId}); } catch {}
           if (typeof st !== "number") continue;
-          try { _chatLogMod.setAck(String(userId), jid, id, st); } catch {}
+          try { const sourceNumberId=_chatNumberIdForSocket(userId,sock);if(sourceNumberId)_chatLogMod.setAck(String(userId), jid, id, st, {sourceNumberId}); } catch {}
         }
       });
     } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[ACK] تعذّر تثبيت مستمع حالة الرسائل"); } catch {} }
     // [RECEIPTS v8.57.0] إيصال لكل عضو (وصل/قرأ/شغّل) على نفس السوكت.
     // attachReceipts محمي بـWeakSet فلا يتكرر المستمع عند إعادة الربط.
-    try { _receiptsMod.attachReceipts(sock, String(userId)); } catch { }
+    try { _receiptsMod.attachReceipts(sock, String(userId), {getSourceNumberId:()=>_chatNumberIdForSocket(userId,sock)}); } catch { }
     // [CHATS v8.58.0] سجل السوكت الحيّ لكل مستخدم ⇒ الإرسال الفردي يعمل حتى
     // لمن أُضيف برقمه قبل أول رسالة. Map بحد 200 فلا تسريب ذاكرة.
     try { _liveSocksMod.rememberSock(String(userId), sock); } catch { }
@@ -297384,12 +297386,14 @@ function registerMessageHandler(sock, userId) {
         try {
           if (_chatInteractMod.isInteractionOnly(m?.message)) {
             // [EDIT v8.59.1] التعديل يُطبَّق على الأصل، لا يصبح رسالة جديدة
-            _chatInteractMod.applyIncomingMessage(uid, jid, m);
+            const sourceNumberId=_chatNumberIdForSocket(uid,tapSock || sock);
+            if(sourceNumberId)_chatInteractMod.applyIncomingMessage(uid, jid, m, {sourceNumberId});
             continue;
           }
         } catch { }
         // [v8.79.2] ⛔ رسالة «عرض مرة واحدة» لا تُسجَّل ولا تُحفظ إطلاقاً — قبل أي مسار حفظ.
         // السابق كان يمنع إعادة الإرسال فقط والحفظ يظل شغّالاً ⇒ هذا سبب شكوى المستخدم.
+        if (isRealVO && !scan) continue; // a view-once stub must never fall through into chat storage
         if (isRealVO && scan) {
           // [COPY-VIEWONCE v8.82.0] 🎯 استثناء واحد مقصود: /copy يحتاج مصدراً.
           // نحفظ **في الرام فقط** (ظرف + بايتات)، بلا قرص، بلا سجل، بلا إرسال تلقائي.
@@ -297405,7 +297409,7 @@ function registerMessageHandler(sock, userId) {
           } catch { }
           continue;
         }
-        try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
+        try { const sourceNumberId=_chatNumberIdForSocket(uid,tapSock || sock);if(sourceNumberId)_chatLogMod.recordMessage(uid,jid,m,{sock:tapSock || sock,sourceNumberId}); } catch { }
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
         }
@@ -297480,14 +297484,19 @@ function registerMessageHandler(sock, userId) {
           let list = [];
           try {
             const mod = globalThis.__TYPING_MOD__;
-            mod?.notePresence?.({ uid: String(userId), jid, participant: who, state });
-            list = mod?.typingIn ? mod.typingIn(String(userId), jid) : [];
+            const sourceNumberId=_chatNumberIdForSocket(userId,sock);
+            if(!sourceNumberId)continue;
+            mod?.notePresence?.({ uid: String(userId), jid, participant: who, state, sourceNumberId });
+            list = mod?.typingIn ? mod.typingIn(String(userId), jid, Date.now(), {sourceNumberId}) : [];
           } catch { }
-          try { globalThis.__CHATLOG__?.chatEvents?.emit?.("typing", { uid: String(userId), jid, typing: list }); } catch { }
+          try { globalThis.__CHATLOG__?.chatEvents?.emit?.("typing", { uid: String(userId), sourceNumberId:_chatNumberIdForSocket(userId,sock), jid, typing: list }); } catch { }
         }
       } catch { }
     });
   } catch { }
+
+  // Chat messages come from the event socket, after strict owner/PN/session validation.
+  try { attachChatIngress({on,uid:String(userId),sock,getSourceNumberId:_chatNumberIdForSocket,log:_chatLogMod,interact:_chatInteractMod,isExcluded:_isViewOnceIngress}); } catch { }
 
   // ── [WA-TAP v8.43.0] نرى كل شيء يصل إلى السوكت — حتى رسائل history sync (append) التي تُسقطها الـ pipeline ──
   try {
@@ -297507,9 +297516,7 @@ function registerMessageHandler(sock, userId) {
           _tapPush({ ts: Date.now(), type, jid, id, keys, hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
           // ① سجل المحادثة: كل رسالة — بما فيها placeholder/stub
           // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي ليسا رسالة: يُطبَّقان على صاحبها
-          try {
-            if (_chatInteractMod.applyIncomingMessage(String(userId), jid, m)) continue;
-          } catch { }
+          try { if (_chatInteractMod.isInteractionOnly(m?.message)) continue; } catch { }
           // [v8.79.2] ⛔ عرض-مرة: لا سجل ولا حفظ إطلاقاً (المسار الثاني)
           const _isVO2 = _isViewOnceIngress(m);
           // ═══ [v8.99.7] 🔴 إصلاح مطابق للمسار الأول ═══
@@ -297526,10 +297533,6 @@ function registerMessageHandler(sock, userId) {
               }
             } catch { }
           }
-          if (!_isVO2) try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
-          // [TRANSLATE_INCOMING_V1] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
-          // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
-          try { _chatInteractMod.translateIncoming(String(userId), jid, m).catch(() => { }); } catch { }
           // ② [AUTO-JOIN v8.56.0] روابط الدعوة: الرسائل الجديدة فقط (notify).
           //    append = مزامنة تاريخ ⇒ لا انضمام لروابط قديمة.
           if (type === "notify" && !m?.key?.fromMe && m?.message) {
@@ -297562,9 +297565,10 @@ function registerMessageHandler(sock, userId) {
         if (!id || !jid) continue;
         const updMsg = u?.update?.message;
         if (!updMsg) continue;
-        const stored = (() => { try { return _rcStoreMod.loadMessage(userId, jid, id); } catch { return null; } })();
-        const logged = (() => { try { return _chatLogMod.getMessage(userId, jid, id)?.raw?.message; } catch { return null; } })();
-        const rammed = (() => { try { return _voRamMod.getMessage(jid, id)?.message; } catch { return null; } })();
+        const sourceNumberId=_chatNumberIdForSocket(userId,sock);
+        const stored = sourceNumberId ? null : (() => { try { return _rcStoreMod.loadMessage(userId, jid, id); } catch { return null; } })();
+        const logged = sourceNumberId ? (() => { try { return _chatLogMod.getMessage(userId, jid, id, {sourceNumberId})?.raw?.message; } catch { return null; } })() : null;
+        const rammed = sourceNumberId ? null : (() => { try { return _voRamMod.getMessage(jid, id)?.message; } catch { return null; } })();
         const baseMessage = stored?.message || logged || rammed || {};
         // A messages.update commonly contains only the refreshed media node;
         // shallow spread would discard nested wrappers and their contextInfo.
@@ -297574,7 +297578,7 @@ function registerMessageHandler(sock, userId) {
         // [v8.79.2] ⛔ مسار تحديث الرسائل (stub) كان يحفظ عرض-مرة في 3 أماكن.
         // الآن: إن كانت عرض-مرة ⇒ لا سجل، لا مخزن، لا رام. نقطة.
         if (!signal) {
-          try { _chatLogMod.recordMessage(userId, jid, { key: u.key, message: merged, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          try { if(sourceNumberId)_chatLogMod.recordMessage(userId,jid,{key:u.key,message:merged,messageTimestamp:Math.floor(Date.now()/1000)},{sock,sourceNumberId}); } catch { }
           try { _rcStoreMod.saveMessage(userId, jid, u.key, merged); } catch { }
           try { _voRamMod.setMessage(jid, id, merged, u.key); } catch { }
         }
@@ -297696,7 +297700,7 @@ function registerMessageHandler(sock, userId) {
           // [v8.79.2] ⛔ عرض-مرة لا يُسجَّل إطلاقاً — الفحص قبل السجل (كان يسجّل أولاً!)
           if (_isViewOnceIngress(msg)) return;
           // [GROUP-CHAT v8.39.0] سجل المحادثة: كل رسالة (بكل أنواعها) تُسجَّل لعرضها في الويب آب والرد عليها
-          try { _chatLogMod.recordMessage(userId, jid, msg, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          try { const sourceNumberId=_chatNumberIdForSocket(userId,sock);if(sourceNumberId)_chatLogMod.recordMessage(userId,jid,msg,{sock,sourceNumberId}); } catch { }
           const _voScan = _viewOnceMod.unwrapViewOnce(msg.message);
           _voTracePush({ ts: Date.now(), jid, id: msg.key?.id, keys: Object.keys(msg.message).slice(0, 8), vo: _voScan ? `${_voScan.kind}${_voScan.viewOnce ? "/vo" : ""}${_voScan.hasMediaKey ? "+key" : ""}${_voScan.hasUrl ? "+url" : ""}` : null });
           if (_voScan) {
@@ -306452,7 +306456,8 @@ function createDevDiagService() {
       if (!text || text.length > 4000) throw Error("النص مطلوب وبحد أقصى 4000 حرف");
       const result = await sock.sendMessage(jid, { text });
       try {
-        if (result?.key?.id) _chatLogMod.recordMessage(uid, jid, { ...result, key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(uid, jid) });
+        const sourceNumberId=_chatNumberIdForSocket(uid,sock);
+        if (result?.key?.id && sourceNumberId) _chatLogMod.recordMessage(uid, jid, { ...result, key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, sourceNumberId });
       } catch { }
       _diagPush(_diag.trace, { t: Date.now(), userId: uid, jid, action: "developer-send", stage: "send", message: _diagPreview(text) });
       return { ok: true, message: "تم إرسال الرسالة", id: result?.key?.id || null };
@@ -335845,7 +335850,7 @@ try {
     await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
     return result;
   };
-  registerWebApp(app, { replyBackupSend: async (uid, data) => {
+  registerWebApp(app, { chatNumberResolver:createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions}), replyBackupSend: async (uid, data) => {
     if (!botRef) throw Error('تيليجرام غير متصل حالياً');
     await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
   }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {

@@ -22,24 +22,23 @@ globalThis.__CHATLOG__ = CL;
 const Options = await import("../../dist/lib/chat-options.mjs");
 const Interact = await import("../../dist/lib/chat-interact.mjs");
 
-test("القراءة موحّدة: الباندل يكتب والويب آب يقرأ", () => {
+test("لا يقرأ حساب مختلف سجل المستخدم", () => {
   CL.recordMessage(BOT_UID, JID, {
     key: { id: "u-1", remoteJid: JID, fromMe: false },
     message: { conversation: "رسالة من شخص" },
     pushName: "سارة",
   });
   const list = CL.listMessages(WEB_OWNER, JID, 10);
-  assert.equal(list.length, 1);
-  assert.equal(list[0].text, "رسالة من شخص");
-  assert.equal(CL.getMessage(WEB_OWNER, JID, "u-1")?.text, "رسالة من شخص");
-  assert.equal(CL.groupInfo(WEB_OWNER, JID).count, 1);
-  assert.equal(CL.chatExists(WEB_OWNER, JID), true);
+  assert.equal(list.length, 0);
+  assert.equal(CL.getMessage(WEB_OWNER, JID, "u-1"),null);
+  assert.equal(CL.groupInfo(WEB_OWNER, JID).count, 0);
+  assert.equal(CL.chatExists(WEB_OWNER, JID), false);
   assert.equal(CL.chatExists(BOT_UID, JID), true);
 });
 
 test("إعدادات الترجمة تُقرأ من كلا المُعرّفين", () => {
   Options.patchOptions(WEB_OWNER, JID, { incoming: { enabled: true, lang: "en" } });
-  assert.equal(Options.incomingLanguage(BOT_UID, JID), "en");
+  assert.equal(Options.incomingLanguage(BOT_UID, JID), null);
   assert.equal(Options.incomingLanguage(WEB_OWNER, JID), "en");
 });
 
@@ -51,11 +50,12 @@ test("الرسالة الواردة تُترجم فعلياً بمزوّد مز�
     throw new Error("no net");
   };
   try {
+    Options.patchOptions(BOT_UID, JID, { incoming: { enabled: true, lang: "en" } });
     const msg = { key: { id: "u-2", remoteJid: JID, fromMe: false }, message: { conversation: "السلام عليكم" } };
     CL.recordMessage(BOT_UID, JID, msg);
     const ok = await Interact.translateIncoming(BOT_UID, JID, msg);
     assert.equal(ok, true);
-    const entry = CL.getMessage(WEB_OWNER, JID, "u-2");
+    const entry = CL.getMessage(BOT_UID, JID, "u-2");
     assert.match(entry.text, /^HELLO /);
     assert.equal(entry.translated.lang, "en");
     assert.equal(entry.translated.source, "السلام عليكم");
@@ -63,11 +63,11 @@ test("الرسالة الواردة تُترجم فعلياً بمزوّد مز�
 });
 
 test("الترجمة معطّلة ⇒ لا ترجمة ولا اختفاء للنص", async () => {
-  Options.patchOptions(WEB_OWNER, JID, { incoming: { enabled: false, lang: "en" } });
+  Options.patchOptions(BOT_UID, JID, { incoming: { enabled: false, lang: "en" } });
   const msg = { key: { id: "u-3", remoteJid: JID, fromMe: false }, message: { conversation: "كيف حالك" } };
   CL.recordMessage(BOT_UID, JID, msg);
   assert.equal(await Interact.translateIncoming(BOT_UID, JID, msg), false);
-  assert.equal(CL.getMessage(WEB_OWNER, JID, "u-3").text, "كيف حالك");
+  assert.equal(CL.getMessage(BOT_UID, JID, "u-3").text, "كيف حالك");
 });
 
 test("الواجهة: لا فقاعة فارغة عند تفعيل الترجمة", () => {
@@ -82,8 +82,8 @@ test("الواجهة: لا فقاعة فارغة عند تفعيل الترجم�
 test("مسارات التشخيص والترجمة موجودة", () => {
   const WEBAPP = readFileSync(ROOT + "dist/webapp.mjs", "utf8");
   assert.match(WEBAPP, /app\.get\("\/api\/wa\/chat\/diag"/);
-  assert.match(WEBAPP, /chatExists: exists/);
-  assert.match(WEBAPP, /incomingLanguage: ChatOptions\.incomingLanguage\(uid, jid\)/);
+  assert.match(WEBAPP, /chatExists:CL\(\)\.chatExists\(uid,jid,scope\)/);
+  assert.match(WEBAPP, /incomingLanguage:ChatOptions\.incomingLanguage\(uid,jid,scope\)/);
 });
 
 test("الباندل يثبّت المالك من webapp-auth", () => {
@@ -97,6 +97,6 @@ test("كل دوال قراءة السجل تستخدم المُعرّف المو
   for (const fn of ["listMessages", "groupInfo", "sockFor", "listChats", "getMessage"]) {
     assert.ok(LOG.includes("export function " + fn), fn + " مفقودة");
   }
-  const reads = LOG.match(/bucket\(canonUid\(uid\)\)/g) || [];
+  const reads = LOG.match(/bucket\(canonUid\(uid\), sourceNumberId\)/g) || [];
   assert.ok(reads.length >= 5, "عدد القراءات الموحّدة " + reads.length);
 });

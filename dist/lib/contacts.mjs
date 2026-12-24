@@ -47,9 +47,11 @@ export function jidForPhone(phone, domain = "s.whatsapp.net") {
   return `${digits}@${domain}`;
 }
 
-/** يحوّل أي jid إلى رقمه فقط (بلا جهاز أو نطاق). */
+/** Only an explicit PN JID is a phone number; LID is an opaque identifier. */
 export function numberFromJid(jid) {
-  return String(jid || "").split("@")[0].split(":")[0].replace(/[^\d]/g, "");
+  const raw=String(jid || '');
+  if(!/@(?:s\.whatsapp\.net|c\.us)$/i.test(raw))return null;
+  return raw.split('@')[0].split(':')[0].replace(/[^\d]/g, '') || null;
 }
 
 export function isDirectJid(jid) {
@@ -67,28 +69,51 @@ export function isChatJid(jid) {
   return isDirectJid(jid) || isLidJid(jid);
 }
 
-/** رقم مقروء من أي معرّف (يعمل مع @lid أيضاً — الرقم هو المعرّف نفسه). */
+/** LID must never be presented as a verified telephone number. */
 export function displayNumber(jid) {
-  const digits = numberFromJid(jid);
-  return digits || String(jid || "").split("@")[0];
+  return numberFromJid(jid);
 }
 
-export function getContact(uid, jid) {
-  const book = load()[uidKey(uid)] || {};
-  return book[String(jid || "")] || null;
+// Number-scoped contacts are stored separately; existing flat books remain
+// untouched and are never implicitly assigned to a number.
+const SCOPED_ROOT = '__number_scopes_v1__';
+function numberBook(uid, sourceNumberId, create = false) {
+  const owner=uidKey(uid);
+  if (!owner) throw new Error("معرّف المستخدم غير صالح");
+  if (typeof sourceNumberId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sourceNumberId)) throw new Error("معرّف الرقم غير صالح");
+  const all=load();
+  if (!all[SCOPED_ROOT] || typeof all[SCOPED_ROOT] !== 'object' || Array.isArray(all[SCOPED_ROOT])) {
+    if (!create) return {};
+    all[SCOPED_ROOT]={};
+  }
+  const root=all[SCOPED_ROOT];
+  if (!root[owner] || typeof root[owner] !== 'object' || Array.isArray(root[owner])) {
+    if (!create) return {};
+    root[owner]={};
+  }
+  const idKey='n:'+sourceNumberId;
+  if (!root[owner][idKey] || typeof root[owner][idKey] !== 'object' || Array.isArray(root[owner][idKey])) {
+    if (!create) return {};
+    root[owner][idKey]={};
+  }
+  return root[owner][idKey];
 }
-
-export function listContacts(uid) {
-  const book = load()[uidKey(uid)] || {};
-  return Object.entries(book).map(([jid, value]) => ({ jid, ...value }));
-}
-
-function ensureBook(uid) {
-  const key = uidKey(uid);
+function ensureBook(uid, sourceNumberId = null, create = true) {
+  if (sourceNumberId != null) return numberBook(uid,sourceNumberId,create);
+  const key=uidKey(uid);
   if (!key) throw new Error("معرّف المستخدم غير صالح");
-  const all = load();
-  if (!all[key] || typeof all[key] !== "object") all[key] = {};
+  const all=load();
+  if (!all[key] || typeof all[key] !== "object") {
+    if (!create) return {};
+    all[key]={};
+  }
   return all[key];
+}
+export function getContact(uid, jid, {sourceNumberId = null} = {}) {
+  return ensureBook(uid,sourceNumberId,false)[String(jid || "")] || null;
+}
+export function listContacts(uid, {sourceNumberId = null} = {}) {
+  return Object.entries(ensureBook(uid,sourceNumberId,false)).map(([jid, value]) => ({ jid, ...value }));
 }
 
 function bounded(book) {
@@ -99,10 +124,10 @@ function bounded(book) {
 }
 
 /** يضيف/يحدّث جهة. `manual` تعني أنها أُضيفت بالرقم من القسم. */
-export function upsertContact(uid, jid, patch = {}) {
+export function upsertContact(uid, jid, patch = {}, {sourceNumberId = null} = {}) {
   const cleanJid = String(jid || "").trim();
   if (!cleanJid) throw new Error("معرّف المحادثة مطلوب");
-  const book = ensureBook(uid);
+  const book = ensureBook(uid,sourceNumberId);
   const now = Date.now();
   const current = book[cleanJid] || { name: null, number: numberFromJid(cleanJid), manual: false, hidden: false, addedAt: now };
   const next = { ...current, ...patch, updatedAt: now };
@@ -116,22 +141,22 @@ export function upsertContact(uid, jid, patch = {}) {
   return { jid: cleanJid, ...next };
 }
 
-export function setName(uid, jid, name) {
-  return upsertContact(uid, jid, { name });
+export function setName(uid, jid, name, scope = {}) {
+  return upsertContact(uid, jid, { name }, scope);
 }
 
-export function addByPhone(uid, phone, name = "") {
+export function addByPhone(uid, phone, name = "", scope = {}) {
   const jid = jidForPhone(phone);
-  const contact = upsertContact(uid, jid, { name, manual: true, hidden: false });
+  const contact = upsertContact(uid, jid, { name, manual: true, hidden: false }, scope);
   return contact;
 }
 
-export function hideChat(uid, jid, hidden = true) {
-  return upsertContact(uid, jid, { hidden: hidden === true });
+export function hideChat(uid, jid, hidden = true, scope = {}) {
+  return upsertContact(uid, jid, { hidden: hidden === true }, scope);
 }
 
-export function removeContact(uid, jid) {
-  const book = ensureBook(uid);
+export function removeContact(uid, jid, {sourceNumberId = null} = {}) {
+  const book = ensureBook(uid,sourceNumberId);
   const key = String(jid || "");
   if (!book[key]) return false;
   if (book[key].manual) { delete book[key]; persist(); return true; }

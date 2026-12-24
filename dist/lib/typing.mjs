@@ -18,7 +18,7 @@ const _lastSent = new Map();
 // من يكتب الآن: uid|jid => { id, name, at }
 const _typing = new Map();
 
-const keyOf = (uid, jid) => `${String(uid || "")}|${String(jid || "")}`;
+const keyOf = (uid, jid, sourceNumberId = null) => JSON.stringify([String(uid || ''), sourceNumberId, String(jid || '')]);
 
 function resolveSock(sock, uid, jid) {
   if (sock?.sendPresenceUpdate) return sock;
@@ -38,13 +38,13 @@ function resolveSock(sock, uid, jid) {
 }
 
 /** يُرسل حالة «يكتب» (أو paused) إلى واتساب. */
-export async function sendTyping({ uid, jid, sock = null, state = "composing", force = false } = {}) {
+export async function sendTyping({ uid, jid, sock = null, state = "composing", force = false, sourceNumberId = null } = {}) {
   const chatJid = String(jid || "").trim();
   if (!chatJid) return { ok: false, error: "معرّف المحادثة مطلوب" };
-  const socket = resolveSock(sock, uid, chatJid);
+  const socket = sourceNumberId == null ? resolveSock(sock, uid, chatJid) : (sock?.sendPresenceUpdate ? sock : null);
   if (!socket) return { ok: false, error: "واتساب غير متصل" };
   const typing = state !== "paused";
-  const mapKey = keyOf(uid, chatJid);
+  const mapKey = keyOf(uid, chatJid, sourceNumberId);
   const now = Date.now();
   const last = _lastSent.get(mapKey) || 0;
   if (!force && typing && now - last < TYPING_DEFAULTS.refreshMs) return { ok: true, skipped: true };
@@ -58,13 +58,13 @@ export async function sendTyping({ uid, jid, sock = null, state = "composing", f
 }
 
 /** يسجّل «فلان يكتب» من حدث presence وارِد. */
-export function notePresence({ uid, jid, participant, name = null, state = null } = {}) {
+export function notePresence({ uid, jid, participant, name = null, state = null, sourceNumberId = null } = {}) {
   const chatJid = String(jid || "").trim();
   if (!chatJid) return false;
   const typing = typeof state === "string"
     ? /composing|recording/i.test(state)
     : state === true;
-  const mapKey = keyOf(uid, chatJid);
+  const mapKey = keyOf(uid, chatJid, sourceNumberId);
   const book = _typing.get(mapKey) || new Map();
   const who = String(participant || "").trim();
   if (!who) {
@@ -78,8 +78,8 @@ export function notePresence({ uid, jid, participant, name = null, state = null 
 }
 
 /** من يكتب الآن في هذه المحادثة (يُنظّف المنتهي). */
-export function typingIn(uid, jid, now = Date.now()) {
-  const mapKey = keyOf(uid, jid);
+export function typingIn(uid, jid, now = Date.now(), {sourceNumberId = null} = {}) {
+  const mapKey = keyOf(uid, jid, sourceNumberId);
   const book = _typing.get(mapKey);
   if (!book || !book.size) return [];
   const list = [];

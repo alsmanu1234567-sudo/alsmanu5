@@ -78,6 +78,7 @@ import * as chatLog from "./lib/chat-log.mjs";
 import * as reactCopyMod from "./react-copy.mjs";
 import * as reactCopyStore from "./lib/react-copy-store.mjs";
 import * as voRam from "./lib/vo-ram.mjs";
+import * as ChatMedia from "./lib/chat-media-scope.mjs";
 // [v8.46.0] نستخدم نفس نسخة سجل المحادثة التي يستخدمها البوت (لو مشاركة عبر globalThis)
 const CL = () => globalThis.__CHATLOG__ || chatLog;
 
@@ -106,7 +107,20 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
+export function registerWebApp(app, { chatNumberResolver, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
+  const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
+    if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
+      const e=Error('عزل أرقام الشات غير جاهز؛ لم تُستخدم جلسة أخرى');e.status=503;throw e;
+    }
+    return chatNumberResolver.resolve(String(uid),sourceNumberId,{requireConnected});
+  };
+  const chatGroupSocket=async(uid,jid,sourceNumberId)=>{
+    const context=chatContext(uid,sourceNumberId,true);
+    const selected=await webResolveGroupSocket(uid,jid,context.phone);
+    if(selected.sock!==context.socket || chatContext(uid,context.numberId,true).socket!==context.socket)
+      throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    return context;
+  };
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -1133,30 +1147,33 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
           // [CHAT-INTERACT v8.59.0] تحديث رسالة قائمة (تفاعل/حذف-لدي) يجب أن
           // يصل فوراً للواجهة بدل انتظار التحميل الكامل.
           const kind = payload.entry?.updated ? "update" : "message";
-          liveHub.push({ kind, uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), message: payload.entry });
+          liveHub.push({ kind, uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), message: payload.entry });
         } catch { }
       });
       events.on("ack", (payload = {}) => {
-        try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
+        try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
       });
       // [TYPING v8.63.0] «فلان يكتب…» يصل فوراً بدون إعادة تحميل
       events.on("typing", (payload = {}) => {
         try {
-          liveHub.push({ kind: "typing", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), typing: payload.typing || [] });
+          liveHub.push({ kind: "typing", uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), typing: payload.typing || [] });
         } catch { }
       });
       // [RECEIPTS v8.57.0] إيصال عضو أو حالة مجمّعة ⇒ حدث لحظي للواجهة
       events.on("receipt", (payload = {}) => {
         try {
           liveHub.push({
-            kind: "receipt", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id,
+            kind: "receipt", uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), id: payload.id,
             receipt: { ack: payload.ack, label: payload.label, delivered: payload.delivered, read: payload.read, played: payload.played },
           });
         } catch { }
       });
     } catch { _liveAttached = false; }
   };
-  const liveMatch = (uid, jid) => (event) => event && event.jid === jid && sameLiveUid(event.uid, uid);
+  const liveMatch = (uid, jid, sourceNumberId) => (event) => {
+    if (!event || event.jid!==jid || event.sourceNumberId!==sourceNumberId || !sameLiveUid(event.uid,uid)) return false;
+    try { chatContext(uid,sourceNumberId,false);return true; } catch { return false; }
+  };
   const liveEncode = (event) => {
     if (event.kind === "ack") return { type: "ack", id: event.id, ack: event.ack, seq: event.seq };
     if (event.kind === "receipt") return { type: "receipt", id: event.id, receipt: event.receipt, seq: event.seq };
@@ -1165,52 +1182,31 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     return { type: "message", message: event.message, seq: event.seq };
   };
   // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
-  const liveCatch = (uid, jid, afterSeq, limit = 80) => liveHub
-    .since(Number(afterSeq) || 0, liveMatch(uid, jid))
+  const liveCatch = (uid, jid, sourceNumberId, afterSeq, limit = 80) => liveHub
+    .since(Number(afterSeq) || 0, liveMatch(uid, jid, sourceNumberId))
     .filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt")
     .slice(-limit)
     .map(liveEncode);
 
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
+    const context=chatContext(uid,req.query?.sourceNumberId,false);
     liveAttach();
-    const jid = canonChatJid(req.query?.jid);
-    if (!isChatJid(jid)) throw new Error("اختر مجموعة أو محادثة أولاً");
-    const isDirect = chatKind(jid) === "direct";
-    const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
-    // [LIVE-HUB v8.55.0] since=millis ⇒ نُرجع فقط ما هو أحدث (تسوية رخيصة
-    // يستخدمها العميل كشبكة أمان إذا انقطع البث بلا إشعار).
-    const since = Number(req.query?.since) || 0;
-    const info = CL().groupInfo(uid, jid);
-    const saved = overviewGroupFor(uid, jid);
-    // [CHATS v8.59.0] الرقم المختار يحكم اختيار السوكت عند تعدد الأرقام
-    const requestedPhone = String(req.query?.phoneNumber || "").trim();
-    let messages = CL().listMessages(uid, jid, since > 0 ? Math.min(150, Math.max(limit, 60)) : limit);
-    if (since > 0) messages = messages.filter((message) => Number(message.ts || 0) > since);
-    const lastTs = messages.reduce((max, message) => Math.max(max, Number(message.ts || 0)), 0);
-    // [CHATS v8.58.0] للمحادثة الفردية: الاسم المخصّص ثم pushName ثم الرقم
-    const contact = isDirect ? Contacts.getContact(uid, jid) : null;
-    const lastEntry = isDirect ? (CL().listMessages(uid, jid, 1)[0] || null) : null;
-    const directNumber = isDirect ? Contacts.numberFromJid(jid) : null;
-    return {
-      kind: chatKind(jid),
-      group: {
-        jid,
-        name: isDirect
-          ? (contact?.name || lastEntry?.name || (directNumber ? "+" + directNumber : null))
-          : (info.name || saved?.name || null),
-        customName: isDirect ? (contact?.name || null) : null,
-        contactName: isDirect ? (lastEntry?.name || null) : null,
-        number: directNumber,
-        phoneNumber: isDirect ? directNumber : (info.phoneNumber || saved?.phoneNumber || null),
-        count: info.count,
-        connected: Boolean(CL().sockFor(uid, jid, requestedPhone || null) || saved?.phoneNumber || (isDirect && DmSend.resolveDirectSock(uid, jid))),
-      },
-      messages,
-      since,
-      cursor: liveHub.seq,
-      lastTs,
-      receipts: (() => { try { return Receipts.snapshot(uid, jid, messages.map((m) => m.id)); } catch { return {}; } })(),
-    };
+    const jid=canonChatJid(req.query?.jid);
+    if(!isChatJid(jid))throw Error("اختر مجموعة أو محادثة أولاً");
+    const sourceNumberId=context.numberId, scope={sourceNumberId};
+    const limit=Math.min(150,Math.max(10,Number(req.query?.limit)||80)),since=Number(req.query?.since)||0;
+    const info=CL().groupInfo(uid,jid,scope);
+    let messages=CL().listMessages(uid,jid,since>0?Math.min(150,Math.max(limit,60)):limit,scope);
+    if(since>0)messages=messages.filter(m=>Number(m.ts||0)>since);
+    const isDirect=chatKind(jid)==='direct',directNumber=isDirect&&!Contacts.isLidJid(jid)?Contacts.numberFromJid(jid):null;
+    const contact=isDirect?Contacts.getContact(uid,jid,scope):null;
+    const lastEntry=isDirect?(CL().listMessages(uid,jid,60,scope).reverse().find(m=>!m.fromMe && m.name)||null):null;
+    return {kind:chatKind(jid),sourceNumberId,group:{jid,
+      name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:jid)):(info.name||null),
+      customName:contact?.name || null,contactName:isDirect?(lastEntry?.name||null):null,number:directNumber,
+      phoneNumber:isDirect?null:context.phone,sourceNumberId,count:info.count,connected:context.connected},
+      messages,since,cursor:liveHub.seq,lastTs:messages.reduce((max,m)=>Math.max(max,Number(m.ts||0)),0),
+      receipts:Receipts.snapshot(uid,jid,messages.map(m=>m.id),scope)};
   }));
   // ══════════ [CHAT-OPTIONS v8.60.0] ترجمة الرسائل + السبام ══════════
   const chatJidOf = (value) => {
@@ -1219,13 +1215,21 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     return jid;
   };
 
+  // Only the authenticated owner's validated records are returned. Selection
+  // is explicitly local to the chat UI; no global active number is changed.
+  app.get("/api/wa/chat/numbers",guard(async uid=>{
+    if(!chatNumberResolver || typeof chatNumberResolver.list!=='function')throw Error('عزل أرقام الشات غير جاهز');
+    return {numbers:chatNumberResolver.list(uid)};
+  }));
+
   // اللغات المتاحة للواجهة (مصدر واحد)
   app.get("/api/wa/chat/languages", guard(async () => ({ ok: true, languages: Translate.LANGUAGES })));
 
   // إعدادات المحادثة: ترجمة واردة، ترجمة صادرة (عدة لغات)، آخر سبام
   app.get("/api/wa/chat/options", guard(async (uid, req) => {
     const jid = chatJidOf(req.query?.jid);
-    return { ok: true, jid, options: ChatOptions.getOptions(uid, jid), languages: Translate.LANGUAGES };
+    const {numberId:sourceNumberId}=chatContext(uid,req.query?.sourceNumberId,false);
+    return { ok: true, jid, sourceNumberId, options: ChatOptions.getOptions(uid, jid, {sourceNumberId}), languages: Translate.LANGUAGES };
   }));
 
   app.post("/api/wa/chat/options", parseJson, guard(async (uid, req) => {
@@ -1233,8 +1237,9 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const patch = {};
     if (req.body?.incoming) patch.incoming = req.body.incoming;
     if (req.body?.outgoing) patch.outgoing = req.body.outgoing;
-    const options = ChatOptions.patchOptions(uid, jid, patch);
-    return { ok: true, jid, options };
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
+    const options = ChatOptions.patchOptions(uid, jid, patch, {sourceNumberId});
+    return { ok: true, jid, sourceNumberId, options };
   }));
 
   // ترجمة فورية لنص أو لرسالة موجودة (للتجربة قبل تفعيل التلقائي)
@@ -1242,10 +1247,11 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const lang = String(req.body?.lang || "").trim().toLowerCase();
     if (!Translate.isLanguage(lang)) throw new Error("اختر لغة صحيحة");
     const jid = req.body?.jid ? chatJidOf(req.body.jid) : null;
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
     let source = String(req.body?.text || "").trim();
     let messageId = null;
     if (!source && jid && req.body?.id) {
-      const entry = CL().getMessage(uid, jid, String(req.body.id));
+      const entry = CL().getMessage(uid, jid, String(req.body.id), {sourceNumberId});
       if (!entry) throw new Error("الرسالة غير موجودة في السجل");
       source = String(entry.text || "");
       messageId = String(req.body.id);
@@ -1253,7 +1259,7 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     if (!source) throw new Error("لا يوجد نص لترجمته");
     const out = await Translate.translateText(source, lang);
     if (messageId && out.ok && out.translated) {
-      try { CL().setTranslated?.(uid, jid, messageId, { text: out.text, lang, detected: out.detected, source }); } catch { }
+      try { CL().setTranslated?.(uid, jid, messageId, { text: out.text, lang, detected: out.detected, source, sourceNumberId }); } catch { }
     }
     return { ok: out.ok, jid, lang, text: out.text, translated: out.translated, detected: out.detected, error: out.error || null };
   }));
@@ -1268,48 +1274,37 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     if (count < ChatOptions.LIMITS.spamMin || count > ChatOptions.LIMITS.spamMax) {
       throw new Error(`العدد من ${ChatOptions.LIMITS.spamMin} إلى ${ChatOptions.LIMITS.spamMax} رسالة`);
     }
-    let sock = chatKind(jid) === "direct" ? DmSend.resolveDirectSock(uid, jid) : CL().sockFor(uid, jid, String(req.body?.phoneNumber || "").trim() || null);
-    if (!sock) {
-      try {
-        sock = (await webResolveGroupSocket(uid, jid, req.body?.phoneNumber || undefined))?.sock || null;
-      } catch { sock = null; }
-    }
-    if (!sock) throw new Error("واتساب غير متصل لهذه المحادثة");
-    const out = await DmSend.sendSpam({ uid, jid, text, count, delayMs, sock });
-    try { ChatOptions.patchOptions(uid, jid, { spam: { lastCount: out.sent, lastText: text } }); } catch { }
+    const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId;
+    const resolveSocket=async()=>{
+      const current=chatContext(uid,sourceNumberId,true);
+      if(chatKind(jid)==='group') {
+        const selected=await webResolveGroupSocket(uid,jid,current.phone);
+        if(selected.sock!==current.socket || chatContext(uid,sourceNumberId,true).socket!==current.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+      }
+      return current.socket;
+    };
+    if(await resolveSocket()!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    const out=await DmSend.sendSpam({uid,jid,text,count,delayMs,sock:context.socket,sourceNumberId,resolveSocket});
+    try { ChatOptions.patchOptions(uid,jid,{spam:{lastCount:out.sent,lastText:text}},{sourceNumberId}); } catch {}
     return { ok: out.ok, jid, sent: out.sent, requested: out.requested, delayMs: out.delayMs, errors: out.errors, translations: out.translations };
   }));
 
   // ══════════ [PROFILE-PIC v8.60.0] تنزيل/إرسال صورة البروفايل ══════════
   // كان هذا متاحاً في إعدادات الشخص فقط (قسم الشات)، وبروفايل المجموعة لم
   // يكن له زر تنزيل. الآن مسار واحد يخدم الفردي والمجموعة.
-  app.get("/api/wa/chat/profile/pic", async (req, res) => {
+  app.get("/api/wa/chat/profile/pic", async (req,res) => {
     try {
-      const uid = resolveUid(req);
-      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
-      const jid = canonChatJid(req.query?.jid);
-      const isGroup = jid.endsWith("@g.us");
-      if (!isGroup && !/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
-      const phoneNumber = String(req.query?.phoneNumber || "").trim() || null;
-      let pic = null;
-      if (isGroup) {
-        const sock = CL().sockFor(uid, jid, phoneNumber) || (await (async () => {
-          try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
-        })());
-        pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
-      } else {
-        const sock = DmSend.resolveDirectSock(uid, jid) || (await (async () => { try { return await DmSend.resolveDirectSockAsync(uid, jid); } catch { return null; } })());
-        if (sock) pic = await MemberCard.memberPicture(sock, jid, jid);
-      }
-      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة بروفايل ظاهرة لهذا الحساب" }); return; }
-      const filename = (isGroup ? "group-" : "profile-") + String(jid).split("@")[0] + ".jpg";
-      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
-      res.setHeader("Cache-Control", "private, max-age=600");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.end(pic.buffer);
-    } catch (error) {
-      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
-    }
+      const uid=resolveUid(req);if(!uid){res.status(401).json({error:'غير مصرح'});return;}
+      const jid=canonChatJid(req.query?.jid),isGroup=jid.endsWith('@g.us');
+      if(!isChatJid(jid)){res.status(400).json({error:'معرّف غير صالح'});return;}
+      const context=isGroup?await chatGroupSocket(uid,jid,req.query?.sourceNumberId):chatContext(uid,req.query?.sourceNumberId,true);
+      const pic=isGroup?await GroupProfile.groupPicture(context.socket,{uid,jid,phoneNumber:context.phone}):await MemberCard.memberPicture(context.socket,jid,jid);
+      if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+      if(!pic?.buffer?.length){res.status(404).json({error:'لا توجد صورة بروفايل ظاهرة لهذا الحساب'});return;}
+      const filename=(isGroup?'group-':'profile-')+String(jid).split('@')[0]+'.jpg';
+      res.setHeader('Content-Type',pic.mimetype || 'image/jpeg');res.setHeader('Cache-Control','private, no-store');
+      res.setHeader('Content-Disposition',`attachment; filename="${filename}"`);res.end(pic.buffer);
+    }catch(error){res.status(error.status || 404).json({error:String(error.message || error)});}
   });
 
   // إرسال صورة البروفايل إلى تيليجرام (فردي أو مجموعة)
@@ -1317,23 +1312,15 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const jid = canonChatJid(req.body?.jid);
     const isGroup = jid.endsWith("@g.us");
     if (!isGroup && !/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف غير صالح");
-    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
     const name = String(req.body?.name || "").trim();
-    let pic = null;
-    if (isGroup) {
-      const sock = CL().sockFor(uid, jid, phoneNumber) || (await (async () => {
-        try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
-      })());
-      pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
-    } else {
-      const sock = DmSend.resolveDirectSock(uid, jid) || (await (async () => { try { return await DmSend.resolveDirectSockAsync(uid, jid); } catch { return null; } })());
-      if (sock) pic = await MemberCard.memberPicture(sock, jid, jid);
-    }
-    const label = name || (isGroup ? "مجموعة" : "+" + ContactNumberOf(jid));
+    const context=isGroup?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const pic=isGroup?await GroupProfile.groupPicture(context.socket,{uid,jid,phoneNumber:context.phone}):await MemberCard.memberPicture(context.socket,jid,jid);
+    if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    const label = name || (isGroup ? 'مجموعة' : (Contacts.isLidJid(jid) ? jid : '+' + ContactNumberOf(jid)));
     const caption = `${isGroup ? "👥 *صورة مجموعة*" : "👤 *صورة بروفايل*"}\n` +
       `الاسم: ${label}\n` +
       `المعرّف: ${jid}` +
-      (isGroup ? "" : `\nالرقم: +${ContactNumberOf(jid)}`);
+      (isGroup || Contacts.isLidJid(jid) ? "" : `\nالرقم: +${ContactNumberOf(jid)}`);
     let sent = false;
     if (pic?.buffer?.length) {
       try { sent = Boolean(await sendTelegramPhoto(uid, pic.buffer, caption)); } catch { sent = false; }
@@ -1351,113 +1338,66 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   const _groupPicCache = new Map(); // `${uid}|${jid}` → { at, buffer, type }
   const GROUP_PIC_TTL = 10 * 60 * 1000;
 
-  app.post("/api/wa/chat/group/profile", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
-    const sock = await (async () => {
-      try {
-        const selected = await webResolveGroupSocket(uid, jid, phoneNumber || undefined, { preferredSock: CL().sockFor(uid, jid) });
-        return selected?.sock || null;
-      } catch { return CL().sockFor(uid, jid) || null; }
-    })();
-    const profile = await GroupProfile.groupProfile({ uid, jid, phoneNumber, sock, guard: _memberGuard() });
-    profile.phoneNumber = phoneNumber;
-    profile.connected = Boolean(sock);
+  app.post("/api/wa/chat/group/profile", parseJson, guard(async (uid,req) => {
+    const jid=canonChatJid(req.body?.jid);if(!jid.endsWith('@g.us'))throw Error('معرّف المجموعة غير صالح');
+    const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId);
+    const profile=await GroupProfile.groupProfile({uid,jid,phoneNumber:context.phone,sock:context.socket,strictSocket:true});
+    if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    profile.sourceNumberId=context.numberId;profile.phoneNumber=context.phone;profile.connected=true;
+    profile.pictureUrl=`/api/wa/chat/group/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(context.numberId)}`;
     return profile;
   }));
 
-  app.get("/api/wa/chat/group/pic", async (req, res) => {
+  app.get("/api/wa/chat/group/pic", async (req,res) => {
     try {
-      const uid = resolveUid(req);
-      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
-      const jid = canonChatJid(req.query?.jid);
-      if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
-      const phoneNumber = String(req.query?.phoneNumber || "").trim() || null;
-      const key = uid + "|" + jid + "|" + String(phoneNumber || "");
-      const hit = _groupPicCache.get(key);
-      if (hit && Date.now() - hit.at < GROUP_PIC_TTL) {
-        res.setHeader("Content-Type", hit.type);
-        res.setHeader("Cache-Control", "private, max-age=600");
-        res.end(hit.buffer);
-        return;
-      }
-      const sock = CL().sockFor(uid, jid) || (await (async () => {
-        try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
-      })());
-      const pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
-      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
-      if (_groupPicCache.size > 120) _groupPicCache.clear();
-      _groupPicCache.set(key, { at: Date.now(), buffer: pic.buffer, type: pic.mimetype || "image/jpeg" });
-      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
-      res.setHeader("Cache-Control", "private, max-age=600");
-      res.end(pic.buffer);
-    } catch (error) {
-      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
-    }
+      const uid=resolveUid(req);if(!uid){res.status(401).json({error:'غير مصرح'});return;}
+      const jid=canonChatJid(req.query?.jid);if(!jid.endsWith('@g.us')){res.status(400).json({error:'معرّف غير صالح'});return;}
+      const context=await chatGroupSocket(uid,jid,req.query?.sourceNumberId);
+      const key=JSON.stringify([String(uid),context.numberId,context.phone,jid]),hit=_groupPicCache.get(key);
+      if(hit && Date.now()-hit.at<GROUP_PIC_TTL){res.setHeader('Content-Type',hit.type);res.setHeader('Cache-Control','private, no-store');res.end(hit.buffer);return;}
+      const pic=await GroupProfile.groupPicture(context.socket,{uid,jid,phoneNumber:context.phone});
+      if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+      if(!pic?.buffer?.length){res.status(404).json({error:'لا توجد صورة'});return;}
+      if(_groupPicCache.size>120)_groupPicCache.clear();
+      _groupPicCache.set(key,{at:Date.now(),buffer:pic.buffer,type:pic.mimetype || 'image/jpeg'});
+      res.setHeader('Content-Type',pic.mimetype || 'image/jpeg');res.setHeader('Cache-Control','private, no-store');res.end(pic.buffer);
+    }catch(error){res.status(error.status || 404).json({error:String(error.message || error)});}
   });
 
-  app.post("/api/wa/chat/group/action", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-    const action = String(req.body?.action || "").trim().toLowerCase();
-    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
-    const sock = CL().sockFor(uid, jid) || (await (async () => {
-      try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
-    })());
-    if (!sock) throw new Error("واتساب غير متصل لهذه المجموعة");
-    return GroupProfile.groupAction({ uid, jid, action, sock, payload: req.body || {} });
+  app.post("/api/wa/chat/group/action", parseJson, guard(async (uid,req) => {
+    const jid=canonChatJid(req.body?.jid);if(!jid.endsWith('@g.us'))throw Error('معرّف المجموعة غير صالح');
+    const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId),sourceNumberId=context.numberId;
+    const validateSocket=async()=>{const current=await chatGroupSocket(uid,jid,sourceNumberId);if(current.socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');};
+    return GroupProfile.groupAction({uid,jid,action:String(req.body?.action || '').trim().toLowerCase(),sock:context.socket,
+      payload:req.body || {},strictSocket:true,validateSocket});
   }));
 
   // ══════════ [CHAT-INTERACT v8.59.0] تفاعل بإيموجي على رسالة ══════════
   // كان أي تفاعل يصل كرسالة فارغة في الواجهة. الآن يُرسل من هنا ويُطبَّق على
   // السجل مباشرة، فيظهر تحت الرسالة الأصلية (والقلب أول الإيموجيات).
   app.post("/api/wa/chat/react", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
-    const messageId = String(req.body?.id || "").trim();
-    const emoji = String(req.body?.emoji || "").trim();
-    const entry = (() => { try { return CL().getMessage(uid, jid, messageId); } catch { return null; } })();
-    if (!entry) throw new Error("الرسالة غير موجودة في السجل");
-    if (chatKind(jid) === "direct") {
-      const out = await DmSend.sendReaction({
-        uid, jid, messageId, emoji,
-        fromMe: Boolean(entry.fromMe),
-        participant: entry.participant || null,
-      });
-      return { ...out, jid, reactions: (() => { try { return CL().getMessage(uid, jid, messageId)?.reactions || []; } catch { return []; } })() };
-    }
-    const reactionPhone = String(req.body?.phoneNumber || "").trim() || null;
-    const sock = CL().sockFor(uid, jid, reactionPhone) || (await (async () => {
-      try { return (await webResolveGroupSocket(uid, jid, reactionPhone || undefined))?.sock || null; } catch { return null; }
-    })());
-    if (!sock?.sendMessage) throw new Error("واتساب غير متصل لهذه المجموعة");
-    const key = { remoteJid: jid, id: messageId, fromMe: Boolean(entry.fromMe), ...(entry.participant ? { participant: entry.participant } : {}) };
-    await sock.sendMessage(jid, { react: { text: emoji, key } });
-    try { CL().setReaction?.(uid, jid, messageId, { emoji, sender: "me", fromMe: true }); } catch { }
-    return { ok: true, jid, id: messageId, emoji, reactions: (() => { try { return CL().getMessage(uid, jid, messageId)?.reactions || []; } catch { return []; } })() };
+    const jid=chatJidOf(req.body?.jid),messageId=String(req.body?.id || '').trim(),emoji=String(req.body?.emoji || '').trim();
+    if(typeof req.body?.emoji!=='string')throw Error('اختر تفاعلاً أولاً');
+    const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const entry=CL().getMessage(uid,jid,messageId,scope);
+    if(!entry)throw new Error('الرسالة غير موجودة في سجل هذا الرقم');
+    const out=await DmSend.sendReaction({uid,jid,messageId,emoji,fromMe:Boolean(entry.fromMe),participant:entry.participant || null,
+      sock:context.socket,sourceNumberId,resolveSocket:()=>chatContext(uid,sourceNumberId,true).socket});
+    return {...out,jid,sourceNumberId,reactions:CL().getMessage(uid,jid,messageId,scope)?.reactions || []};
   }));
 
-  // ══════════ [EDIT v8.59.1] تعديل رسالة من الواجهة ══════════
-  // واتساب يقبل التعديل على الرسائل الصادرة؛ والمعدّلة تظهر بفوقها الجديد
-  // [PROFILE-PIC v8.60.0] إرسال تيليجرام متاح لكل مسارات المحادثة (كان معرّفاً أسفل الملف)
   const sendTelegramText = (uid, text) => TgSend.sendText(uid, text).catch(() => false);
   const sendTelegramPhoto = (uid, buf, caption) => (buf?.length ? TgSend.sendPhoto(uid, buf, caption).catch(() => false) : Promise.resolve(false));
-  // وتحتها القديم في نفس الفقاعة (لا رسالة ثانية).
   app.post("/api/wa/chat/edit", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
-    const messageId = String(req.body?.id || "").trim();
-    const text = String(req.body?.text || "").trim();
-    const entry = (() => { try { return CL().getMessage(uid, jid, messageId); } catch { return null; } })();
-    if (!entry) throw new Error("الرسالة غير موجودة في السجل");
-    const out = await DmSend.editMessage({
-      uid, jid, messageId, text,
-      fromMe: Boolean(entry.fromMe),
-      participant: entry.participant || null,
-      sock: chatKind(jid) === "direct" ? null : (CL().sockFor(uid, jid) || null),
-    });
-    return { ...out, jid, edited: true, originalText: (() => { try { return CL().getMessage(uid, jid, messageId)?.originalText || null; } catch { return null; } })() };
+    const jid=chatJidOf(req.body?.jid),messageId=String(req.body?.id || '').trim(),text=String(req.body?.text || '').trim();
+    const context=chatContext(uid,req.body?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const entry=CL().getMessage(uid,jid,messageId,scope);
+    if(!entry)throw new Error('الرسالة غير موجودة في سجل هذا الرقم');
+    const live=entry.fromMe?chatContext(uid,sourceNumberId,true):context;
+    const out=await DmSend.editMessage({uid,jid,messageId,text,fromMe:Boolean(entry.fromMe),participant:entry.participant || null,
+      sock:live.socket,sourceNumberId,resolveSocket:()=>chatContext(uid,sourceNumberId,true).socket,
+      validateScope:()=>Boolean(chatContext(uid,sourceNumberId,false))});
+    return {...out,jid,sourceNumberId,edited:true,originalText:CL().getMessage(uid,jid,messageId,scope)?.originalText || null};
   }));
 
   // ══════════ [v8.51.0] بطاقة العضو: بيانات + إجراءات ══════════
@@ -1470,23 +1410,25 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const id = String(req.query?.id || "").trim();
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    const sock = CL().sockFor(uid, jid);
-    if (!sock) throw new Error("واتساب غير متصل");
-    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: _memberGuard() });
+    const context=await chatGroupSocket(uid,jid,req.query?.sourceNumberId),sock=context.socket;
+    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: null });
+    if(chatContext(uid,context.numberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    card.sourceNumberId=context.numberId;card.guardIsolationPending=true;card.warnings=null;card.violations=null;card.kickedBefore=null;card.guardStats=null;
     // صورة البروفايل بمسار مستقل حتى تبقى البطاقة خفيفة وسريعة
-    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&v=${card.pictureId || ""}`;
+    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&sourceNumberId=${encodeURIComponent(context.numberId)}&v=${card.pictureId || ""}`;
     return card;
   }));
 
   app.get("/api/wa/chat/member/pic", guard(async (uid, req, res) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
-    const sock = CL().sockFor(uid, jid);
-    if (!sock) { res.status(404).json({ error: "واتساب غير متصل" }); return; }
+    if(!jid.endsWith('@g.us') || !id)throw Error('معرّف المجموعة أو العضو غير صالح');
+    const context=await chatGroupSocket(uid,jid,req.query?.sourceNumberId),sock=context.socket;
     const pic = await MemberCard.memberPicture(sock, jid, id);
+    if(chatContext(uid,context.numberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
     res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
-    res.setHeader("Cache-Control", "private, max-age=600");
+    res.setHeader("Cache-Control", "private, no-store");
     res.end(pic.buffer);
   }));
 
@@ -1496,12 +1438,14 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const action = String(req.body?.action || "").trim().toLowerCase();
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    const sock = CL().sockFor(uid, jid);
-    if (!sock) throw new Error("واتساب غير متصل");
-    const guard = _memberGuard();
+    const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId),sock=context.socket;
+    const guard = null;
+    const validateSocket=async()=>{const current=await chatGroupSocket(uid,jid,context.numberId);if(current.socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');};
     const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard });
+    await validateSocket();
 
     if (action === "kick" || action === "promote" || action === "demote") {
+      await validateSocket();
       const r = await MemberCard.memberAction({ uid, jid, id, action, sock, guard });
       const label = action === "kick" ? "تم الطرد" : action === "promote" ? "تم رفع العضو مشرفاً" : "تم تنزيل العضو من الإشراف";
       return { ok: true, action, message: label, card: { ...card, isAdmin: action === "promote" ? true : action === "demote" ? false : card.isAdmin } };
@@ -1509,12 +1453,13 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
 
     if (action === "to-telegram") {
       const buf = await MemberCard.pictureBuffer(sock, jid, id);
+      await validateSocket();
       const caption =
         `👤 *بطاقة عضو*\n` +
         `الاسم: ${card.name || "—"}\n` +
         `الرقم: +${card.number || "—"}\n` +
         `الحالة: ${card.isSuperAdmin ? "مالك المجموعة" : card.isAdmin ? "مشرف" : "عضو"}\n` +
-        `المخالفات: ${card.warnings || 0}${card.violations?.length ? ` (آخرها: ${card.violations[0].reason || card.violations[0].kind})` : ""}\n` +
+        `المخالفات: غير متاحة حتى اكتمال عزل الحماية\n` +
         (card.about ? `الوصف: ${card.about}\n` : "");
       let sent = false;
       try { sent = Boolean(await sendTelegramPhoto(uid, buf, caption)); } catch { sent = false; }
@@ -1524,12 +1469,12 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     }
 
     if (action === "copy-pic") {
-      const r = await MemberCard.copyProfilePicture({ jid, id, sock });
+      const r = await MemberCard.copyProfilePicture({ jid, id, sock, validateSocket });
       return { ok: true, action, message: `تم نسخ صورته إلى صورة البوت ✅ (${Math.round(r.bytes / 1024)} ك.ب)` };
     }
 
     if (action === "copy-name") {
-      const r = await MemberCard.copyProfileName({ jid, id, sock, card });
+      const r = await MemberCard.copyProfileName({ jid, id, sock, card, validateSocket });
       return { ok: true, action, message: `تم نسخ اسمه إلى اسم البوت: ${r.name} ✅` };
     }
 
@@ -1543,6 +1488,9 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     liveAttach();
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+    let context;try { context=chatContext(uid,req.query?.sourceNumberId,false); }
+    catch(e) { res.status(e.status || 400).json({error:e.message,code:e.code || null});return; }
+    const sourceNumberId=context.numberId;
     const jid = canonChatJid(req.query?.jid);
     if (!isChatJid(jid)) { res.status(400).json({ error: "اختر مجموعة أو محادثة أولاً" }); return; }
     const lastEventId = Number(req.headers?.["last-event-id"]) || 0;
@@ -1560,10 +1508,10 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const send = (obj, id) => {
       try { res.write((id ? "id: " + id + "\n" : "") + "data: " + JSON.stringify(obj) + "\n\n"); } catch { }
     };
-    const match = liveMatch(uid, jid);
+    const match = liveMatch(uid, jid, sourceNumberId);
     send({ type: "hello", jid, at: Date.now(), cursor: liveHub.seq });
     // ① إعادة ما فات قبل الالتحاق (بلا فجوة)
-    for (const event of liveCatch(uid, jid, cursor)) {
+    for (const event of liveCatch(uid, jid, sourceNumberId, cursor)) {
       send(event, event.seq);
       cursor = Math.max(cursor, Number(event.seq) || 0);
     }
@@ -1593,12 +1541,15 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     liveAttach();
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+    let context;try { context=chatContext(uid,req.query?.sourceNumberId,false); }
+    catch(e) { res.status(e.status || 400).json({error:e.message,code:e.code || null});return; }
+    const sourceNumberId=context.numberId;
     const jid = canonChatJid(req.query?.jid);
     if (!isChatJid(jid)) { res.status(400).json({ error: "اختر مجموعة أو محادثة أولاً" }); return; }
     const cursor = Number(req.query?.since) || 0;
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
-      const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid), timeoutMs });
+      const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid, sourceNumberId), timeoutMs });
       const events = out.events.filter((event) => ["message", "update", "ack", "receipt", "typing"].includes(event.kind)).map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {
@@ -1610,25 +1561,12 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   // يجيب على سؤال «لماذا لا تصل الرسائل/الترجمة؟» برقم لا بتخمين:
   // هل يوجد سجل تحت هذا المُعرّف؟ هل الإعدادات تحت نفس المفتاح؟ ما لغة الواردة؟
   app.get("/api/wa/chat/diag", guard(async (uid, req) => {
-    const jid = canonChatJid(req.query?.jid);
-    if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
-    const canonUid = (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return String(uid); } })();
-    let exists = false;
-    try { exists = Boolean(CL().chatExists?.(uid, jid)); } catch { }
-    const list = (() => { try { return CL().listMessages(uid, jid, 3); } catch { return []; } })();
-    const options = ChatOptions.getOptions(uid, jid);
-    return {
-      ok: true, jid,
-      requestUid: String(uid), canonUid,
-      ownerUid: (() => { try { return ownerUid(); } catch { return null; } })(),
-      canonFn: typeof globalThis.__UID_CANON__ === "function",
-      chatExists: exists,
-      lastMessages: list.map((row) => ({ id: row.id, fromMe: row.fromMe, text: String(row.text || "").slice(0, 40), translated: Boolean(row.translated) })),
-      incomingLanguage: ChatOptions.incomingLanguage(uid, jid),
-      outgoingLanguages: ChatOptions.outgoingLanguages(uid, jid),
-      options,
-      translateProvider: { maxText: 4000 },
-    };
+    const jid=chatJidOf(req.query?.jid),context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const list=CL().listMessages(uid,jid,3,scope),options=ChatOptions.getOptions(uid,jid,scope);
+    return {ok:true,jid,sourceNumberId,requestUid:String(uid),connected:context.connected,
+      chatExists:CL().chatExists(uid,jid,scope),
+      lastMessages:list.map(row=>({id:row.id,fromMe:row.fromMe,text:String(row.text || '').slice(0,40),translated:Boolean(row.translated)})),
+      incomingLanguage:ChatOptions.incomingLanguage(uid,jid,scope),outgoingLanguages:ChatOptions.outgoingLanguages(uid,jid,scope),options,translateProvider:{maxText:4000}};
   }));
 
   // ══════════ [TYPING v8.63.0] مؤشر الكتابة ══════════
@@ -1636,20 +1574,16 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   app.post("/api/wa/chat/typing", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
+    const {numberId:sourceNumberId,socket}=chatContext(uid,req.body?.sourceNumberId,true);
     const state = String(req.body?.state || "composing").toLowerCase() === "paused" ? "paused" : "composing";
-    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
-    let sock = chatKind(jid) === "direct" ? DmSend.resolveDirectSock(uid, jid) : CL().sockFor(uid, jid, phoneNumber);
-    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { } }
-    if (!sock) return { ok: false, state, error: "واتساب غير متصل" };
-    const out = await Typing.sendTyping({ uid, jid, sock, state });
+    const out = await Typing.sendTyping({ uid, jid, sock:socket, state, sourceNumberId });
     return { ok: out.ok !== false, state, skipped: Boolean(out.skipped), error: out.error || null };
   }));
-
-  // من يكتب الآن (يستخدمه العميل عند فتح المحادثة كشبكة أمان)
   app.get("/api/wa/chat/typing", guard(async (uid, req) => {
     const jid = canonChatJid(req.query?.jid);
     if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
-    return { ok: true, typing: Typing.typingIn(uid, jid) };
+    const {numberId:sourceNumberId}=chatContext(uid,req.query?.sourceNumberId,false);
+    return { ok: true, typing: Typing.typingIn(uid, jid, Date.now(), {sourceNumberId}) };
   }));
 
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
@@ -1661,43 +1595,31 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     if (!text) throw new Error("اكتب رسالة أولاً");
     // [CHATS v8.58.0] محادثة فردية: مسار إرسال مستقل ثم تسجيل فوري في السجل
     if (chatKind(jid) === "direct") {
-      const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
-      const out = await DmSend.sendDirectText({ uid, jid, text, quoted: quotedEntry?.raw || null });
-      const saved = out.id ? CL().getMessage(uid, jid, out.id) : null;
+      const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId;
+      const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, {sourceNumberId}) : null;
+      if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
+      const out = await DmSend.sendDirectText({ uid, jid, text, quoted: quotedEntry?.raw || null,
+        sourceNumberId, sock:context.socket, resolveSocket:()=>chatContext(uid,sourceNumberId,true).socket });
+      const saved = out.id ? CL().getMessage(uid, jid, out.id, {sourceNumberId}) : null;
       const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
       return {
         sent: true, jid, kind: "direct", quoted: Boolean(quotedEntry),
         message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
       };
     }
-    const info = CL().groupInfo(uid, jid);
-    const savedGroup = overviewGroupFor(uid, jid);
-    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
-    const out = await webSendGroupMessage(
-      uid,
-      jid,
-      text,
-      requestedPhone || info.phoneNumber || savedGroup?.phoneNumber || "",
-      {
-        quoted: quotedEntry?.raw || null,
-        chat: true,
-        preferredSock: CL().sockFor(uid, jid),
-      },
-    );
-    try {
-      CL().recordMessage(uid, jid, {
-        key: out?.key || { id: `local-${Date.now()}`, remoteJid: jid, fromMe: true },
-        message: { conversation: text },
-        messageTimestamp: Math.floor(Date.now() / 1000),
-        pushName: "أنت",
-      }, { sock: out?.sock || null, groupName: out?.groupName || savedGroup?.name || null });
-    } catch { }
-    const saved = out?.key?.id ? CL().getMessage(uid, jid, out.key.id) : null;
-    const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-    return {
-      sent: true, jid, quoted: Boolean(quotedEntry), phoneNumber: out.phoneNumber || null,
-      message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
-    };
+    const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const quotedEntry=replyTo?CL().getMessage(uid,jid,replyTo,scope):null;
+    if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
+    const out=await webSendGroupMessage(uid,jid,text,context.phone,{
+      quoted:quotedEntry?.raw || null,chat:true,expectedSocket:context.socket,
+      validateSelected:()=>chatContext(uid,sourceNumberId,true).socket,
+    });
+    CL().recordMessage(uid,jid,{key:out?.key || {id:`local-${Date.now()}`,remoteJid:jid,fromMe:true},
+      message:{conversation:text},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},
+      {sock:context.socket,groupName:out.groupName || null,sourceNumberId});
+    const saved=out?.key?.id?CL().getMessage(uid,jid,out.key.id,scope):null;
+    const pubSaved=saved?Object.fromEntries(Object.entries(saved).filter(([k])=>k!=='raw')):null;
+    return {sent:true,jid,sourceNumberId,quoted:Boolean(quotedEntry),phoneNumber:out.phoneNumber || null,message:pubSaved};
   }));
   // [v8.50.0] مُحلّل جسم خام للوسائط (في الرام فقط — لا قرص، حد 16MB)
   function expressRaw(req, res, next) {
@@ -1720,24 +1642,29 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     const caption = String(req.query?.caption || "").slice(0, 900);
     const replyTo = String(req.query?.replyTo || "").trim();
     const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
+    const fileName = (()=>{const value=String(req.headers["x-file-name"] || "");try{return decodeURIComponent(value).slice(0,180);}catch{return value.slice(0,180);}})();
     if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
     const buffer = req.body;
     if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
     if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
     // [CHATS v8.58.0] وسائط المحادثة الفردية
     if (chatKind(jid) === "direct") {
-      const out = await DmSend.sendDirectMedia({
-        uid, jid, buffer, kind,
-        caption,
-        fileName,
-        mime: String(req.headers["x-mime"] || ""),
+      const {numberId:sourceNumberId,socket}=chatContext(uid,req.query?.sourceNumberId,true);
+      const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, {sourceNumberId}) : null;
+      if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
+      const out = await DmSend.sendDirectMedia({ uid, jid, buffer, kind, caption, fileName,
+        mime: String(req.headers["x-mime"] || ""), sourceNumberId, sock:socket,
+        quoted:quotedEntry?.raw || null, resolveSocket:()=>chatContext(uid,sourceNumberId,true).socket,
       });
-      return { sent: true, jid, kind: "direct", id: out.id || null };
+      if(out.id)ChatMedia.putChatMedia(uid,sourceNumberId,jid,out.id,buffer);
+      return { sent: true, jid, sourceNumberId, kind: "direct", id: out.id || null };
     }
-    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
+    const context=chatContext(uid,req.query?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const selected = await webResolveGroupSocket(uid, jid, context.phone);
     const sock = selected.sock;
-    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
+    if(sock!==context.socket || chatContext(uid,sourceNumberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, scope) : null;
+    if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
     const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
     const mime = String(req.headers["x-mime"] || "").trim();
     const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
@@ -1752,10 +1679,11 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
         : isDocument
           ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
           : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
+    if(chatContext(uid,sourceNumberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     const out = await sock.sendMessage(jid, payload, quoted);
     const id = out?.key?.id || null;
     if (id) {
-      try { voRam.setMedia(jid, id, buffer, { kind: actualKind, mimetype: mime || null }); } catch {}
+      try { ChatMedia.putChatMedia(uid,sourceNumberId,jid,id,buffer); } catch {}
       try {
         const message = isVoice
           ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
@@ -1770,9 +1698,9 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
           message,
           messageTimestamp: Math.floor(Date.now() / 1000),
           pushName: "أنت",
-        }, { sock, groupName: selected.group?.name || null });
+        }, { sock, sourceNumberId, groupName: selected.group?.name || null });
       } catch {}
-      const saved = CL().getMessage(uid, jid, id);
+      const saved = CL().getMessage(uid, jid, id, scope);
       const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
       res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
       return;
@@ -1781,50 +1709,27 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   }));
 
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
-  async function fetchChatMedia(uid, jid, id) {
-    jid = canonChatJid(jid);
-    const entry = CL().getMessage(uid, jid, id);
-    if (!entry) return { error: "الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها" };
-    let buffer = voRam.getMedia(jid, id)?.buffer || null;
-    const canonUid = (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return String(uid); } })();
-    if (!buffer) {
-      for (const candidate of [...new Set([String(uid), canonUid])]) {
-        try { buffer = reactCopyStore.loadMedia(candidate, jid, id); } catch { }
-        if (buffer?.length) break;
-      }
+  async function fetchChatMedia(uid, jid, id, requestedSourceNumberId) {
+    jid=canonChatJid(jid);
+    const context=chatContext(uid,requestedSourceNumberId,false),sourceNumberId=context.numberId;
+    const entry=CL().getMessage(uid,jid,id,{sourceNumberId});
+    if(!entry)return {error:'الرسالة غير مسجلة في سجل هذا الرقم'};
+    let buffer=ChatMedia.getChatMedia(uid,sourceNumberId,jid,id);
+    if(!buffer && entry.raw?.message) {
+      const live=chatContext(uid,sourceNumberId,true);
+      const raw=entry.raw,cls=CL().classifyMessage(raw.message);
+      try { buffer=await reactCopyMod.downloadWithFallbacks(live.socket,null,{key:raw.key,message:raw.message,sourceJid:jid},cls?.node); } catch {}
+      if(chatContext(uid,sourceNumberId,true).socket!==live.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+      if(buffer?.length)ChatMedia.putChatMedia(uid,sourceNumberId,jid,id,buffer);
     }
-    if (!buffer) {
-      try {
-        const ram = voRam.getMessage(jid, id);
-        const entryRaw = entry.raw?.message
-          ? entry.raw
-          : null;
-        const entryClass = entryRaw ? CL().classifyMessage(entryRaw.message) : null;
-        const ramRaw = ram?.message
-          ? { key: ram.key || { id, remoteJid: jid }, message: ram.message }
-          : null;
-        // النسخة الموجودة في voRam قد تكون أغنى من stub سجل المحادثة؛
-        // نفضّلها عندما تحمل عقدة وسائط كاملة أو عندما لا تحمل النسخة الأولى شيئاً.
-        const raw = ramRaw && (!entryClass?.node || CL().classifyMessage(ramRaw.message)?.node)
-          ? ramRaw
-          : entryRaw;
-        if (raw) {
-          const cls = CL().classifyMessage(raw.message);
-          let sock = CL().sockFor(uid, jid);
-          if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, null)).sock; } catch { } }
-          buffer = await reactCopyMod.downloadWithFallbacks(sock, null, { key: raw.key, message: raw.message, sourceJid: jid }, cls?.node);
-          if (buffer?.length) voRam.setMedia(jid, id, buffer, { kind: entry.type, mimetype: entry.mimetype });
-        }
-      } catch { }
-    }
-    if (!buffer?.length) return { error: "تعذّر جلب الوسائط من واتساب — قد تكون انتهت أو لم تُنزَّل بعد", entry };
-    return { buffer, entry };
+    if(!buffer?.length)return {error:'تعذّر جلب الوسائط من واتساب — قد تكون انتهت أو لم تُنزَّل بعد',entry};
+    return {buffer,entry};
   }
 
   app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const id = String(req.query?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id);
+    const out = await fetchChatMedia(uid, jid, id, req.query?.sourceNumberId);
     if (out.error) { res.status(404).json({ error: out.error }); return; }
     const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
     res.setHeader("Content-Type", mime);
@@ -1837,7 +1742,7 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id);
+    const out = await fetchChatMedia(uid, jid, id, req.body?.sourceNumberId);
     if (out.error) throw new Error(out.error);
     const bridge = globalThis.__ALSMANU_TG__;
     if (!bridge?.sendMedia) throw new Error("جسر تيليجرام غير جاهز — أعد تشغيل البوت");
@@ -1849,19 +1754,14 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   }));
 
   // 🩺 فحص ذاتي: يُثبت هل الرسائل تُسجَّل فعلاً وهل الصنبور يعمل
-  app.get("/api/wa/chat/selftest", guard(async (uid) => {
-    const store = CL();
-    const chats = store.listChats(uid).slice(0, 10);
-    const first = chats[0];
-    return {
-      sameModule: Boolean(globalThis.__CHATLOG__),
-      chats: chats.map((c) => ({ jid: c.jid, name: c.name, count: c.count, lastTs: c.lastTs })),
-      totalMessages: chats.reduce((n, c) => n + (c.count || 0), 0),
-      sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
-      tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
-      live: (() => { try { liveAttach(); return { ...liveHub.snapshot(), attached: _liveAttached, canonUid: _liveCanonUid(uid), aliases: _liveOwnerIds() }; } catch { return null; } })(),
-      receipts: (() => { try { return Receipts.stats_(); } catch { return null; } })(),
-    };
+  app.get("/api/wa/chat/selftest", guard(async (uid,req) => {
+    const context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId},store=CL();
+    const chats=store.listChats(uid,scope).slice(0,10),first=chats[0];liveAttach();
+    return {sameModule:Boolean(globalThis.__CHATLOG__),sourceNumberId,connected:context.connected,
+      chats:chats.map(c=>({jid:c.jid,name:c.name,count:c.count,lastTs:c.lastTs})),
+      totalMessages:chats.reduce((n,c)=>n+(c.count || 0),0),
+      sample:first?store.listMessages(uid,first.jid,5,scope).map(m=>({id:m.id,type:m.type,viewOnce:m.viewOnce,text:String(m.text || '').slice(0,40),ts:m.ts})):[],
+      live:{attached:_liveAttached},tap:{installed:typeof globalThis.__WA_RAW_TAP__==='function'}};
   }));
 
   // ══════════ [CHATS v8.58.0] قسم «الشات»: كل من راسلك + إضافة برقم + اسم مخصّص ══════════
@@ -1870,192 +1770,102 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   const _chatPicCache = new Map(); // jid → { at, buffer, type }
   const CHAT_PIC_TTL = 10 * 60 * 1000;
 
-  app.get("/api/wa/chats", guard(async (uid) => {
-    const store = CL();
-    // [CHATS v8.59.0] مصدر «متصل» الحقيقي هو سجل أرقام forward.mjs، لا سجل
-    // المحادثة وحده (فارغ بعد إعادة التشغيل) ⇒ كانت النقطة الخضراء تكذب.
-    const liveSockets = await (async () => {
-      try {
-        const mod = await import("./lib/chat-sockets.mjs");
-        return await mod.forwardSockets(uid);
-      } catch { return []; }
-    })();
-    const hasLive = (jid) => {
-      try { if (DmSend.resolveDirectSock(uid, jid)) return true; } catch { }
-      return liveSockets.some((entry) => Boolean(entry?.sock?.sendMessage));
-    };
-    const chats = (() => { try { return store.listChats(uid) || []; } catch { return []; } })();
-    const book = Contacts.listContacts(uid);
-    const bookMap = new Map(book.map((entry) => [entry.jid, entry]));
-    const rows = [];
-    const seen = new Set();
+  const directJidNumber = (jid) => Contacts.isLidJid(jid) ? null : Contacts.numberFromJid(jid);
+  const directDisplay = (jid) => directJidNumber(jid) ? '+'+directJidNumber(jid) : String(jid);
+  app.get("/api/wa/chats", guard(async (uid, req) => {
+    const context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const store=CL(), chats=store.listChats(uid,scope), book=Contacts.listContacts(uid,scope);
+    const bookMap=new Map(book.map(entry=>[entry.jid,entry])),seen=new Set(),rows=[];
     for (const chat of chats) {
-      const jid = canonChatJid(chat?.jid);
-      // [CHATS v8.59.1] @lid معرّف فردي حقيقي — استبعاده كان يُخفي المرسلين
-      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) continue;
+      const jid=canonChatJid(chat?.jid);
+      if (!Contacts.isChatJid(jid)) continue;
       seen.add(jid);
-      const contact = bookMap.get(jid);
-      if (contact?.hidden) continue;
-      const last = (() => { try { return (store.listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
-      const number = Contacts.displayNumber(jid);
-      rows.push({
-        jid,
-        kind: "direct",
-        number,
-        isLid: /@lid$/i.test(jid),
-        name: contact?.name || last?.name || ("+" + number),
-        customName: contact?.name || null,
-        pushName: last?.name || null,
-        manual: Boolean(contact?.manual),
-        preview: last ? String(last.text || last.type || "") : "",
-        fromMe: Boolean(last?.fromMe),
-        lastTs: Number(last?.ts || chat?.lastTs || 0),
-        count: Number(chat?.count || 0),
-        hasLiveSocket: hasLive(jid),
-      });
+      const contact=bookMap.get(jid);
+      if(contact?.hidden)continue;
+      const last=store.listMessages(uid,jid,1,scope)[0] || null;
+      rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
+        name:contact?.name || last?.name || directDisplay(jid),customName:contact?.name || null,
+        pushName:last?.name || null,manual:Boolean(contact?.manual),preview:last?String(last.text || last.type || ''):'',
+        fromMe:Boolean(last?.fromMe),lastTs:Number(last?.ts || chat?.lastTs || 0),count:Number(chat?.count || 0),hasLiveSocket:context.connected});
     }
-    // جهات مضافة يدوياً بلا أي رسالة بعد
     for (const contact of book) {
-      const jid = String(contact?.jid || "");
-      if (seen.has(jid) || contact?.hidden) continue;
-      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) continue;
-      const number = Contacts.displayNumber(jid);
-      rows.push({
-        jid, kind: "direct", number,
-        name: contact.name || ("+" + number),
-        customName: contact.name || null, pushName: null, manual: true,
-        preview: "", fromMe: false, lastTs: 0, count: 0,
-        hasLiveSocket: hasLive(jid),
-      });
+      const jid=canonChatJid(contact?.jid);
+      if(seen.has(jid) || contact?.hidden || !Contacts.isChatJid(jid))continue;
+      rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),name:contact.name || directDisplay(jid),
+        customName:contact.name || null,pushName:null,manual:Boolean(contact.manual),preview:'',fromMe:false,lastTs:0,count:0,hasLiveSocket:context.connected});
     }
-    rows.sort((a, b) => Number(b.lastTs || 0) - Number(a.lastTs || 0));
-    return { ok: true, chats: rows, total: rows.length };
+    rows.sort((a,b)=>b.lastTs-a.lastTs);
+    return {ok:true,sourceNumberId,chats:rows,total:rows.length};
   }));
 
-  // إضافة شخص برقمه — يُنشئ محادثة فارغة قابلة للفتح والإرسال فوراً
   app.post("/api/wa/chats/add", parseJson, guard(async (uid, req) => {
-    const phone = String(req.body?.phone || "").trim();
-    const name = String(req.body?.name || "").trim();
-    // [CHATS v8.59.1] قبل الإضافة نتأكد أن الرقم على واتساب فعلاً ونطبّعه
-    // إلى صيغة واتساب (249… بلا + وبلا صفر). رقم غير مسجّل كان يُضاف كjid
-    // صامت لا يُرسل إليه شيء ⇒ «أضفت الرقم ولا يصير شي».
-    const verified = await (async () => {
-      const normalized = Contacts.normalizePhone(phone);
-      if (!/^\d{7,15}$/.test(normalized)) throw new Error("رقم غير صالح — اكتب الرقم مع رمز الدولة");
-      let sock = null;
-      try { sock = await DmSend.resolveDirectSockAsync(uid, `${normalized}@s.whatsapp.net`); } catch { sock = null; }
-      // بعض الأرقام تُرسل بصيغة @lid؛ نحاول التحقق من الاثنين
-      const candidates = [`${normalized}@s.whatsapp.net`];
-      if (typeof sock?.onWhatsApp === "function") {
-        try {
-          const rows = await sock.onWhatsApp(...candidates);
-          const hit = (rows || []).find((row) => row?.exists);
-          if (hit?.jid) return { jid: canonChatJid(hit.jid), verified: true };
-        } catch { }
-      }
+    const context=chatContext(uid,req.body?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const normalized=Contacts.normalizePhone(req.body?.phone);
+    if(!/^\d{7,15}$/.test(normalized))throw new Error("رقم غير صالح — اكتب الرقم مع رمز الدولة");
+    const name=String(req.body?.name || '').trim();
+    let jid=Contacts.jidForPhone(normalized),verified=false;
+    if(context.socket && typeof context.socket.onWhatsApp==='function') {
       try {
-        if (sock?.onWhatsApp) {
-          const rows = await sock.onWhatsApp(normalized);
-          const hit = (rows || []).find((row) => row?.exists);
-          if (hit?.jid) return { jid: canonChatJid(hit.jid), verified: true };
-        }
-      } catch { }
-      return { jid: candidates[0], verified: false };
-    })();
-    const contact = Contacts.upsertContact(uid, verified.jid, { name, manual: true, hidden: false });
-    const number = Contacts.displayNumber(contact.jid);
-    return {
-      ok: true,
-      verified: verified.verified,
-      message: verified.verified
-        ? "تمت الإضافة ✅"
-        : "أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة",
-      chat: {
-        jid: contact.jid, kind: "direct", number,
-        name: contact.name || ("+" + number),
-        customName: contact.name || null, pushName: null, manual: true,
-        preview: "", fromMe: false, lastTs: Date.now(), count: 0,
-        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, contact.jid)),
-      },
-    };
-  }));
-
-  // تغيير اسم الشخص/الجهة (اسم مخصّص يتقدّم على اسم واتساب)
-  app.post("/api/wa/chats/name", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
-    const name = String(req.body?.name || "").trim();
-    if (name.length > 60) throw new Error("الاسم أطول من 60 حرفاً");
-    const contact = Contacts.setName(uid, jid, name);
-    return { ok: true, jid, name: contact.name || null, number: Contacts.numberFromJid(jid) };
-  }));
-
-  // إخفاء محادثة من القائمة (لا يمسح الرسائل ولا يحجب الشخص)
-  app.post("/api/wa/chats/hide", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
-    const hidden = req.body?.hidden !== false;
-    Contacts.hideChat(uid, jid, hidden);
-    return { ok: true, jid, hidden };
-  }));
-
-  // ملف الشخص: الاسم، الرقم، الاسم المخصّص، وحالة توفّر الصورة
-  app.get("/api/wa/chats/profile", guard(async (uid, req) => {
-    const jid = canonChatJid(req.query?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
-    const contact = Contacts.getContact(uid, jid);
-    const last = (() => { try { return (CL().listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
-    const sock = DmSend.resolveDirectSock(uid, jid);
-    let about = null;
-    try {
-      if (sock?.fetchStatus) {
-        const status = await sock.fetchStatus(jid);
-        about = status?.status || null;
-      }
-    } catch { }
-    return {
-      ok: true, jid, kind: "direct",
-      number: Contacts.numberFromJid(jid),
-      name: contact?.name || last?.name || ("+" + Contacts.numberFromJid(jid)),
-      customName: contact?.name || null,
-      pushName: last?.name || null,
-      about,
-      manual: Boolean(contact?.manual),
-      hasLiveSocket: Boolean(sock),
-      pictureUrl: `/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&v=${Number(contact?.updatedAt || last?.ts || 0)}`,
-      totalMessages: (() => { try { return (CL().listMessages(uid, jid, 150) || []).length; } catch { return 0; } })(),
-    };
-  }));
-
-  // صورة بروفايل الشخص (تُجلب من واتساب وتُخدم من الخادم ⇒ تعمل داخل الويب آب)
-  // [CHATS v8.59.0] الصورة الفردية كانت تُخزَّن بمفتاح uid|jid وهذا صحيح، لكن
-  // تحميلها يتكرر عند كل فتح للقائمة. أضفنا also تحويل «الرقم» فقط ⇒ نفس المفتاح.
-  app.get("/api/wa/chats/pic", async (req, res) => {
-    try {
-      const uid = resolveUid(req);
-      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
-      const jid = canonChatJid(req.query?.jid);
-      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
-      const cacheKey = uid + "|" + jid;
-      const hit = _chatPicCache.get(cacheKey);
-      if (hit && Date.now() - hit.at < CHAT_PIC_TTL) {
-        res.setHeader("Content-Type", hit.type);
-        res.setHeader("Cache-Control", "private, max-age=600");
-        res.end(hit.buffer);
-        return;
-      }
-      const sock = DmSend.resolveDirectSock(uid, jid);
-      if (!sock) { res.status(404).json({ error: "واتساب غير متصل" }); return; }
-      const pic = await MemberCard.memberPicture(sock, jid, jid);
-      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
-      if (_chatPicCache.size > 200) _chatPicCache.clear();
-      _chatPicCache.set(cacheKey, { at: Date.now(), buffer: pic.buffer, type: pic.mimetype || "image/jpeg" });
-      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
-      res.setHeader("Cache-Control", "private, max-age=600");
-      res.end(pic.buffer);
-    } catch (error) {
-      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
+        const result=await context.socket.onWhatsApp(jid);
+        const hit=(result || []).find(row=>row?.exists && row?.jid);
+        if(hit && Contacts.isChatJid(canonChatJid(hit.jid))) { jid=canonChatJid(hit.jid);verified=true; }
+      } catch {}
     }
+    // Recheck ownership after async onWhatsApp; no use of an unrelated socket.
+    chatContext(uid,sourceNumberId,false);
+    const contact=Contacts.upsertContact(uid,jid,{name,manual:true,hidden:false},scope);
+    return {ok:true,verified,sourceNumberId,message:verified?'تمت الإضافة ✅':'أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة',
+      chat:{jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
+        name:contact.name || directDisplay(jid),customName:contact.name || null,pushName:null,manual:true,
+        preview:'',fromMe:false,lastTs:Date.now(),count:0,hasLiveSocket:context.connected}};
+  }));
+  app.post("/api/wa/chats/name", parseJson, guard(async (uid, req) => {
+    const jid=canonChatJid(req.body?.jid);
+    if(!Contacts.isChatJid(jid))throw new Error('معرّف المحادثة غير صالح');
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
+    const name=String(req.body?.name || '').trim();
+    if(name.length>60)throw new Error('الاسم أطول من 60 حرفاً');
+    const contact=Contacts.setName(uid,jid,name,{sourceNumberId});
+    return {ok:true,jid,sourceNumberId,name:contact.name || null,number:directJidNumber(jid)};
+  }));
+  app.post("/api/wa/chats/hide", parseJson, guard(async (uid, req) => {
+    const jid=canonChatJid(req.body?.jid);
+    if(!Contacts.isChatJid(jid))throw new Error('معرّف المحادثة غير صالح');
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
+    const hidden=req.body?.hidden !== false;
+    Contacts.hideChat(uid,jid,hidden,{sourceNumberId});
+    return {ok:true,jid,sourceNumberId,hidden};
+  }));
+  app.get("/api/wa/chats/profile", guard(async (uid, req) => {
+    const jid=canonChatJid(req.query?.jid);
+    if(!Contacts.isChatJid(jid))throw new Error('معرّف المحادثة غير صالح');
+    const context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const contact=Contacts.getContact(uid,jid,scope),list=CL().listMessages(uid,jid,150,scope),last=list.at(-1) || null;
+    let about=null;
+    try { if(context.socket?.fetchStatus)about=(await context.socket.fetchStatus(jid))?.status || null; } catch {}
+    chatContext(uid,sourceNumberId,false);
+    return {ok:true,jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
+      name:contact?.name || last?.name || directDisplay(jid),customName:contact?.name || null,pushName:last?.name || null,
+      about,manual:Boolean(contact?.manual),hasLiveSocket:context.connected,
+      pictureUrl:`/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(sourceNumberId)}&v=${Number(contact?.updatedAt || last?.ts || 0)}`,totalMessages:list.length};
+  }));
+  app.get("/api/wa/chats/pic", async (req,res) => {
+    try {
+      const uid=resolveUid(req);
+      if(!uid){res.status(401).json({error:'غير مصرح'});return;}
+      const jid=canonChatJid(req.query?.jid);
+      if(!Contacts.isChatJid(jid)){res.status(400).json({error:'معرّف غير صالح'});return;}
+      const context=chatContext(uid,req.query?.sourceNumberId,true),sourceNumberId=context.numberId;
+      const key=JSON.stringify([String(uid),sourceNumberId,context.phone,jid]);
+      const hit=_chatPicCache.get(key);
+      if(hit && Date.now()-hit.at<CHAT_PIC_TTL) {res.setHeader('Content-Type',hit.type);res.setHeader('Cache-Control','private, no-store');res.end(hit.buffer);return;}
+      const pic=await MemberCard.memberPicture(context.socket,jid,jid);
+      if(chatContext(uid,sourceNumberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر');
+      if(!pic?.buffer?.length){res.status(404).json({error:'لا توجد صورة'});return;}
+      if(_chatPicCache.size>200)_chatPicCache.clear();
+      _chatPicCache.set(key,{at:Date.now(),buffer:pic.buffer,type:pic.mimetype || 'image/jpeg'});
+      res.setHeader('Content-Type',pic.mimetype || 'image/jpeg');res.setHeader('Cache-Control','private, no-store');res.end(pic.buffer);
+    } catch(error) {res.status(error.status || 404).json({error:String(error.message || error)});}
   });
 
   // ══════════ [AUTO-JOIN v8.56.0] قسم الانضمام التلقائي: إعدادات + معالجة + سجل ══════════
@@ -2223,30 +2033,14 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
   });
 
   // [v8.53.0] تشخيص سجل المحادثة — يكشف فوراً إن كانت الرسائل تُخزَّن بمُعرّف آخر
-  app.get("/api/wa/chat/debug", guard(async (uid, req) => {
-    const jid = String(req.query?.jid || "").trim();
-    const CLx = CL();
-    const uids = CLx.listUids ? CLx.listUids() : [];
-    const perUid = uids.map((u) => ({
-      uid: String(u),
-      isOwner: String(u) === String(uid),
-      chats: CLx.listChats ? (CLx.listChats(u) || []).length : null,
-      messages: jid ? (CLx.listMessages(u, jid, 5) || []).length : null,
-      last: jid ? (CLx.listMessages(u, jid, 1)[0]?.text || null) : null,
-    }));
-    return {
-      ok: true,
-      jid: jid || null,
-      requestedUid: String(uid),
-      canonActive: typeof globalThis.__UID_CANON__ === "function",
-      canonOfRequest: (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return null; } })(),
-      ownerUid: globalThis.__OWNER_UID__ || null,
-      tapInstalled: typeof globalThis.__WA_RAW_TAP__ === "function",
-      uids: perUid,
-      hint: perUid.length === 0
-        ? "لا شيء مسجّل بعد — تأكد أن البوت متصل وأن رسالة وصلت بعد التشغيل"
-        : "إذا كانت الرسائل تحت uid مختلف عن requestedUid فالمشكلة توحيد المُعرّف",
-    };
+  app.get("/api/wa/chat/debug", guard(async (uid,req) => {
+    const context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const jid=canonChatJid(req.query?.jid || '');
+    if(jid && !isChatJid(jid))throw Error('معرّف المحادثة غير صالح');
+    const messages=jid?CL().listMessages(uid,jid,5,scope):[];
+    return {ok:true,jid:jid || null,requestedUid:String(uid),sourceNumberId,connected:context.connected,
+      chats:CL().listChats(uid,scope).length,messages:messages.length,last:messages.at(-1)?.text || null,
+      tapInstalled:typeof globalThis.__WA_RAW_TAP__==='function'};
   }));
 
   registerGroupWorldWebApp(app, parseJson, guard);

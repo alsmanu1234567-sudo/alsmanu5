@@ -88,9 +88,9 @@ test('مطابقة المُعرّف تتحمّل اختلاف مُعرّف ال�
   const same = makeSameBucket(canon, ['7428421245']);
 
   assert.equal(same('7428421245', '7428421245'), true);
-  assert.equal(same('7428421245:12@s.whatsapp.net', '7428421245'), true, 'مُعرّف سوكت يُوحَّد إلى المالك');
+  assert.equal(same('7428421245:12@s.whatsapp.net', '7428421245'), false, 'لا نربط معرف سوكت دون دليل ملكية');
   assert.equal(same(7428421245, '7428421245'), true, 'number مقابل string');
-  assert.equal(same('999', '7428421245'), true, 'كلاهما ينتمي لبكت المالك الواحد في هذا البوت');
+  assert.equal(same('999', '7428421245'), false, 'حسابان لا يُدمجان في بكت المالك');
 
   const strict = makeSameBucket((uid) => String(uid), []);
   assert.equal(strict('111', '222'), false, 'بلا مُعرّف مالك لا تُخلط الحسابات');
@@ -106,7 +106,7 @@ test('حدث لرسالة عضو يُسلَّم للمشترك رغم اختلا
 
   const pending = hub.wait({ after: 0, match, timeoutMs: 3000 });
   // البوت سجّل الرسالة بمُعرّف السوكت، والويب مشترك بمُعرّف تيليجرام
-  setTimeout(() => hub.push({ kind: 'message', uid: '7428421245:9@s.whatsapp.net', jid: JID, message: entry('member', 'رسالة عضو') }), 20);
+  setTimeout(() => hub.push({ kind: 'message', uid: '7428421245', jid: JID, message: entry('member', 'رسالة عضو') }), 20);
   const out = await pending;
   assert.equal(out.timedOut, false, 'كانت هذه هي الحالة التي تُسقِط رسائل الأعضاء بصمت');
   assert.equal(out.events[0].message.text, 'رسالة عضو');

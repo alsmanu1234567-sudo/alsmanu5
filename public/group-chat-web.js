@@ -14,19 +14,25 @@
   };
   const nowTime = () => { try { return new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 
+  const withScope = (path,source=state.sourceNumberId) => path+(path.includes('?')?'&':'?')+'sourceNumberId='+encodeURIComponent(source || '');
   async function api(path, body) {
-    const headers = { 'x-webapp-token': tokenOf() };
-    const init = body
-      ? { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }
-      : { headers };
-    const response = await fetch(path, init);
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json.error) throw Error(json.error || ('HTTP ' + response.status));
-    return json;
+    const scoped=(path.startsWith('/api/wa/chat/') && !path.startsWith('/api/wa/chat/numbers') && !path.startsWith('/api/wa/chat/languages')) || path.startsWith('/api/wa/chats/');
+    const epoch=state.scopeEpoch,sourceNumberId=state.sourceNumberId;
+    if(scoped && !sourceNumberId)throw Error('اختر رقم الإرسال أولاً');
+    if(scoped) { if(body)body={...body,sourceNumberId}; else path=withScope(path,sourceNumberId); }
+    const headers={ 'x-webapp-token': tokenOf() };
+    const init=body?{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)}:{headers};
+    const checkScope=()=>{if(scoped && (epoch!==state.scopeEpoch || sourceNumberId!==state.sourceNumberId)) {const e=Error('تغيّر الرقم أو المحادثة');e.code='CHAT_SCOPE_CHANGED';throw e;}};
+    try {
+      const response=await fetch(path,init),json=await response.json().catch(()=>({}));
+      checkScope();
+      if(!response.ok || json.error)throw Error(json.error || ('HTTP '+response.status));
+      return json;
+    } catch(error) {checkScope();throw error;}
   }
 
   const state = {
-    jid: '', name: '', phoneNumber: '', kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
+    jid: '', name: '', phoneNumber: '', sourceNumberId: '', scopeEpoch: 0, kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
@@ -408,7 +414,7 @@
   const KIND = { image: 'صورة', video: 'فيديو', audio: 'صوت', ptt: 'رسالة صوتية', sticker: 'ملصق', document: 'ملف', viewOnce: 'عرض مرة', 'view-once': 'عرض مرة', location: 'موقع', contact: 'جهة اتصال', text: 'نص' };
   const labelOf = (m) => KIND[m.type] || (m.type ? m.type : 'وسائط');
   function mediaUrl(message) {
-    const query = new URLSearchParams({ jid: message.jid || state.jid, id: message.id });
+    const query = new URLSearchParams({ jid: message.jid || state.jid, id: message.id, sourceNumberId: state.sourceNumberId });
     if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     if (tokenOf()) query.set('token', tokenOf());
     return '/api/wa/chat/media?' + query.toString();
@@ -798,7 +804,7 @@
         toast(lines.join('\n'));
       } else if (action === 'pic-download') {
         const url = '/api/wa/chat/profile/pic?jid=' + encodeURIComponent(state.jid) +
-          '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
+          '&sourceNumberId=' + encodeURIComponent(state.sourceNumberId) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
           (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
         const response = await fetch(url, { headers: { 'x-webapp-token': tokenOf() } });
         if (!response.ok) throw Error('لا توجد صورة بروفايل ظاهرة لهذا الحساب');
@@ -818,7 +824,7 @@
 
   function memberBody(card, id) {
     const face = card.pictureUrl
-      ? `<img src="${esc(card.pictureUrl)}" alt="">`
+      ? `<img src="${esc(card.pictureUrl + (card.pictureUrl.includes('?')?'&':'?') + 'token=' + encodeURIComponent(tokenOf()))}" alt="">`
       : '<span>☠</span>';
     const badge = (text, cls) => `<span class="hm-badge ${cls || ''}">${esc(text)}</span>`;
     const badges = [
@@ -828,7 +834,7 @@
       card.warnings ? badge('⚠ ' + card.warnings + ' تحذير', 'bad') : '',
     ].filter(Boolean).join('');
     const number = card.number ? '+' + card.number : (card.id || id || '—');
-    const violations = (card.violations || []).length
+    const violations = card.guardIsolationPending ? '<div class="hm-empty">سجل الحماية غير متاح حتى اكتمال عزل الرقم</div>' : (card.violations || []).length
       ? card.violations.map((v) => `<div class="hm-vio"><b>${esc(VIO[v.kind] || v.kind || 'حدث')}</b><div style="flex:1">${esc(v.reason || v.text || '—')}</div><span>${esc(fmtDate(v.at))}</span></div>`).join('')
       : '<div class="hm-empty">لا سجل مخالفات — الملف نظيف ✔</div>';
     return `
@@ -870,7 +876,7 @@
   async function openGroupProfile() {
     if (!state.jid) return;
     if (state.kind === 'direct') {
-      if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid);
+      if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid,state.sourceNumberId);
       return;
     }
     state.groupProfileRequest = (state.groupProfileRequest || 0) + 1;
@@ -1036,13 +1042,13 @@
 
   function groupProfileBody(profile) {
     const name = profile.name || state.name || 'المجموعة';
-    const picture = `/api/wa/chat/group/pic?jid=${encodeURIComponent(state.jid)}&token=${encodeURIComponent(tokenOf())}&v=${Date.now()}`;
+    const picture = `/api/wa/chat/group/pic?jid=${encodeURIComponent(state.jid)}&sourceNumberId=${encodeURIComponent(state.sourceNumberId)}&token=${encodeURIComponent(tokenOf())}&v=${Date.now()}`;
     const admins = (profile.members || []).filter((m) => m.isAdmin).slice(0, 12);
     const badge = (text, cls) => `<span class="hm-badge ${cls || ''}">${esc(text)}</span>`;
     const memberRows = (profile.members || []).slice(0, 60).map((member) => `
       <div class="hm-kv" data-member-id="${esc(member.id)}" style="cursor:pointer">
-        <b>${esc(member.name || ('+' + member.number))}</b>
-        <span>${member.isSuperAdmin ? '👑' : member.isAdmin ? '🛡' : '+' + esc(member.number)}</span>
+        <b>${esc(member.name || (member.number ? '+' + member.number : member.id))}</b>
+        <span>${member.isSuperAdmin ? '👑' : member.isAdmin ? '🛡' : (member.number ? '+' + esc(member.number) : esc(member.id))}</span>
       </div>`).join('') || '<div class="hm-empty">لا أعضاء ظاهرين</div>';
     return `
       <div class="hm-hero">
@@ -1061,6 +1067,7 @@
         ${toggleRow('locked', 'تعديل معلومات المجموعة', 'المشرفون فقط يعدّلون الاسم والوصف', profile.locked)}
         ${toggleRow('approvalMode', 'قبول الأعضاء الجدد', 'يتطلب موافقة مشرف', profile.approvalMode)}
       </div>
+      ${profile.guardIsolationPending ? '<div class="hm-sec">إعدادات الحماية لم تُعزل للرقم بعد ولا يمكن تعديلها من هنا.</div>' : ''}
       ${profile.guard ? `<div class="hm-sec"><h4><span>◇ GUARD</span><span>الحماية</span></h4>
         ${toggleRow('guard.enabled', 'حماية المجموعة', 'الحذف/التحذير/الطرد الآلي', profile.guard.enabled)}
         ${toggleRow('guard.linkGuard', 'منع الروابط', 'حذف روابط واتساب والدعوات', profile.guard.linkGuard)}
@@ -1071,7 +1078,7 @@
         <div class="hm-kv"><b>مطرودون مسجّلون</b><span>${esc(profile.guard.kicked || 0)}</span></div>
       </div>` : ''}
       <div class="hm-sec"><h4><span>◇ ADMINS</span><span>${admins.length}</span></h4>
-        ${admins.map((m) => `<div class="hm-kv" data-member-id="${esc(m.id)}" style="cursor:pointer"><b>${esc(m.name || ('+' + m.number))}</b><span>${m.isSuperAdmin ? '👑 مالك' : '🛡 مشرف'}</span></div>`).join('') || '<div class="hm-empty">لا مشرفين ظاهرين</div>'}
+        ${admins.map((m) => `<div class="hm-kv" data-member-id="${esc(m.id)}" style="cursor:pointer"><b>${esc(m.name || (m.number ? '+' + m.number : m.id))}</b><span>${m.isSuperAdmin ? '👑 مالك' : '🛡 مشرف'}</span></div>`).join('') || '<div class="hm-empty">لا مشرفين ظاهرين</div>'}
       </div>
       <div class="hm-sec"><h4><span>◇ MEMBERS</span><span>${esc(profile.memberCount || 0)}</span></h4>${memberRows}</div>
       ${profile.inviteLink ? `<div class="hm-sec"><h4><span>◇ INVITE</span><span>رابط الدعوة</span></h4><div class="hm-about" style="direction:ltr;text-align:left">${esc(profile.inviteLink)}</div></div>` : ''}
@@ -1126,7 +1133,7 @@
     if (action === 'pic-download') {
       try {
         const url = '/api/wa/chat/profile/pic?jid=' + encodeURIComponent(state.jid) +
-          '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
+          '&sourceNumberId=' + encodeURIComponent(state.sourceNumberId) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
           (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
         const response = await fetch(url, { headers: { 'x-webapp-token': tokenOf() } });
         if (!response.ok) throw Error('لا توجد صورة بروفايل ظاهرة');
@@ -1152,6 +1159,7 @@
     }
     if (action === 'refresh') { closeGroupSheet(); openGroupProfile(); return; }
     if (action === 'guard-open') {
+      if(profile?.guardIsolationPending){sheetMsg('الحماية لم تُعزل للرقم بعد', 'err', 'hck-group-msg');return;}
       closeGroupSheet();
       if (window.GroupGuardUI && window.GroupGuardUI.openFor) window.GroupGuardUI.openFor(state.jid);
       else toast('إعدادات الحماية الكاملة في تبويب المجموعات');
@@ -1184,7 +1192,7 @@
   async function openMemberSheet(message) {
     // [CHATS v8.58.0] في المحادثة الفردية تُفتح بطاقة الشخص (اسم/بروفايل/تنزيل/إخفاء)
     if (state.kind === 'direct') {
-      if (window.ChatsUI && window.ChatsUI.openSettings) { window.ChatsUI.openSettings(state.jid); return; }
+      if (window.ChatsUI && window.ChatsUI.openSettings) { window.ChatsUI.openSettings(state.jid,state.sourceNumberId); return; }
       return;
     }
     if (!message) return;
@@ -1346,7 +1354,7 @@
         // [FAST v8.59.0] الرسائل التي ظهرت توّاً فقط (لا وميض للقائمة)
         noteNewMessages(incoming);
       }
-    } catch { setState('سجل فقط', 'bad'); }
+    } catch (error) { if(error?.code!=='CHAT_SCOPE_CHANGED')setState('سجل فقط', 'bad'); }
   }
 
   async function longPollLoop(generation) {
@@ -1373,7 +1381,7 @@
         if (!events.length && Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
         if (events.length) markLive();
       }
-    } finally { state.lpBusy = false; }
+    } finally { if(generation===state.streamGeneration)state.lpBusy = false; }
   }
   function startLongPoll() {
     if (state.lpBusy || !state.jid) return;
@@ -1403,7 +1411,7 @@
     if (!state.jid) return;
     closeStream(false);
     const generation = state.streamGeneration;
-    const query = new URLSearchParams({ jid: state.jid, retry: '600' });
+    const query = new URLSearchParams({ jid: state.jid, sourceNumberId: state.sourceNumberId, retry: '600' });
     if (state.cursor) query.set('since', String(state.cursor));
     if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     if (tokenOf()) query.set('token', tokenOf());
@@ -1419,6 +1427,7 @@
       catchUp();
     };
     source.onmessage = (event) => {
+      if (generation !== state.streamGeneration) return;
       let data = null;
       try { data = JSON.parse(event.data); } catch { return; }
       markLive();
@@ -1466,6 +1475,7 @@
   /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
   async function load(force) {
     if (!state.jid || state.loading) return;
+    const epoch=state.scopeEpoch;
     state.loading = true;
     if (!state.messages.length) {
       const body = el('hck-body');
@@ -1488,11 +1498,12 @@
       render(mergeLists(live, out.messages || []), Boolean(live.length && !force));
       if (out.group?.connected === false) { setState('غير متصل', 'bad'); setNote('⚠️ المجموعة محفوظة لكن الرقم غير متصل', 'warn'); }
     } catch (error) {
+      if(error?.code==='CHAT_SCOPE_CHANGED')return;
       const body = el('hck-body');
       if (body) body.innerHTML = `<div class="hck-empty"><b>⚠ فشل التحميل</b>${esc(error.message)}<br><br><button class="hck-send" id="hck-retry">إعادة المحاولة</button></div>`;
       el('hck-retry')?.addEventListener('click', () => load(true));
       setState('فشل', 'bad'); setNote('❌ ' + error.message, 'err');
-    } finally { state.loading = false; }
+    } finally { if(epoch===state.scopeEpoch)state.loading = false; }
   }
 
   function setReply(reply) {
@@ -1508,6 +1519,7 @@
 
   async function send() {
     if (state.sending || !state.jid) return;
+    const epoch=state.scopeEpoch;
     const input = el('hck-in');
     const text = (input?.value || '').trim();
     if (!text) return;
@@ -1533,6 +1545,7 @@
       setNote('🟢 أُرسلت — بانتظار الإيصال', 'ok');
       setTimeout(() => catchUp(), 900);
     } catch (error) {
+      if(error?.code==='CHAT_SCOPE_CHANGED')return;
       const index = state.messages.findIndex((m) => m.id === tempId);
       if (index >= 0) state.messages.splice(index, 1);
       state.pending.delete(tempId);
@@ -1540,8 +1553,7 @@
       toast('تعذّر الإرسال: ' + error.message);
       setNote('❌ ' + error.message, 'err');
     } finally {
-      state.sending = false;
-      if (button) button.disabled = false;
+      if(epoch===state.scopeEpoch){state.sending = false;if (button) button.disabled = false;}
     }
   }
 
@@ -1566,30 +1578,36 @@
     return 'document';
   }
   async function uploadBlob(blob, kind, name) {
+    const epoch=state.scopeEpoch,source=state.sourceNumberId,replyId=state.reply?.id || '';
+    if(!source || !state.jid)throw Error('اختر رقم المحادثة أولاً');
     try {
       setNote('⏳ جارٍ الإرسال…', 'warn');
-      const query = new URLSearchParams({ jid: state.jid, kind, phoneNumber: state.phoneNumber || '', caption: name || '' });
+      const query = new URLSearchParams({ jid: state.jid, sourceNumberId: state.sourceNumberId, kind, phoneNumber: state.phoneNumber || '', caption: name || '', replyTo:replyId });
       if (tokenOf()) query.set('token', tokenOf());
       const response = await fetch('/api/wa/chat/send-media?' + query.toString(), {
         method: 'POST',
-        headers: { 'x-webapp-token': tokenOf(), 'content-type': blob.type || 'application/octet-stream' },
+        headers: { 'x-webapp-token': tokenOf(), 'content-type': blob.type || 'application/octet-stream', 'x-mime':blob.type || 'application/octet-stream', 'x-file-name':encodeURIComponent(name || '') },
         body: blob,
       });
       const json = await response.json().catch(() => ({}));
+      if(epoch!==state.scopeEpoch || source!==state.sourceNumberId)return;
       if (!response.ok || json.error) throw Error(json.error || 'HTTP ' + response.status);
+      if(replyId && state.reply?.id===replyId)setReply(null);
       setNote('🟢 أُرسل الوسيط', 'ok');
       setTimeout(() => catchUp(), 700);
-    } catch (error) { setNote('❌ ' + error.message, 'err'); toast(error.message); }
+    } catch (error) { if(epoch===state.scopeEpoch){setNote('❌ ' + error.message, 'err');toast(error.message);} }
   }
   async function uploadFile(file) {
     if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return; }
     await uploadBlob(file, kindOfFile(file), file.name || 'ملف');
   }
   async function recordVoice(button) {
+    const epoch=state.scopeEpoch;
     if (state.rec) { try { state.rec.stop(); } catch { } return; }
     if (!navigator?.mediaDevices?.getUserMedia) { toast('التسجيل غير مدعوم في هذا المتصفح'); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if(epoch!==state.scopeEpoch){stream.getTracks().forEach(t=>t.stop());return;}
       const types = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
       const mime = types.find((t) => { try { return window.MediaRecorder?.isTypeSupported?.(t); } catch { return false; } }) || '';
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -1600,6 +1618,7 @@
         if (button) { button.textContent = '🎤'; button.classList.remove('rec'); }
         state.rec = null;
         const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+        if(epoch!==state.scopeEpoch){toast('لم يُرسل التسجيل لأن المحادثة تغيّرت');return;}
         if (blob.size < 900) { toast('التسجيل قصير جداً'); return; }
         await uploadBlob(blob, 'ptt', 'رسالة صوتية');
       };
@@ -1624,7 +1643,7 @@
         lines.push('uid: ' + result.live.canonUid + ' aliases: ' + (result.live.aliases || []).join(','));
       }
       if (result.receipts) lines.push('receipts: status=' + result.receipts.statusUpdates + ' member=' + result.receipts.receipts + ' entries=' + result.receipts.entries);
-      if (result.tap) lines.push('tap: ' + (result.tap.tapInstalled ? 'OK' : 'OFF') + ' notify=' + result.tap.types.notify + ' append=' + result.tap.types.append);
+      if (result.tap) lines.push('tap: ' + (result.tap.installed ? 'OK' : 'OFF'));
     }
     const body = el('hck-body');
     if (body) body.innerHTML = `<pre style="direction:ltr;text-align:left;white-space:pre-wrap;line-height:1.8;color:#ffb3bd;background:#08050a;border:1px solid #ff203844;border-radius:10px;padding:13px;font:11.5px ui-monospace,monospace">${esc(lines.join('\n'))}</pre>`;
@@ -1677,11 +1696,11 @@
     // [GROUP-PROFILE v8.59.0] الضغط على الاسم أو على الصورة فوق «الهيك» يفتح
     // بروفايل المجموعة وخياراتها (وفي الفردي يفتح إعدادات الشخص).
     el('hck-title').onclick = () => {
-      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); }
+      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid,state.sourceNumberId); }
       else openGroupProfile();
     };
     el('hck-av').onclick = () => {
-      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); }
+      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid,state.sourceNumberId); }
       else openGroupProfile();
     };
     el('hck-reload').onclick = () => load(true);
@@ -1730,37 +1749,62 @@
     const avatar = el('hck-av');
     if (!avatar) return;
     const jid = state.jid;
-    const key = (isDirect ? 'dm:' : 'group:') + jid;
+    const sourceNumberId=state.sourceNumberId,epoch=state.scopeEpoch;
+    const key = (isDirect ? 'dm:' : 'group:') + sourceNumberId + ':' + jid;
     if (state.avatarKey === key) return;
     state.avatarKey = key;
     avatar.textContent = '☠';
     const pic = (isDirect ? '/api/wa/chats/pic?jid=' : '/api/wa/chat/group/pic?jid=') + encodeURIComponent(jid) +
-      '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
+      '&sourceNumberId=' + encodeURIComponent(sourceNumberId) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
     if (typeof Image !== 'function') return;
     const image = new Image();
     image.alt = 'بروفايل';
-    image.onload = () => { try { if (state.jid === jid) { avatar.textContent = ''; avatar.appendChild(image); } } catch { } };
-    image.onerror = () => { try { if (state.jid === jid) avatar.textContent = '☠'; } catch { } };
+    image.onload = () => { try { if (state.jid === jid && state.scopeEpoch===epoch) { avatar.textContent = ''; avatar.appendChild(image); } } catch { } };
+    image.onerror = () => { try { if (state.jid === jid && state.scopeEpoch===epoch) avatar.textContent = '☠'; } catch { } };
     image.src = pic;
+  }
+
+  let pickerGeneration=0;
+  async function chooseSourceAndOpen(options) {
+    try {
+      close();const request=++pickerGeneration;
+      const result=await api('/api/wa/chat/numbers');
+      if(request!==pickerGeneration)return;
+      const existing=document.getElementById('hck-source-picker');existing?.remove?.();
+      const overlay=document.createElement('div');overlay.id='hck-source-picker';
+      overlay.style.cssText='position:fixed;inset:0;z-index:10080;background:#000c;display:flex;align-items:center;justify-content:center;padding:20px;direction:rtl';
+      const choices=(result.numbers || []).map(n=>`<button data-source="${esc(n.id)}" style="display:block;width:100%;padding:12px;margin:6px 0">${esc(n.label || n.number)} · ${n.connected?'متصل':'غير متصل'}</button>`).join('');
+      overlay.innerHTML=`<div style="background:#160912;color:white;padding:18px;border-radius:14px;max-width:420px;width:100%"><b>اختر رقمك لفتح المحادثة</b>${choices || '<p>لا توجد أرقام محفوظة صالحة</p>'}<button data-cancel style="padding:10px">إلغاء</button></div>`;
+      document.body.appendChild(overlay);
+      overlay.querySelector('[data-cancel]')?.addEventListener('click',()=>overlay.remove());
+      overlay.querySelectorAll('[data-source]').forEach(button=>button.addEventListener('click',()=>{const id=button.dataset.source;overlay.remove();open({...options,sourceNumberId:id});}));
+    } catch(error){toast('تعذّر تحميل أرقام الشات: '+error.message);}
   }
 
   function open(first = {}, nameArg, phoneArg) {
     // [GROUP-CHAT-CONTRACT] يقبل {jid,name,phoneNumber} والشكل الموضعي القديم
     const options = (first && typeof first === 'object') ? first : { jid: first, name: nameArg, phoneNumber: phoneArg };
-    const { jid, name, phoneNumber } = options;
+    const { jid, name, phoneNumber, sourceNumberId } = options;
     const rawJid = String(jid || '');
-    // [CHATS v8.59.1] @lid = محادثة فردية أيضاً (شكل شائع للمرسلين الجدد)
     const isDirect = /@s\.whatsapp\.net$/i.test(rawJid) || /@lid$/i.test(rawJid);
     if (!isDirect && !rawJid.endsWith('@g.us')) return;
+    if(state.jid && (el('hck-in')?.value?.trim() || state.rec) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
+    if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
+    pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
+    closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
     state.jid = String(jid);
     state.kind = isDirect ? 'direct' : 'group';
     state.name = String(name || jid);
-    state.phoneNumber = String(phoneNumber || '');
+    state.sourceNumberId=String(sourceNumberId);
+    state.phoneNumber = ''; // only the server-verified source may populate this
     state.messages = [];
-    state.receipts = {};
+    state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
+    setReply(null);closeReactionSheet();
+    const oldInput=el('hck-in');if(oldInput)oldInput.value='';
+    const sendButton=el('hck-send');if(sendButton)sendButton.disabled=false;
     state.filter = '';
     state.cursor = 0;
     state.lastEventAt = Date.now();
@@ -1768,8 +1812,8 @@
     const title = q('#hck-title b');
     if (title) title.textContent = state.name || 'المحادثة';
     const sub = el('hck-sub');
-    const number = String(state.jid).split('@')[0] || '';
-    if (sub) sub.textContent = (isDirect ? '// DM · +' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
+    const number = /@lid$/i.test(state.jid) ? state.jid : '+' + (String(state.jid).split('@')[0] || '');
+    if (sub) sub.textContent = (isDirect ? '// DM · ' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
     paintAvatar(isDirect);
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
@@ -1786,6 +1830,7 @@
   }
 
   function close() {
+    pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
     el('hck-bg')?.remove?.();
     closeMemberSheet();
@@ -1794,7 +1839,8 @@
     state.lpBusy = false;
     try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
     state.rec = null;
-    state.jid = '';
+    state.scopeEpoch+=1;
+    state.jid = '';state.sourceNumberId='';
     state.kind = 'group';
     state.messages = [];
     state.pending.clear();

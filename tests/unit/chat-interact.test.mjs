@@ -233,7 +233,8 @@ test("مسارات التفاعل وبروفايل المجموعة موجودة
     '"/api/wa/chat/group/pic"',
     '"/api/wa/chat/group/action"',
   ]) assert.ok(webapp.includes(route), "مسار ناقص: " + route);
-  assert.match(webapp, /sock\.sendMessage\(jid, \{ react: \{ text: emoji, key \} \}\)/);
+  assert.match(webapp, /DmSend\.sendReaction/);
+  assert.match(webapp, /sourceNumberId,resolveSocket/);
   assert.match(webapp, /DmSend\.sendReaction/);
   assert.match(webapp, /GroupProfile\.groupProfile/);
   assert.match(webapp, /GroupProfile\.groupAction/);
@@ -315,10 +316,10 @@ test("قسم الشات يقبل معرّفات @lid (المرسلون الذي�
   assert.equal(Contacts.isLidJid("123456789012345@lid"), true);
   assert.equal(Contacts.isLidJid("249912345678@s.whatsapp.net"), false);
   assert.equal(Contacts.isChatJid("123456789012345@lid"), true, "@lid محادثة فردية صالحة");
-  assert.equal(Contacts.displayNumber("123456789012345@lid"), "123456789012345");
+  assert.equal(Contacts.displayNumber("123456789012345@lid"), null);
   // القائمة كانت تستبعد @lid نهائياً
-  assert.match(webapp, /@lid\$\/i\.test\(jid\)\) continue/);
-  assert.match(webapp, /Contacts\.displayNumber\(jid\)/);
+  assert.match(webapp, /Contacts\.isChatJid\(jid\)/);
+  assert.match(webapp, /Contacts\.isLidJid\(jid\)/);
   assert.match(groupUi, /@lid\$\/i\.test\(rawJid\)/);
 });
 

@@ -9,6 +9,7 @@
 
 import { EventEmitter } from "node:events";
 import { unwrapViewOnce, mediaKindOf } from "./view-once.mjs";
+import {verifiedSocketPhone} from "../../services/whatsapp-number-context.mjs";
 
 // [v8.50.0] بثّ لحظي: كل رسالة/حالة تُنشر هنا ليصلها الويب آب عبر SSE
 // بدل تحديث كل ٤ ثوانٍ (كان سبب تأخّر ظهور الرسائل).
@@ -22,22 +23,17 @@ export const CHAT_LOG_LIMITS = {
   ttlMs: 12 * 60 * 60 * 1000,
 };
 
-const _chats = new Map(); // uid -> Map(jid -> { name, number, sock, msgs: [] })
+// uid -> source number id -> jid. The legacy sentinel is separate and is
+// never inferred as belonging to an owned number.
+const _chats = new Map();
+const LEGACY_SCOPE=Symbol('unassigned');
 
-// [v8.53.0] توحيد مُعرّف المستخدم — سبب «الرسائل ما تجي في الويب آب»:
-// كان السجل يُكتب بمُعرّف البوت الداخلي (userId) ويُقرأ بمُعرّف تيليجرام
-// (ownerUid) ⇒ مجلدان مختلفان: رسائلك تظهر (تُكتب من مسار الإرسال) ورسائل
-// الناس لا. الآن كل الكتابة/القراءة تمرّ عبر مُعرّف واحد.
+// Telegram uid must be supplied by the authenticated runtime; no global
+// owner alias may merge data for distinct accounts.
 function canonUid(uid) {
-  const raw = String(uid || "").trim();
-  try {
-    const f = globalThis.__UID_CANON__;
-    if (typeof f === "function") {
-      const out = String(f(raw) || raw).trim();
-      if (out) return out;
-    }
-  } catch { }
-  return raw;
+  // The caller must already supply the authenticated Telegram owner. Never map
+  // unknown owners to a developer account: that merges different users' logs.
+  return String(uid || "").trim();
 }
 
 // WhatsApp قد يعيد نفس المحادثة بصيغة مختلفة بين الأحداث (أو يضيف
@@ -64,11 +60,16 @@ function canonJid(jid) {
   return raw;
 }
 
-function bucket(uid) {
+function bucket(uid, sourceNumberId = null) {
   const key = canonUid(uid);
-  let m = _chats.get(key);
-  if (!m) { m = new Map(); _chats.set(key, m); }
-  return m;
+  if (!key) throw new Error('owner required');
+  if (sourceNumberId != null && (typeof sourceNumberId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sourceNumberId))) throw new Error('invalid number id');
+  const scope=sourceNumberId == null ? LEGACY_SCOPE : sourceNumberId;
+  let scopes = _chats.get(key);
+  if (!scopes) { scopes = new Map(); _chats.set(key,scopes); }
+  let chats=scopes.get(scope);
+  if (!chats) { chats=new Map();scopes.set(scope,chats); }
+  return chats;
 }
 
 function prune(map) {
@@ -381,10 +382,10 @@ function applyProtocolNode(chat, node) {
   return null;
 }
 
-function emitEntryUpdate(uid, jid, entry) {
+function emitEntryUpdate(uid, jid, entry, sourceNumberId = null) {
   try {
     const { raw: _r, ...pub } = entry;
-    chatEvents.emit("entry", { uid: canonUid(uid), jid, entry: { ...pub, time: fmtTime(pub.ts || 0), updated: true } });
+    chatEvents.emit("entry", { uid: canonUid(uid), sourceNumberId, jid, entry: { ...pub, time: fmtTime(pub.ts || 0), updated: true } });
   } catch { }
 }
 
@@ -455,11 +456,11 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
  * يقبل أيضاً event stub بلا `message` إذا كان لديه key.id؛ فهذا دليل أن البوت
  * رأى الرسالة، ويمنع /copy_g من تحويل «stub مُستلم» إلى «not-seen» كاذب.
  */
-export function recordMessage(uid, jid, msg, { sock = null, groupName = null } = {}) {
+export function recordMessage(uid, jid, msg, { sock = null, groupName = null, sourceNumberId = null } = {}) {
   try {
     const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
     if (!uid || !chatJid || !msg?.key?.id) return false;
-    const map = bucket(uid);
+    const map = bucket(uid, sourceNumberId);
     let chat = map.get(chatJid);
     // [CHAT-INTERACT v8.59.0] التفاعل والحذف-لدي ليسا رسائل جديدة: يُطبَّقان على
     // رسالة صاحبها داخل المحادثة نفسها. قبل هذا كان كل تفاعل/حذف يُنشئ فقاعة
@@ -468,7 +469,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     const protocol = applyProtocolNode(chat, rawMessage);
     if (protocol) {
       const target = (chat.msgs || []).find((x) => x.id === protocol.id);
-      if (target) emitEntryUpdate(uid, chatJid, target);
+      if (target) emitEntryUpdate(uid, chatJid, target, sourceNumberId);
       return true;
     }
     if (!chat && (reactionNodeOf(rawMessage) || revocationOf(rawMessage))) return false;
@@ -482,8 +483,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
       // [CHATS v8.59.0] تعدد الأرقام: كل رقم يبقى محفوظاً بسوكته الخاص حتى
       // يردّ على المجموعة/الشخص من نفس الرقم الذي وصلت منه الرسالة.
       try {
-        const sid = sock?.user?.id || "";
-        const num = String(sid).split(":")[0].split("@")[0];
+        const num = verifiedSocketPhone(sock);
         if (num) {
           chat.number = num;
           if (!(chat.socks instanceof Map)) chat.socks = new Map();
@@ -500,7 +500,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
       const next = Number(msg.status) || 0;
       if (next > (Number(existing.ack) || 0)) {
         existing.ack = next;
-        emitEntryUpdate(uid, chatJid, existing);
+        emitEntryUpdate(uid, chatJid, existing, sourceNumberId);
       }
       return true;
     }
@@ -512,21 +512,23 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
       if (upgraded || nextScore > oldScore || (!existing.raw?.message && msg.message)) {
         const rebuilt = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
         Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts });
+        if(sourceNumberId != null)existing.sourceNumberId=sourceNumberId;
         try {
           const { raw: _r, ...pub } = existing;
-          chatEvents.emit("entry", { uid: canonUid(uid), jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts), updated: true } });
+          chatEvents.emit("entry", { uid: canonUid(uid), sourceNumberId, jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts), updated: true } });
         } catch { }
       }
       return true;
     }
 
     const entry = entryFor(chatJid, msg, { sock, groupName });
+    if(sourceNumberId != null)entry.sourceNumberId=sourceNumberId;
     chat.msgs.push(entry);
     if (chat.msgs.length > CHAT_LOG_LIMITS.perChat) chat.msgs.splice(0, chat.msgs.length - CHAT_LOG_LIMITS.perChat);
     prune(map);
     try {
       const { raw: _r, ...pub } = entry;
-      chatEvents.emit("entry", { uid: canonUid(uid), jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts) } });
+      chatEvents.emit("entry", { uid: canonUid(uid), sourceNumberId, jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts) } });
     } catch { }
     return true;
   } catch { return false; }
@@ -539,49 +541,49 @@ function fmtTime(ts) {
 }
 
 /** قائمة رسائل محادثة (بلا `raw` — للعرض في الويب). */
-export function listMessages(uid, jid, limit = 80) {
+export function listMessages(uid, jid, limit = 80, {sourceNumberId = null} = {}) {
   try {
-    const chat = bucket(canonUid(uid)).get(canonJid(jid));
+    const chat = bucket(canonUid(uid), sourceNumberId).get(canonJid(jid));
     if (!chat) return [];
     return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
   } catch { return []; }
 }
 
 /** [v8.50.0] تحديث مؤشر القراءة لرسالة (✓ ✓✓ باللون الأزرق). */
-export function setAck(uid, jid, id, ack) {
+export function setAck(uid, jid, id, ack, {sourceNumberId = null} = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(uid, sourceNumberId).get(chatJid);
     if (!chat) return false;
     const e = chat.msgs.find((x) => x.id === String(id));
     if (!e) return false;
     const n = Number(ack) || 0;
     if (n <= (Number(e.ack) || 0)) return false;
     e.ack = n;
-    try { chatEvents.emit("ack", { uid: canonUid(uid), jid: chatJid, id: e.id, ack: n }); } catch {}
+    try { chatEvents.emit("ack", { uid: canonUid(uid), sourceNumberId, jid: chatJid, id: e.id, ack: n }); } catch {}
     return true;
   } catch { return false; }
 }
 
 /** [CHAT-INTERACT v8.59.0] تفاعل مباشر على رسالة (يُطبَّق فوراً على السجل). */
-export function setReaction(uid, jid, targetId, { emoji = "", sender = "", name = null, fromMe = false } = {}) {
+export function setReaction(uid, jid, targetId, { emoji = "", sender = "", name = null, fromMe = false, sourceNumberId = null } = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(uid, sourceNumberId).get(chatJid);
     if (!chat || !targetId) return false;
     if (!applyReaction(chat, String(targetId), { emoji, sender, name, fromMe, at: Date.now() })) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
-    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    if (entry) emitEntryUpdate(uid, chatJid, entry, sourceNumberId);
     return true;
   } catch { return false; }
 }
 
 /** [TRANSLATE v8.60.0] نضع الترجمة مكان النص ونحفظ الأصل (يُعرض تحتها).
  *  لا يُطبَّق إن كانت الرسالة محذوفة، ويحترم التعديل: الأصل هنا هو نص الترجمة. */
-export function setTranslated(uid, jid, targetId, { text = "", lang = null, detected = null, source = null } = {}) {
+export function setTranslated(uid, jid, targetId, { text = "", lang = null, detected = null, source = null, sourceNumberId = null } = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(uid, sourceNumberId).get(chatJid);
     if (!chat || !targetId || !text) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
     if (!entry || entry.revoked) return false;
@@ -589,33 +591,33 @@ export function setTranslated(uid, jid, targetId, { text = "", lang = null, dete
     if (!entry.edited) entry.originalText = entry.translated.source;
     entry.text = String(text);
     entry.translatedAt = Date.now();
-    emitEntryUpdate(uid, chatJid, entry);
+    emitEntryUpdate(uid, chatJid, entry, sourceNumberId);
     return true;
   } catch { return false; }
 }
 
 /** [EDIT v8.59.1] تعديل رسالة من البوت/الويب (يُطبَّق على السجل فوراً). */
-export function setEdited(uid, jid, targetId, text, at = Date.now()) {
+export function setEdited(uid, jid, targetId, text, at = Date.now(), {sourceNumberId = null} = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(uid, sourceNumberId).get(chatJid);
     if (!chat || !targetId) return false;
     if (!applyEdit(chat, String(targetId), text, at)) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
-    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    if (entry) emitEntryUpdate(uid, chatJid, entry, sourceNumberId);
     return true;
   } catch { return false; }
 }
 
 /** [CHAT-INTERACT v8.59.0] «حُذفت» تبقى مكان الرسالة عند صاحبها بدل مسحها. */
-export function noteRevoked(uid, jid, targetId, at = Date.now()) {
+export function noteRevoked(uid, jid, targetId, at = Date.now(), {sourceNumberId = null} = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(uid, sourceNumberId).get(chatJid);
     if (!chat || !targetId) return false;
     if (!applyRevocation(chat, String(targetId), at)) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
-    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    if (entry) emitEntryUpdate(uid, chatJid, entry, sourceNumberId);
     return true;
   } catch { return false; }
 }
@@ -626,14 +628,14 @@ export function reactionsOf(entry) {
 }
 
 /** كل محادثات مستخدم (للبثّ الاختياري). */
-export function chatsOf(uid) {
-  try { return [...bucket(uid).keys()]; } catch { return []; }
+export function chatsOf(uid, {sourceNumberId = null} = {}) {
+  try { return [...bucket(uid, sourceNumberId).keys()]; } catch { return []; }
 }
 
 /** رسالة كاملة (مع raw) — للاقتباس أو تنزيل الوسائط. */
-export function getMessage(uid, jid, id) {
+export function getMessage(uid, jid, id, {sourceNumberId = null} = {}) {
   try {
-    const chat = bucket(canonUid(uid)).get(canonJid(jid));
+    const chat = bucket(canonUid(uid), sourceNumberId).get(canonJid(jid));
     if (!chat) return null;
     return chat.msgs.find((x) => x.id === String(id)) || null;
   } catch { return null; }
@@ -641,7 +643,7 @@ export function getMessage(uid, jid, id) {
 
 // [TRANSLATE v8.64.0] توحيد المُعرّف في كل دوال القراءة — تعليق سابق في الأعلى
 // يقول إن هذا تمّ لكن listMessages/groupInfo/sockFor كانت لا تزال تستخدم
-// bucket(uid) الخام ⇒ فرق بين الكتابة (userId) والقراءة (ownerUid) يعطي «لا رسائل».
+// bucket(uid, sourceNumberId) الخام ⇒ فرق بين الكتابة (userId) والقراءة (ownerUid) يعطي «لا رسائل».
 const selfUid = (fn) => {
   const original = fn;
   return function patched(uid, ...rest) {
@@ -651,21 +653,21 @@ const selfUid = (fn) => {
 };
 
 /** [TRANSLATE v8.64.0] هل يوجد أي سجل تحت أي مُعرّف مطابق؟ */
-export function chatExists(uid, jid) {
+export function chatExists(uid, jid, {sourceNumberId = null} = {}) {
   try {
     const chatJid = canonJid(jid);
     for (const candidate of [canonUid(uid), String(uid || "")].filter(Boolean)) {
-      if (bucket(candidate).get(chatJid)) return true;
+      if (bucket(candidate, sourceNumberId).get(chatJid)) return true;
     }
     return false;
   } catch { return false; }
 }
 
 /** معلومات المحادثة: الاسم، الرقم المستقبِل، السوكت. */
-export function groupInfo(uid, jid) {
+export function groupInfo(uid, jid, {sourceNumberId = null} = {}) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(canonUid(uid)).get(chatJid);
+    const chat = bucket(canonUid(uid), sourceNumberId).get(chatJid);
     if (!chat) return { jid: chatJid, name: null, phoneNumber: null, count: 0 };
     return { jid: chatJid, name: chat.name, phoneNumber: chat.number, count: chat.msgs.length, sock: chat.sock || null };
   } catch { return { jid: canonJid(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
@@ -674,9 +676,9 @@ export function groupInfo(uid, jid) {
 /** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط).
  *  [CHATS v8.59.0] يقبل رقم واتساب اختيارياً: عند تعدد الأرقام نُرجع سوكت
  *  الرقم المطلوب بدل «آخر سوكت» (وإلا وصل الردّ من رقم آخر). */
-export function sockFor(uid, jid, phoneNumber = null) {
+export function sockFor(uid, jid, phoneNumber = null, {sourceNumberId = null} = {}) {
   try {
-    const chat = bucket(canonUid(uid)).get(canonJid(jid));
+    const chat = bucket(canonUid(uid), sourceNumberId).get(canonJid(jid));
     if (!chat) return null;
     const wanted = String(phoneNumber || "").replace(/[^0-9]/g, "");
     if (wanted && chat.socks instanceof Map) {
@@ -690,8 +692,8 @@ export function sockFor(uid, jid, phoneNumber = null) {
 }
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */
-export function listChats(uid) {  try {
-    return [...bucket(canonUid(uid)).entries()].map(([jid, chat]) => ({
+export function listChats(uid, {sourceNumberId = null} = {}) {  try {
+    return [...bucket(canonUid(uid), sourceNumberId).entries()].map(([jid, chat]) => ({
       jid,
       name: chat.name,
       phoneNumber: chat.number,
@@ -705,9 +707,9 @@ export function listChats(uid) {  try {
 export function listUids() {
   try {
     const out = [];
-    for (const [uid, map] of _chats) {
+    for (const [uid, scopes] of _chats) {
       let n = 0;
-      for (const [, chat] of map) n += (chat.msgs || []).length;
+      for (const map of scopes.values()) for (const chat of map.values()) n += (chat.msgs || []).length;
       if (n > 0) out.push(uid);
     }
     return out;
@@ -718,9 +720,10 @@ export function listUids() {
 export function detachSocket(sock) {
   if (!sock) return 0;
   let detached = 0;
-  for (const map of _chats.values()) {
+  for (const scopes of _chats.values()) for (const map of scopes.values()) {
     for (const chat of map.values()) {
       if (chat?.sock === sock) { chat.sock = null; detached++; }
+      if (chat?.socks instanceof Map) for(const [key,value] of chat.socks) if(value===sock) chat.socks.delete(key);
     }
   }
   return detached;

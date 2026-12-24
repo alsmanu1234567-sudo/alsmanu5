@@ -109,13 +109,13 @@ test("إعدادات الترجمة تُقرأ بالمُعرّف الموحّد
   globalThis.__UID_CANON__ = (u) => (String(u) === "bot-internal" ? "owner-77" : String(u));
   try {
     Options.patchOptions("owner-77", "7@s.whatsapp.net", { incoming: { enabled: true, lang: "en" } });
-    assert.equal(Options.incomingLanguage("bot-internal", "7@s.whatsapp.net"), "en");
+    assert.equal(Options.incomingLanguage("bot-internal", "7@s.whatsapp.net"), null);
     assert.equal(Options.incomingLanguage("owner-77", "7@s.whatsapp.net"), "en");
   } finally { delete globalThis.__UID_CANON__; }
 });
 
 test("الباندل يحفظ ويقرأ الإعدادات بالمفتاح نفسه", () => {
   const opt = readFileSync(ROOT + "dist/lib/chat-options.mjs", "utf8");
-  assert.match(opt, /globalThis\.__UID_CANON__/);
+  assert.doesNotMatch(opt, /const f = globalThis\.__UID_CANON__/);
   assert.match(opt, /const key = \(uid\) => canonKey\(uid\)/);
 });

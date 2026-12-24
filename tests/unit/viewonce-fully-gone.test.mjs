@@ -19,10 +19,19 @@ test("المستمع لا يحفظ رسالة عرض-مرة — يتخطى كل 
   assert.ok(at - guard < 1200, "الفرع قريب من السجل");
 });
 
-test("المسار الثاني (history sync) لا يحفظ عرض-مرة أيضاً", () => {
-  assert.match(idx, /const _isVO2 = _isViewOnceIngress\(m\)/);
-  assert.match(idx, /if \(!_isVO2\) try \{ _chatLogMod\.recordMessage/);
-  assert.match(idx, /if \(hasMessage && !_isVO2\)/);
+test("history sync ingress excludes view-once before recording", async () => {
+  const {attachChatIngress}=await import('../../dist/lib/chat-ingress.mjs');
+  const {isViewOnceSignal}=await import('../../dist/lib/view-once.mjs');
+  const {EventEmitter}=await import('node:events');
+  const ev=new EventEmitter(), recorded=[];
+  attachChatIngress({on:ev.on.bind(ev),uid:'101',sock:{},getSourceNumberId:()=> 'num_A',
+    log:{recordMessage:(...args)=>recorded.push(args)},interact:{applyIncomingMessage:()=>false,translateIncoming:async()=>{}},isExcluded:isViewOnceSignal});
+  const key={remoteJid:'1@s.whatsapp.net',id:'x'};
+  ev.emit('messages.upsert',{type:'append',messages:[{key,message:{viewOnceMessage:{message:{imageMessage:{viewOnce:true}}}}}]});
+  assert.equal(recorded.length,0,'view-once must never enter the chat log');
+  ev.emit('messages.upsert',{type:'append',messages:[{key,message:{conversation:'ordinary'}}]});
+  assert.equal(recorded.length,1,'ordinary messages remain available');
+  assert.match(idx,/attachChatIngress\(\{on,uid:String\(userId\),sock,getSourceNumberId:_chatNumberIdForSocket,log:_chatLogMod,interact:_chatInteractMod,isExcluded:_isViewOnceIngress\}\)/);
 });
 
 test("/peek يردّ بأنه محذوف ولا يستخرج شيئاً", () => {
@@ -64,7 +73,7 @@ test("purge يفرّغ الرام فعلياً", async () => {
 
 test("مسار _dispatchIncomingMsg لا يسجّل عرض-مرة قبل الفحص", () => {
   const at = idx.indexOf("async function _dispatchIncomingMsg");
-  const block = idx.slice(at, at + 1200);
+  const block = idx.slice(at, at + 3000);
   const guard = block.indexOf("if (_isViewOnceIngress(msg)) return;");
   const record = block.indexOf("_chatLogMod.recordMessage");
   assert.ok(guard > 0, "يجب فحص عرض-مرة في بداية الدالة");
