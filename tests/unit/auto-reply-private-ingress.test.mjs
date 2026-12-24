@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { setupMsgPipeline, teardownSocket } from '../../engine/msg-pipeline.mjs';
 import { evaluateIncoming } from '../../services/messages-settings.mjs';
 import * as routing from '../../services/auto-reply-routing.mjs';
+import {ownedNumberForSocket} from '../../services/whatsapp-number-context.mjs';
 import {matchesReplySchedule,matchesReplyLanguage} from '../../services/auto-reply-policy.mjs';
 import {sendLongReplyText} from '../../services/auto-reply-long-text.mjs';
 import { unwrapViewOnce } from '../../dist/lib/view-once.mjs';
@@ -21,17 +22,19 @@ assert.ok(start>0 && end>start);
 const create=new Function('deps',`with(deps){${source.slice(start,end).replaceAll("import.meta.url", JSON.stringify(new URL("../../dist/index.mjs",import.meta.url).href)).replaceAll("import('../services/", "import('" + new URL("../../services/",import.meta.url).href)}; return _dispatchIncomingMsg;}`);
 const tick=()=>new Promise(r=>setTimeout(r,80));
 let seq=0;
-function harness({settings={},rule={},uid=`ingress-${++seq}`,phone='111',getReplies=null}={}) {
+function harness({settings={},rule={},uid=`ingress-${++seq}`,phone='111',getReplies=null,numbers=[],aiCalls=[]}={}) {
  const replies=[{id:'r',isActive:true,target:'all',scope:'both',trigger:'hi',triggerType:'exact',replyType:'text',replyContent:'hello',...rule}];
  const user={msgSettings:settings,numbers:[],messageStats:{received:0,sent:0}};
  const sent=[], relayed=[], errors=[]; const ev=new EventEmitter();
- const sock={ev,user:{id:`${phone}@s.whatsapp.net`},sendMessage:async(j,c,o)=>{sent.push({j,c,o});return {key:{id:`out${sent.length}`}}},relayMessage:async(j,m,o)=>{relayed.push({j,m,o});ev.emit('messages.update',[{key:{id:o.messageId},update:{status:2}}]);return {}}};
+ const sock={ev,user:{id:`${phone}@s.whatsapp.net`},sendPresenceUpdate:async()=>{},sendMessage:async(j,c,o)=>{sent.push({j,c,o});return {key:{id:`out${sent.length}`}}},relayMessage:async(j,m,o)=>{relayed.push({j,m,o});ev.emit('messages.update',[{key:{id:o.messageId},update:{status:2}}]);return {}}};
  const logger={info(){},warn(){},error(...args){errors.push(args)}};
  const deps={userId:uid, logger, recordReplyTrace(){}, BOT_START_TS:Math.floor(Date.now()/1000),inMemoryDB:{},botRef:null,
   _isViewOnceIngress:()=>false,_chatLogMod:{recordMessage(){}},_voGroupSubject:()=>'',_viewOnceMod:{unwrapViewOnce},_voTracePush(){},
-  getUser:()=>user,getUserNumbers:()=>[],saveUser(){},_recordGroupMemberMessage(){},cachePush(){},addContact(){},
+  getUser:()=>user,getUserNumbers:()=>numbers,saveUser(){},_recordGroupMemberMessage(){},cachePush(){},addContact(){},
   extractText:m=>m.message?.conversation || m.message?.imageMessage?.caption || '',extractInteractiveResponseId,
-  evaluateIncoming,getBridgeRelays:()=>[], getUserReplies:getReplies||(()=>replies),...routing,
+  evaluateIncoming,getBridgeRelays:()=>[], getUserReplies:getReplies||(()=>replies),...routing,ownedNumberForSocket,
+  shouldAiReply:()=>true,getAiReply:async(...args)=>{aiCalls.push(args);return 'AI:'+args[1]},
+  sendAiReply:async(s,j,t)=>s.sendMessage(j,{text:t}),init_text_editor(){},texts:{},
   typingSettings:()=>({enabled:false}),replyCutoff:()=>0,_isAutoReplyPaused:()=>false,_generalSettings:()=>({}),incrementReplyStat(){},_noteGlobalReply(){},
   renderReplyName:async({template})=>({text:template,mentions:[]}),_guardMod:{mentionFor(){}},
   _readReplyImage:async()=>null,sendInteractiveAutoReply,formatInteractiveFallback,wantsTemplateLayout,matchesReplySchedule,matchesReplyLanguage,resolveInteractiveAction,
@@ -133,4 +136,28 @@ test('baseline: bundled dispatcher reads replies by user for both numbers',async
   assert.equal(a.sent[0]?.c.text,'shared legacy reply');assert.equal(b.sent[0]?.c.text,'shared legacy reply');
   assert.deepEqual(requested,[['88001'],['88001']]);
  }finally{a.close();b.close()}
+});
+
+
+test('incoming AI binds prompt, memory and Meta fallback to the receiving socket number',async()=>{
+ const numbers=[{id:'num_a',userId:'88001',number:'+249100000001',aiEnabled:true,aiPrompt:'prompt-A',status:'active'},{id:'num_b',userId:'88001',number:'+249100000002',aiEnabled:true,aiPrompt:'prompt-B',status:'active'}];
+ const calls=[],a=harness({uid:'88001',phone:'249100000001',numbers,aiCalls:calls}),b=harness({uid:'88001',phone:'249100000002',numbers,aiCalls:calls});
+ try{
+  await a.dispatch(a.sock,'88001',msg('444@s.whatsapp.net','ma'));await b.dispatch(b.sock,'88001',msg('444@s.whatsapp.net','mb'));
+  assert.deepEqual(calls.map(c=>c[1]),['prompt-A','prompt-B']);assert.notEqual(calls[0][4],calls[1][4]);
+  assert.equal(calls[0][5].sock,a.sock);assert.equal(calls[1][5].sock,b.sock);
+  assert.equal(a.sent[0].c.text,'AI:prompt-A');assert.equal(b.sent[0].c.text,'AI:prompt-B');
+ }finally{a.close();b.close()}
+});
+
+test('unknown or LID-only incoming socket never borrows another number AI settings',async()=>{
+ const calls=[],numbers=[{id:'num_a',userId:'88001',number:'+249100000001',aiEnabled:true,aiPrompt:'A',status:'active'}];
+ const h=harness({uid:'88001',phone:'999999',numbers,aiCalls:calls});h.sock.user.id='249100000001@lid';
+ try{await h.dispatch(h.sock,'88001',msg('444@s.whatsapp.net'));assert.equal(calls.length,0);assert.equal(h.sent[0]?.c.text,'hello')}finally{h.close()}
+});
+
+test('incoming LID socket with an explicit PN field selects its own number AI',async()=>{
+ const calls=[],numbers=[{id:'num_a',userId:'88001',number:'+249100000001',aiEnabled:true,aiPrompt:'A',status:'active'},{id:'num_b',userId:'88001',number:'+249100000002',aiEnabled:true,aiPrompt:'B',status:'active'}];
+ const h=harness({uid:'88001',phone:'999999',numbers,aiCalls:calls});h.sock.user={id:'9191919191@lid',pn:'249100000002:3@s.whatsapp.net'};
+ try{await h.dispatch(h.sock,'88001',msg('444@s.whatsapp.net'));assert.equal(calls[0]?.[1],'B');assert.equal(calls[0]?.[5].sock,h.sock)}finally{h.close()}
 });

@@ -46,7 +46,8 @@ export function verifiedSocketPhone(sock) {
 // For an incoming event use its actual socket, not the browser's selection.
 // Returns null on unknown identity, duplicate records or conflicting PN claims.
 export function ownedNumberForSocket(numbers,sock,uidValue) {
-  const uid=ownerId(uidValue),phone=verifiedSocketPhone(sock);
+  let uid;try{uid=ownerId(uidValue)}catch{return null}
+  const phone=verifiedSocketPhone(sock);
   if(!phone || !Array.isArray(numbers))return null;
   const found=numbers.filter(n=>n && phoneDigits(n.number)===phone);
   if(found.length!==1)return null;

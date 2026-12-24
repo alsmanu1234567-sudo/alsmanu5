@@ -1,3 +1,4 @@
+import {ownedNumberForSocket} from '../services/whatsapp-number-context.mjs';
 import {matchesReplySchedule, matchesReplyLanguage} from '../services/auto-reply-policy.mjs';
 import {sendLongReplyText} from '../services/auto-reply-long-text.mjs';
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
@@ -126732,14 +126733,14 @@ async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe 
   } catch { }
   return null;
 }
-async function _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, raceToken) {
+async function _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, raceToken, selectedSock = undefined) {
   try {
     const u = getUser(userId) || {};
     if (u.metaAiEnabled === false) return null;
     const st = _metaAiState(userId);
     if (st.disabledUntil && Date.now() < st.disabledUntil) return null;
-    const sock = _metaAiSock(userId);
-    if (!sock) return null;
+    const sock = selectedSock === undefined ? _metaAiSock(userId) : selectedSock;
+    if (!sock || typeof sock.sendMessage !== "function") return null;
     // [META-ASSISTANT v8.36.0] المحادثة المثبَّتة (أو مسبار آمن) — لا افتراض لرقم واحد
     const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
     if (!target) {
@@ -126811,10 +126812,10 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
   }
 }
 // [NATIVE-ONLY] بلا مزوّد HTTP خفي: مسارات الذكاء المجاني تستخدم Meta Bot المكتشف فقط.
-async function _freeAiReply(userId, prompt, senderName, incomingText, conversationKey) {
+async function _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock = undefined) {
   const token = _freeAiToken(conversationKey);
   if (getUser(userId)?.metaAiEnabled === false) return null;
-  return await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token);
+  return await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token, selectedSock);
 }
 // [META-MEDIA v8.34.0] إنشاء/تعديل صورة عبر محادثة Meta AI (بلا مفتاح)
 async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
@@ -126875,11 +126876,11 @@ function _aiHealth(userId) {
     assistant: (() => { try { return _metaAssistantMod.assistantStatus(userId); } catch { return null; } })(),
   };
 }
-async function getAiReply(userId, prompt, senderName, incomingText, conversationKey) {
+async function getAiReply(userId, prompt, senderName, incomingText, conversationKey, {sock: selectedSock} = {}) {
   const apiKey = getNvidiaKey(userId);
   if (!apiKey) {
     // [META-AI] لا مفتاح؟ استخدم Native Meta Bot المكتشف فقط؛ لا يوجد HTTP fallback
-    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock);
   }
   const model = getUserSelectedModel(userId);
   // [AI-NEW] إعدادات المستخدم: درجة الإبداع، أقصى طول للرد، الكل��ا�� المحظورة
@@ -126912,14 +126913,14 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
         // النموذج موجود في كتالوج NVIDIA لكن الحساب لم يفعّله بعد.
         // [AI-FALLBACK v8.28.0] بدل إرجاع null (كان الرد لا يصل إطلاقاً) نجرّب Meta Bot.
         logger.warn({ model, userId }, "NVIDIA model not available for this account — falling back to Native Meta");
-        return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+        return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock);
       }
       logger.warn({ status: response.status, model }, "NVIDIA API error — falling back to Native Meta");
-      return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+      return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock);
     }
     const data = await response.json();
     const reply = data.choices?.[0]?.message?.content?.trim();
-    if (!reply) return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+    if (!reply) return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock);
     const updatedHistory = [
       ...history,
       { role: "user", content: `${senderName}: ${incomingText}` },
@@ -126935,7 +126936,7 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
     return reply;
   } catch (err) {
     logger.error({ err }, "NVIDIA AI reply error — falling back to Native Meta");
-    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey, selectedSock);
   }
 }
 async function getAiReplyForRule(userId, prompt, incomingText) {
@@ -297767,8 +297768,7 @@ function registerMessageHandler(sock, userId) {
         // so a fromMe echo cannot trigger the same rule again.
         const sock = protectAutoReplySocket(baseSock);
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
-        const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
-        const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
+
       const replies = selectedReply ? [selectedReply] : getUserReplies(userId);
       // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
       let _gs = null;
@@ -297830,7 +297830,7 @@ function registerMessageHandler(sock, userId) {
         replyTrace('matched', 'تطابق الهدف والنطاق والكلمة', reply);
         if (!matchesReplySchedule(reply)) { replyTrace('rule-skip', 'خارج الجدول أو يوم العمل', reply); continue; }
         if (!matchesReplyLanguage(reply.langFilter, text)) { replyTrace('rule-skip', 'فلتر اللغة', reply); continue; }
-        const numCfg = _findNumBySock(getUserNumbers(userId));
+        const numCfg = ownedNumberForSocket(getUserNumbers(userId), baseSock, userId);
         if (numCfg?.randomDelayEnabled) {
           const delay2 = 1e3 + Math.floor(Math.random() * 4e3);
           await new Promise((r) => setTimeout(r, delay2));
@@ -301224,25 +301224,16 @@ ${senderName}: ${text}` });
         }
       }
       const nums = getUserNumbers(userId);
-      // PATCH_MULTI_NUM: تحديد رقم الـ sock الحالي لاختيار إعداداته الصحيحة
-      const _sockRawId = sock.user?.id || "";
-      const _sockPhone = _sockRawId.split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
-      const _sockPhoneFull = _sockPhone ? `+${_sockPhone}` : null;
-      const _findNumBySock = (arr) => {
-        if (!_sockPhoneFull) return arr.find((n) => n.status === "active");
-        return arr.find((n) => {
-          const nClean = (n.number || "").replace(/[^0-9]/g, "");
-          return nClean === _sockPhone;
-        }) || arr.find((n) => n.status === "active");
-      };
-      const activeNum = _findNumBySock(nums);
+      // Resolve from the socket which received this event. Never select another
+      // account number when PN identity is unknown or ambiguous.
+      const activeNum = ownedNumberForSocket(nums, sock, userId);
       if (activeNum?.aiEnabled) {
         const { aiPrompt, aiTargets, aiGroups, aiSchedule } = activeNum;
         if (shouldAiReply(activeNum.id, jid, isGroup, true, aiTargets, aiGroups, aiSchedule)) {
-          const convKey = `${userId}_${jid}`;
+          const convKey = `${userId}_${activeNum.id}_${jid}`;
           // [FIX-TYPING] إظهار حالة "يكتب..." أثناء تجهيز رد الذكاء الاصطناعي
           sock.sendPresenceUpdate("composing", jid).catch(() => {});
-          const aiText = await getAiReply(userId, aiPrompt, senderName, text, convKey);
+          const aiText = await getAiReply(userId, aiPrompt, senderName, text, convKey, {sock});
           // [FIX-TYPING] إيقاف حالة "يكتب..." بعد انتهاء المعالجة
           sock.sendPresenceUpdate("paused", jid).catch(() => {});
           if (!aiText) {
