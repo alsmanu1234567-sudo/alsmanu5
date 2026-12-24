@@ -11,6 +11,7 @@
     if(type==='morphing')return raw||'رسالة تتعدّل على مراحل';
     if(type.startsWith('button_')){try{const c=JSON.parse(raw||'{}');const labels=(c.entries||[]).map(x=>x.label).filter(Boolean).join(' · ');return [c.text,labels?`الأزرار: ${labels}`:''].filter(Boolean).join(' — ')||'رسالة تفاعلية';}catch{return 'رسالة تفاعلية';}}
     if(type==='carousel'){try{const c=JSON.parse(raw||'{}');return `${c.caption||'بطاقات تمرير'} · ${(c.cards||[]).length} بطاقات`;}catch{return 'بطاقات تمرير';}}
+    if(type==='album'){try{const c=JSON.parse(raw||'{}');const items=Array.isArray(c.items)?c.items:(Array.isArray(c.media)?c.media:[]);return `${c.caption||'ألبوم صور وفيديو'} · ${items.length} وسائط`;}catch{return 'ألبوم صور وفيديو';}}
     if(media.includes(type))return raw.startsWith('local:')?'ملف محفوظ وجاهز للإرسال':'يحتاج اختيار ملف من جهازك';
     return raw.replace(/\s+/g,' ').trim()||'بدون نص ظاهر';
   }
@@ -30,7 +31,7 @@
     const supplied=String(file?.type||'').trim().toLowerCase();
     if(supplied)return supplied;
     const ext=String(file?.name||'').toLowerCase().split('.').pop();
-    return ({jpg:'image/jpeg',jpeg:'image/jpeg',jfif:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp'})[ext]||'';
+    return ({jpg:'image/jpeg',jpeg:'image/jpeg',jfif:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp',mp4:'video/mp4',mov:'video/quicktime',m4v:'video/mp4',webm:'video/webm',avi:'video/x-msvideo',mkv:'video/x-matroska'})[ext]||'';
   }
   function bytesToBase64(buffer){
     const bytes=new Uint8Array(buffer);let binary='';
@@ -134,8 +135,8 @@
     try {await api('/api/replies/'+action,{id,...(action==='toggle'?{enabled:!r.isActive}:{})});await refresh();render(host,Q);toast('✅ تم الحفظ');}catch(err){toast('❌ '+err.message)}
   }
   async function bulk(enabled){if(!entries.length||!confirm(enabled?'تفعيل جميع الردود؟':'إيقاف جميع الردود؟'))return;try{await api('/api/replies/all',{enabled});await refresh();render(host,Q);toast('✅ تم تحديث الردود')}catch(err){toast('❌ '+err.message)}}
-  function openSheet(html){const sh=$('sheet');sh.innerHTML='<div class="grip"></div>'+html;$('sheetBg').classList.add('open');sh.classList.add('open');sh.scrollTop=0;return sh;}
-  function close(){closeSheet()}
+  function openSheet(html){releaseAlbumPreviews();releaseSingleMediaPreview();const sh=$('sheet');sh.innerHTML='<div class="grip"></div>'+html;$('sheetBg').classList.add('open');sh.classList.add('open');sh.scrollTop=0;return sh;}
+  function close(){releaseAlbumPreviews();releaseSingleMediaPreview();closeSheet()}
   async function openTyping(){
     try{const cfg=await api('/api/replies/typing');openSheet(`<div class="ar-sheet-top"><h2>⌨️ مؤشر يكتب في واتساب</h2><button class="ar-close" id="arClose">×</button></div><p class="ar-note">يظهر مؤشر واتساب الحقيقي قبل الردود التلقائية لكل أرقام الحساب، وليس رسالة نصية. عند تفعيل التأخير العشوائي يُضاف أيضاً.</p><form id="typingForm"><label class="ar-check"><input type="checkbox" id="typingEnabled" ${cfg.enabled?'checked':''}> تفعيل المؤشر</label>${input('typingPre','الانتظار قبل ظهوره (ثانية)',cfg.preDelaySeconds,'number','min="0" max="30" step="0.1"')}${input('typingDuration','مدة ظهور يكتب (ثانية)',cfg.typingSeconds,'number','min="0.1" max="30" step="0.1"')}<button class="btn btn-p" type="submit">حفظ</button></form>`);click('arClose',close);$('typingForm').onsubmit=async ev=>{ev.preventDefault();try{await api('/api/replies/typing',{enabled:$('typingEnabled').checked,preDelaySeconds:Number($('typingPre').value),typingSeconds:Number($('typingDuration').value)});toast('✅ تم حفظ مؤشر الكتابة');close()}catch(err){toast('❌ '+err.message)}}}catch(err){toast('❌ '+err.message)}
   }
@@ -288,8 +289,10 @@
   // [REPLY-EASE] إنشاء الأزرار بصفوف بلا كتابة «|» + إرفاق صورة من المعرض
   // ═══════════════════════════════════════════════════════════════
   const BTN_KIND={button_quick:'quick',button_url:'url',button_list:'list',card:'card'};
-  const BTN_MAX={quick:3,url:3,list:9,card:3};
+  const BTN_MAX={quick:10,url:10,list:10,card:3};
   const MAX_REPLY_FILE_BYTES=40*1024*1024;
+  let previewMediaFile=null,previewMediaObject='';
+  function releaseSingleMediaPreview(){if(previewMediaObject)URL.revokeObjectURL(previewMediaObject);previewMediaFile=null;previewMediaObject=''}
   let pendingReplyImage=null;      // ملف جديد اختاره المستخدم
   let clearReplyImage=false;       // طلب إزالة الصورة المحفوظة
   let cardFileMap=new WeakMap();   // صورة كل بطاقة اختارها المستخدم
@@ -307,11 +310,11 @@
     const types=kind==='url'?['url']:['quick','copy','call','url'];
     const typeHtml=kind==='url'?'<input type="hidden" class="br-type" value="url">':`<select class="br-type" title="نوع الزر">${types.map(t=>`<option value="${t}" ${t===type?'selected':''}>${BTN_TYPE_LABELS[t]}</option>`).join('')}</select>`;
     const nextHtml=`<select class="br-next" title="ماذا يحدث بعد الضغط"><option value="">يرسل نص الزر</option>${steps.map(s=>`<option value="${e(s.key)}" ${s.key===(entry.next||'')?'selected':''}>يفتح: ${e(s.title||s.key)}</option>`).join('')}</select>`;
-    return `<div class="ar-btn-row" data-btn-row>${typeHtml}<input class="br-label" maxlength="24" placeholder="عنوان الزر" value="${e(entry.label||'')}"><input class="br-value" placeholder="${kind==='url'?'الرابط https://…':'القيمة (اختياري)'}" value="${e(entry.value||'')}">${nextHtml}<button type="button" class="ar-btn-del" data-del-row title="حذف الزر">✕</button></div>`;
+    return `<div class="ar-btn-row" data-btn-row>${typeHtml}<input class="br-label" maxlength="24" placeholder="عنوان الزر" value="${e(entry.label||'')}"><input class="br-value" placeholder="${kind==='url'?'الرابط https://…':'القيمة (اختياري)'}" value="${e(entry.value??entry.id??'')}">${nextHtml}<button type="button" class="ar-btn-del" data-del-row title="حذف الزر">✕</button></div>`;
   }
-  function btnRows(entries,kind){
+  function btnRows(entries,kind,availableSteps){
     const list=(Array.isArray(entries)&&entries.length?entries:[{}]);
-    const steps=stepList();
+    const steps=availableSteps||stepList();
     return `<div class="ar-btn-rows" data-kind="${kind}">${list.map(x=>btnRow(x,kind,steps)).join('')}</div><button type="button" class="btn btn-s" id="arAddRow">＋ إضافة زر</button><p class="ar-note">اكتب العنوان فقط. «نوع الزر» يحدد وظيفته: رد / نسخ نص / اتصال / رابط — والقيمة اختيارية للرد.</p>`;
   }
   function wireBtnRows(){
@@ -323,11 +326,11 @@
       b.closest('[data-btn-row]').remove();refreshPreview();
     });
     box.querySelectorAll('.br-type,.br-next,.br-label,.br-value').forEach(el=>{el.oninput=refreshPreview;el.onchange=refreshPreview});
-    click('arAddRow',()=>{
-      const count=box.querySelectorAll('[data-btn-row]').length;const max=BTN_MAX[kind]||3;
+    $('arAddRow').onclick=()=>{
+      const count=box.querySelectorAll('[data-btn-row]').length;const legacy=document.querySelector('input[name="arBtnKind"]:checked')?.value==='template';const max=legacy?3:(BTN_MAX[kind]||10);
       if(count>=max){toast(`الحد ${max} أزرار`);return}
       box.insertAdjacentHTML('beforeend',btnRow({},kind,stepList()));wireBtnRows();refreshPreview();
-    });
+    };
   }
   function readBtnRows(){
     const box=document.querySelector('#arTypeFields .ar-btn-rows:not([data-kind="card"]):not([data-kind="step"])');
@@ -335,8 +338,8 @@
     return [...box.querySelectorAll('[data-btn-row]')].map(row=>({label:row.querySelector('.br-label').value.trim(),value:row.querySelector('.br-value').value.trim(),type:row.querySelector('.br-type')?.value||'quick',next:row.querySelector('.br-next')?.value||''})).filter(x=>x.label||x.value);
   }
   // ═══ [MULTI-STEP] محرر الخطوات: كل زر يقدر يفتح خطوة تالية ═══
-  function stepCard(step,index){
-    const steps=stepList().filter(s=>s.key!==step.key);
+  function stepCard(step,index,available){
+    const steps=(available||stepList()).filter(s=>s.key!==step.key);
     const list=(Array.isArray(step.entries)&&step.entries.length?step.entries:[{}]);
     return `<div class="ar-step" data-key="${e(step.key)}"><h3>🔁 خطوة ${index+1} <input class="st-title" maxlength="40" placeholder="اسم الخطوة" value="${e(step.title||'')}"></h3>
       <label class="ar-field"><span>نص رسالة الخطوة</span><textarea class="st-text" rows="3">${e(step.text||'')}</textarea></label>
@@ -345,12 +348,12 @@
   }
   function stepsEditor(steps){
     const list=Object.entries(steps||{}).map(([key,step])=>({key,...step}));
-    return `<details class="ar-advanced" ${list.length?'open':''}><summary>🔁 خطوات متعددة (اختياري)</summary><p class="ar-note">كل خطوة رسالة بأزرارها. في «ماذا يحدث بعد الضغط» اختر «يفتح: …» لتحويل الزر إلى خطوة.</p><div id="arSteps">${list.map(stepCard).join('')}</div><button type="button" class="btn btn-s" id="arAddStep">＋ إضافة خطوة</button></details>`;
+    return `<details class="ar-advanced" ${list.length?'open':''}><summary>🔁 خطوات متعددة (اختياري)</summary><p class="ar-note">كل خطوة رسالة بأزرارها. في «ماذا يحدث بعد الضغط» اختر «يفتح: …» لتحويل الزر إلى خطوة.</p><div id="arSteps">${list.map((step,index)=>stepCard(step,index,list)).join('')}</div><button type="button" class="btn btn-s" id="arAddStep">＋ إضافة خطوة</button></details>`;
   }
   function wireSteps(){
     const wrap=$('arSteps');if(!wrap)return;
     const rewire=()=>{wireSteps();reRenderRows();refreshPreview()};
-    wrap.querySelectorAll('.st-remove').forEach(b=>b.onclick=()=>{b.closest('.ar-step').remove();rewire()});
+    wrap.querySelectorAll('.st-remove').forEach(b=>b.onclick=()=>{const step=b.closest('.ar-step');delete editingSteps[step.dataset.key];step.remove();rewire()});
     wrap.querySelectorAll('.st-add').forEach(b=>b.onclick=()=>{
       const step=b.closest('.ar-step');const box=step.querySelector('.ar-btn-rows');
       if(box.querySelectorAll('[data-btn-row]').length>=10){toast('الحد 10 أزرار للخطوة');return}
@@ -362,18 +365,21 @@
       b.closest('[data-btn-row]').remove();rewire();
     });
     wrap.querySelectorAll('input,textarea,select').forEach(el=>{el.oninput=refreshPreview;el.onchange=refreshPreview});
-    click('arAddStep',()=>{
+    wrap.querySelectorAll('.st-title').forEach(el=>el.oninput=()=>{reRenderRows();refreshPreview()});
+    $('arAddStep').onclick=()=>{
       if(wrap.querySelectorAll('.ar-step').length>=10){toast('الحد 10 خطوات');return}
-      const key='s'+(wrap.querySelectorAll('.ar-step').length+1);
+      const existing=new Set([...wrap.querySelectorAll('.ar-step')].map(el=>el.dataset.key));
+      let n=1;while(existing.has('s'+n))n++;const key='s'+n;
       wrap.insertAdjacentHTML('beforeend',stepCard({key,title:'',text:'',entries:[{}]},wrap.querySelectorAll('.ar-step').length));
       rewire();
-    });
+    };
   }
   function readSteps(){
     const out={};
     [...document.querySelectorAll('#arSteps .ar-step')].forEach(el=>{
       const key=el.dataset.key;
       out[key]={
+        ...(editingSteps[key]||{}),
         title:(el.querySelector('.st-title')?.value||'').trim(),
         text:(el.querySelector('.st-text')?.value||'').trim(),
         entries:[...el.querySelectorAll('[data-btn-row]')].map(row=>({label:row.querySelector('.br-label').value.trim(),value:row.querySelector('.br-value').value.trim(),type:row.querySelector('.br-type')?.value||'quick',next:row.querySelector('.br-next')?.value||''})).filter(x=>x.label),
@@ -382,10 +388,13 @@
     return out;
   }
   function reRenderRows(){
-    const box=document.querySelector('#arTypeFields .ar-btn-rows:not([data-kind="card"]):not([data-kind="step"])');
-    if(!box)return;
-    const kind=box.dataset.kind||'quick';const rows=readBtnRows();const steps=stepList();
-    box.innerHTML=rows.map(r=>btnRow(r,kind,steps)).join('');wireBtnRows();
+    const fields=$('arTypeFields');if(!fields)return;
+    const steps=stepList();
+    fields.querySelectorAll('.br-next').forEach(select=>{
+      const selected=select.value,own=select.closest('.ar-step')?.dataset.key;
+      select.innerHTML='<option value="">يرسل نص الزر</option>'+steps.filter(step=>step.key!==own).map(step=>`<option value="${e(step.key)}">يفتح: ${e(step.title||step.key)}</option>`).join('');
+      if(steps.some(step=>step.key===selected&&step.key!==own))select.value=selected;
+    });
   }
 
   function imagePickerField(currentRef,{id='arReplyImage',title='صورة مع الرد (اختياري)'}={}){
@@ -406,11 +415,26 @@
     });
     if(clear)clear.onclick=()=>{pendingReplyImage=null;clearReplyImage=String(currentRef||'').startsWith('local:');inputEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
   }
-  async function uploadReplyFile(file,type='image'){
+  async function uploadReplyFile(file,type='image',onProgress=null){
     if(!file || !file.size)throw Error('اختر ملفاً غير فارغ');
     if(file.size>MAX_REPLY_FILE_BYTES)throw Error('الملف أكبر من 40 ميغابايت');
     const mime=fileMime(file)||'application/octet-stream';
     if(type==='image'&&!/^image\//.test(mime))throw Error('اختر صورة JPG أو PNG أو WebP أو GIF');
+    if(onProgress && typeof XMLHttpRequest!=='undefined'){
+      return await new Promise((resolve,reject)=>{
+        const xhr=new XMLHttpRequest();xhr.open('POST','/api/replies/upload');xhr.timeout=300000;
+        xhr.setRequestHeader('content-type','application/octet-stream');xhr.setRequestHeader('x-webapp-token',TOKEN);
+        xhr.setRequestHeader('x-reply-media-type',type);xhr.setRequestHeader('x-reply-media-mime',mime);
+        xhr.setRequestHeader('x-reply-media-name',encodeURIComponent(file.name||'file'));
+        xhr.upload.onprogress=event=>onProgress(event.lengthComputable?event.loaded/event.total:0);
+        xhr.onload=()=>{let data={};try{data=JSON.parse(xhr.responseText)}catch{};
+          if(xhr.status<200||xhr.status>=300)return reject(Error(data.error||`تعذّر رفع الملف (HTTP ${xhr.status})`));
+          if(!data.replyContent)return reject(Error('لم يرجع السيرفر مرجع الملف'));resolve(data)};
+        xhr.onerror=()=>reject(Error('تعذّر الاتصال أثناء الرفع؛ حاول مجدداً'));
+        xhr.ontimeout=()=>reject(Error('انتهت مهلة رفع الملف؛ حاول مجدداً'));
+        xhr.onabort=()=>reject(Error('أُلغي رفع الملف'));xhr.send(file);
+      });
+    }
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
     try {
       const res=await fetch('/api/replies/upload', {method:'POST',headers:{
@@ -445,41 +469,116 @@
   function readCards(){return [...document.querySelectorAll('.ar-carousel-card')].map(el=>({title:el.querySelector('.cc-title').value.trim(),body:el.querySelector('.cc-body').value.trim(),imageUrl:(el.querySelector('.cc-image')?.value||'').trim(),imageLocal:(el.querySelector('.cc-image-local')?.value||'').trim(),buttons:[...el.querySelectorAll('[data-btn-row]')].map(row=>({type:row.querySelector('.cc-b-type')?.value==='cta_url'?'cta_url':'quick_reply',label:row.querySelector('.cc-b-label').value.trim(),value:row.querySelector('.cc-b-value').value.trim()})).filter(b=>b.label||b.value)}))}
   function wireCard(card){
     const fileEl=card.querySelector('.cc-image-file'),preview=card.querySelector('.cc-image-preview'),clear=card.querySelector('.cc-image-clear'),hidden=card.querySelector('.cc-image-local');
-    if(fileEl)fileEl.addEventListener('change',()=>{
+    if(fileEl)fileEl.onchange=()=>{
       const file=fileEl.files?.[0];if(!file)return;
       if(!/^image\//.test(fileMime(file))){toast('❌ تعذّرت معرفة صيغة الصورة؛ اختر JPG أو PNG أو WebP أو GIF');fileEl.value='';return}
       if(file.size>MAX_REPLY_FILE_BYTES){toast('❌ الصورة أكبر من 40 ميغابايت');fileEl.value='';return}
       if(preview){preview.hidden=false;preview.innerHTML='<img alt="معاينة الصورة" src="'+URL.createObjectURL(file)+'">'}
       if(clear)clear.hidden=false;
       if(hidden)hidden.dataset.pending='1';
-    });
-    if(clear)clear.addEventListener('click',()=>{if(hidden){hidden.value='';delete hidden.dataset.pending}fileEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true});
+    };
+    if(clear)clear.onclick=()=>{if(hidden){hidden.value='';delete hidden.dataset.pending}fileEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
     const addBtn=card.querySelector('.cc-add-btn');
-    if(addBtn)addBtn.addEventListener('click',()=>{
+    if(addBtn)addBtn.onclick=()=>{
       const rowsBox=card.querySelector('.ar-btn-rows');
       if(rowsBox.querySelectorAll('[data-btn-row]').length>=3){toast('الحد 3 أزرار للبطاقة');return}
       rowsBox.insertAdjacentHTML('beforeend','<div class="ar-btn-row" data-btn-row><input class="cc-b-label" maxlength="24" placeholder="عنوان الزر"><input class="cc-b-value" placeholder="نص الرد أو رابط https://"><select class="cc-b-type"><option value="quick_reply">رد</option><option value="cta_url">رابط</option></select><button type="button" class="ar-btn-del" data-del-row title="حذف">✕</button></div>');
       wireCard(card);
-    });
+    };
     card.querySelectorAll('[data-del-row]').forEach(btn=>btn.onclick=()=>{
       const rowsBox=card.querySelector('.ar-btn-rows');
       if(rowsBox.querySelectorAll('[data-btn-row]').length<=1){toast('اترك زراً واحداً على الأقل للبطاقة');return}
       btn.closest('[data-btn-row]').remove();
     });
   }
+  function albumItemEditor(it={},i=0){
+    const ref=String(it.ref??it.imageLocal??it.imageUrl??it.video??it.image??'');
+    const local=ref.startsWith('local:')?ref:'',url=/^https?:\/\//i.test(ref)?ref:'';
+    return `<article class="al-item" data-album-item><div class="al-item-head"><b class="al-number">الوسيط ${i+1}</b><div><button type="button" class="al-up" aria-label="نقل الوسيط للأعلى">↑</button><button type="button" class="al-down" aria-label="نقل الوسيط للأسفل">↓</button><button type="button" class="al-remove" aria-label="حذف الوسيط">✕</button></div></div>
+      <div class="al-thumb" aria-label="معاينة الوسيط"></div><small class="al-name"></small>
+      <label class="ar-field"><span>النوع</span><select class="al-type"><option value="image" ${it.type!=='video'?'selected':''}>🖼️ صورة</option><option value="video" ${it.type==='video'?'selected':''}>🎬 فيديو</option></select></label>
+      <label class="ar-img-btn al-replace">📁 اختيار ملف أو استبداله<input type="file" class="al-file" accept="image/*,video/*" hidden></label>
+      <label class="ar-field"><span>رابط مباشر اختياري</span><input class="al-url" placeholder="https://…" value="${e(url)}"></label><input type="hidden" class="al-local" value="${e(local)}">
+      <label class="ar-field"><span>تعليق الوسيط (اختياري)</span><input class="al-cap" maxlength="1000" value="${e(it.caption||'')}"></label></article>`;
+  }
+  function releaseAlbumPreviews(root=$('arAlbumItems')){
+    root?.querySelectorAll('[data-album-item]').forEach(row=>{if(row._albumObjectUrl){URL.revokeObjectURL(row._albumObjectUrl);row._albumObjectUrl=''}});
+  }
+  function updateAlbum(){
+    const box=$('arAlbumItems');if(!box)return;
+    const rows=[...box.querySelectorAll('[data-album-item]')];
+    if($('arAlbumCount'))$('arAlbumCount').textContent=`${rows.length} / 30`;
+    rows.forEach((row,i)=>{
+      row.querySelector('.al-number').textContent='الوسيط '+(i+1);
+      row.querySelector('.al-up').disabled=i===0;row.querySelector('.al-down').disabled=i===rows.length-1;
+      const type=row.querySelector('.al-type').value,ref=row.querySelector('.al-local').value,url=row.querySelector('.al-url').value.trim();
+      let src=row._albumObjectUrl||(/^https?:\/\//i.test(url)?url:'');
+      if(!src&&ref.startsWith('local:'))src='/api/replies/'+(type==='video'?'video-preview':'image')+'?ref='+encodeURIComponent(ref)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'');
+      const thumb=row.querySelector('.al-thumb');
+      thumb.innerHTML=src?(type==='video'?`<video src="${e(src)}" muted playsinline preload="metadata"></video><span>▶</span>`:`<img src="${e(src)}" alt="معاينة الوسيط">`):`<span>${type==='video'?'🎬':'🖼️'}</span>`;
+      const media=thumb.querySelector('img,video');if(media)media.onerror=()=>{thumb.textContent=type==='video'?'🎬':'🖼️';thumb.title='المعاينة غير متاحة لهذا الملف'};
+      row.querySelector('.al-name').textContent=row._albumFile?.name||(ref?'ملف محفوظ':url?'رابط مباشر':'لم يُختر ملف');
+    });
+  }
+  function isAlbumMimeSupported(mime){return /^(image\/(jpeg|jpg|png|webp|gif)|video\/[a-z0-9.+-]+)$/i.test(mime)}
+  function setAlbumFile(row,file){
+    const mime=fileMime(file),type=isAlbumMimeSupported(mime)?(mime.startsWith('image/')?'image':'video'):'';
+    if(!type)throw Error(`نوع الملف «${file.name||'غير معروف'}» غير مدعوم؛ الصور المدعومة JPG وPNG وWebP وGIF`);
+    if(!file.size||file.size>MAX_REPLY_FILE_BYTES)throw Error(`الملف «${file.name||''}» فارغ أو أكبر من 40 ميغابايت`);
+    if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);
+    row._albumFile=file;row._albumObjectUrl=URL.createObjectURL(file);row.querySelector('.al-type').value=type;
+    row.querySelector('.al-url').value='';updateAlbum();
+  }
+  function handleAlbumClick(ev){
+    const box=$('arAlbumItems');if(!box)return;
+    if(ev.target.closest('#arAddAlbumItem')){
+      if(box.querySelectorAll('[data-album-item]').length>=30)return toast('❌ الحد 30 وسيطاً');
+      box.insertAdjacentHTML('beforeend',albumItemEditor());updateAlbum();refreshPreview();return;
+    }
+    const row=ev.target.closest('[data-album-item]');if(!row)return;
+    if(ev.target.closest('.al-remove')){if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);row.remove()}
+    else if(ev.target.closest('.al-up')&&row.previousElementSibling)box.insertBefore(row,row.previousElementSibling);
+    else if(ev.target.closest('.al-down')&&row.nextElementSibling)box.insertBefore(row.nextElementSibling,row);
+    else return;
+    updateAlbum();refreshPreview();
+  }
+  function handleAlbumChange(ev){
+    const box=$('arAlbumItems');if(!box)return;
+    if(ev.target.id==='arAlbumFiles'){
+      const files=[...ev.target.files],room=30-box.querySelectorAll('[data-album-item]').length;
+      if(files.length>room){toast(`❌ يمكنك إضافة ${room} ملفات فقط؛ الحد 30`);ev.target.value='';return}
+      let errors=[];
+      for(const file of files){
+        const mime=fileMime(file);if(!isAlbumMimeSupported(mime)||!file.size||file.size>MAX_REPLY_FILE_BYTES){errors.push(file.name||'ملف');continue}
+        box.insertAdjacentHTML('beforeend',albumItemEditor());const row=box.lastElementChild;
+        try{setAlbumFile(row,file)}catch(err){row.remove();errors.push(file.name||'ملف')}
+      }
+      ev.target.value='';updateAlbum();refreshPreview();
+      if(errors.length)toast('❌ لم تُضف الملفات غير المدعومة أو الأكبر من 40 ميغابايت (الصور: JPG وPNG وWebP وGIF): '+errors.join('، '));
+      else if(files.length)toast(`✅ أُضيف ${files.length} ملف إلى الألبوم`);
+      return;
+    }
+    const row=ev.target.closest('[data-album-item]');if(!row)return;
+    if(ev.target.matches('.al-file')){const file=ev.target.files?.[0];if(file)try{setAlbumFile(row,file)}catch(err){ev.target.value='';toast('❌ '+err.message)}}
+    if(ev.target.matches('.al-url')&&ev.target.value.trim()){
+      row.querySelector('.al-local').value='';row._albumFile=null;if(row._albumObjectUrl)URL.revokeObjectURL(row._albumObjectUrl);row._albumObjectUrl='';row.querySelector('.al-file').value='';
+    }
+    updateAlbum();refreshPreview();
+  }
   function wireCards(){
     const list=$('arCards');if(!list)return;
-    const paint=cards=>{
-      list.innerHTML=cards.map(cardEditor).join('');
-      list.querySelectorAll('.ar-carousel-card').forEach((card,index)=>{
-        wireCard(card);
-        const rm=card.querySelector('.cc-remove');
-        if(rm)rm.onclick=()=>{try{const all=readCards();if(all.length<=2){toast('أقل عدد بطاقات 2');return}all.splice(index,1);paint(all)}catch(err){toast('❌ '+err.message)}};
-      });
-    };
-    let initial=[blankCard(),blankCard()];
-    try{const parsed=JSON.parse(editing?.replyContent||'{}');if(Array.isArray(parsed.cards)&&parsed.cards.length)initial=parsed.cards}catch{}
-    paint(initial);
+    const update=()=>list.querySelectorAll('.ar-carousel-card').forEach((card,index)=>{
+      card.dataset.card=String(index);const heading=card.querySelector('h3');if(heading)heading.textContent='البطاقة '+(index+1);
+      wireCard(card);
+      const rm=card.querySelector('.cc-remove');
+      if(rm)rm.onclick=()=>{if(list.querySelectorAll('.ar-carousel-card').length<=2){toast('أقل عدد بطاقات 2');return}card.remove();update();refreshPreview()};
+    });
+    update();
+    $('arAddCard').onclick=()=>{if(list.querySelectorAll('.ar-carousel-card').length>=10){toast('❌ الحد 10 بطاقات');return}list.insertAdjacentHTML('beforeend',cardEditor(blankCard(),list.querySelectorAll('.ar-carousel-card').length));update();refreshPreview()};
+  }
+  function wireRichTypes(){
+    const fields=$('arTypeFields');if(!fields)return;
+    updateAlbum();
     // ═══ [RICH-TYPES v8.99.13] أحداث نماذج الأنواع الخمسة ═══
     // ① تصويت — إضافة خيار / حذف خيار
     click('arAddPollOpt',()=>{
@@ -508,7 +607,7 @@
       box.appendChild(row);
     });
     // ③ حذف ديناميكي (تفويض الحدث على مستوى المستند)
-    document.addEventListener('click',(ev)=>{
+    fields.onclick=(ev)=>{
       if(ev.target.closest('[data-poll-del]')){
         const row=ev.target.closest('[data-poll-opt]');
         const box=$('arPollOpts');
@@ -529,11 +628,18 @@
         const l=$('arProdImageLocal'), u=$('arProdImageUrl'), pv=document.querySelector('.pr-image-preview');
         if(l)l.value=''; if(u)u.value='';
         if(pv){pv.innerHTML='';pv.hidden=true}
+        const f=fields.querySelector('.pr-image-file');if(f)f.value='';
         prClear.hidden=true;
       }
-    });
+      if(ev.target.closest('[data-pr-del]')){
+        const row=ev.target.closest('[data-pr-opt]'),box=$('arPrOpts');
+        if(row&&box&&box.querySelectorAll('[data-pr-opt]').length>2)row.remove();else toast('يجب أن يبقى خياران على الأقل');
+      }
+      handleAlbumClick(ev);
+    };
     // ⑤ رفع صورة المنتج ⇒ معاينة
-    document.addEventListener('change',(ev)=>{
+    fields.onchange=(ev)=>{
+      handleAlbumChange(ev);
       const f=ev.target.closest('.pr-image-file');
       if(!f)return;
       const file=f.files?.[0]; if(!file)return;
@@ -541,26 +647,8 @@
       const clr=document.querySelector('.pr-image-clear');
       if(pv){pv.innerHTML=`<img alt="معاينة" src="${URL.createObjectURL(file)}">`;pv.hidden=false}
       if(clr)clr.hidden=false;
-    });
+    };
 
-    // [RICH-TYPES-2] إضافة/حذف وسيط ألبوم
-    click('arAddAlbumItem',()=>{
-      const box=$('arAlbumItems'); if(!box)return;
-      const n=box.querySelectorAll('[data-album-item]').length;
-      if(n>=30){toast('الحد 30 وسيطاً');return}
-      const el=document.createElement('div');
-      el.className='al-item'; el.setAttribute('data-album-item','');
-      el.innerHTML=`<h3>الوسيط ${n+1}</h3><label class="ar-field"><span>النوع</span><select class="al-type"><option value="image">🖼️ صورة</option><option value="video">🎬 فيديو</option></select></label><label class="ar-field"><span>ملف من الجهاز</span><input type="file" class="al-file" accept="image/*,video/*"></label><label class="ar-field"><span>أو رابط مباشر</span><input class="al-url" placeholder="https://…"></label><input type="hidden" class="al-local" value=""><label class="ar-field"><span>تعليق هذا الوسيط (اختياري)</span><input class="al-cap" maxlength="1000"></label><button type="button" class="btn btn-s al-remove">حذف الوسيط</button>`;
-      box.appendChild(el);
-    });
-    document.addEventListener('click',(ev)=>{
-      if(ev.target.closest('.al-remove')){
-        const row=ev.target.closest('[data-album-item]');
-        const box=$('arAlbumItems');
-        if(row&&box&&box.querySelectorAll('[data-album-item]').length>2){row.remove()}
-        else toast('الألبوم يحتاج وسيطين على الأقل');
-      }
-    });
     // [POLL-RESULT] إضافة/حذف خيار
     click('arAddPrOpt',()=>{
       const box=$('arPrOpts'); if(!box)return;
@@ -571,23 +659,16 @@
       row.innerHTML=`<input class="pr-opt-name" maxlength="100" placeholder="الخيار ${n+1}" style="flex:2"><input class="pr-opt-votes" type="number" min="0" placeholder="أصوات" value="0" style="flex:1"><button type="button" class="ar-btn-del" data-pr-del title="حذف">✕</button>`;
       box.appendChild(row);
     });
-    document.addEventListener('click',(ev)=>{
-      if(ev.target.closest('[data-pr-del]')){
-        const row=ev.target.closest('[data-pr-opt]');
-        const box=$('arPrOpts');
-        if(row&&box&&box.querySelectorAll('[data-pr-opt]').length>2){row.remove()}
-        else toast('يجب أن يبقى خياران على الأقل');
-      }
-    });
-    click('arAddCard',()=>{try{const cards=readCards();if(cards.length>=10)throw Error('الحد 10 بطاقات');cards.push(blankCard());paint(cards)}catch(err){toast('❌ '+err.message)}});
+
   }
   // ═══ [PREVIEW] معاينة تقريبية كما تظهر الرسالة في واتساب ═══
   function refreshPreview(){
     const box=$('arPreview');if(!box)return;
     const type=$('arType')?.value||'text';
-    const img=document.querySelector('#arImagePreview img')?.getAttribute('src')||'';
+    const img=document.querySelector('#arReplyImagePreview img')?.getAttribute('src')||'';
     const mediaFile=$('arFile')?.files?.[0];
-    const mediaPreview=(type==='image'&&mediaFile&&/^image\//.test(fileMime(mediaFile)))?URL.createObjectURL(mediaFile):'';
+    if(mediaFile!==previewMediaFile){releaseSingleMediaPreview();if(type==='image'&&mediaFile&&/^image\//.test(fileMime(mediaFile))){previewMediaFile=mediaFile;previewMediaObject=URL.createObjectURL(mediaFile)}}
+    const mediaPreview=previewMediaObject;
     let html='';
     // ═══ [RICH-TYPES v8.99.13] معاينات الأنواع الخمسة ═══
     if(type==='poll'){
@@ -616,18 +697,8 @@
       const priceTxt=pr&&Number.isFinite(Number(pr))?`${Number(pr).toFixed(2)} ${cu}`:'<span class="pv-muted">بدون سعر</span>';
       html=`<div class="pv-bubble">${im?`<img class="pv-img" src="${im}">`:''}<div class="pv-text"><b>🛍️ ${e(t)||'<span class="pv-muted">اسم المنتج…</span>'}</b></div><div class="pv-text">${e(d)}</div><div class="pv-card" style="display:flex;justify-content:space-between"><span>💰 السعر</span><b>${priceTxt}</b></div><div class="pv-btn">👁️ عرض المنتج</div></div>`;
     } else if(type==='album'){
-      const items=[...document.querySelectorAll('[data-album-item]')].map(el=>{
-        const local=(el.querySelector('.al-local')?.value||'').trim();
-        const url=(el.querySelector('.al-url')?.value||'').trim();
-        const f=el.querySelector('.al-file')?.files?.[0];
-        return { type:el.querySelector('.al-type')?.value||'image', src:local?local:url, file:f, caption:(el.querySelector('.al-cap')?.value||'').trim() };
-      }).filter(x=>x.src||x.file);
-      const thumbs=items.map((it,i)=>{
-        let src=it.src;
-        if(it.file)src=URL.createObjectURL(it.file);
-        else if(src&&src.startsWith('local:'))src='';
-        return `<div class="pv-card" style="min-width:120px">${src?`<img class="pv-img" src="${e(src)}">`:`<div style="padding:20px;text-align:center">${it.type==='video'?'🎬':'🖼️'}</div>`}<b>${i+1}</b>${it.caption?`<span>${e(it.caption)}</span>`:''}</div>`;
-      }).join('');
+      const items=[...document.querySelectorAll('[data-album-item]')].filter(row=>row._albumFile||row.querySelector('.al-local').value||row.querySelector('.al-url').value.trim());
+      const thumbs=items.map((row,i)=>`<div class="pv-card" style="min-width:120px">${row.querySelector('.al-thumb').innerHTML}<b>${i+1}</b>${row.querySelector('.al-cap').value?`<span>${e(row.querySelector('.al-cap').value)}</span>`:''}</div>`).join('');
       html=`<div class="pv-bubble">${$('arAlbumCaption')?.value?`<div class="pv-text">${e($('arAlbumCaption').value)}</div>`:''}<div class="pv-cards" style="display:flex;gap:6px;overflow-x:auto">${thumbs||'<div class="pv-muted">لا وسائط</div>'}</div><div class="pv-foot">${e($('arAlbumFooter')?.value||'')||`${items.length} وسائط`}</div></div>`;
     } else if(type==='group_invite'){
       const sub=$('arInviteSubject')?.value||'', lnk=$('arInviteLink')?.value||'', txt=$('arInviteText')?.value||'', dys=$('arInviteDays')?.value||'3';
@@ -660,7 +731,7 @@
       html=`<div class="pv-bubble"><div class="pv-text"><b>📊 ${e(nm)||'<span class="pv-muted">سؤال التصويت…</span>'}</b></div>${opts.map(o=>{const pct=Math.round((o.votes/tot)*100);return `<div style="padding:4px 0"><small>${e(o.option)} · ${o.votes} (${pct}%)</small><div style="height:6px;background:#333;border-radius:3px"><div style="height:6px;background:#25d366;border-radius:3px;width:${pct}%"></div></div></div>`}).join('')||'<div class="pv-muted">لا خيارات</div>'}<div class="pv-foot">إجمالي الأصوات: ${tot}</div></div>`;
     } else if(type.startsWith('button_')){
       const entries=readBtnRows();
-      html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${(()=>{const st=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';const limRaw=($('arBtnLimit')?.value||'').trim();const LIM={auto:2,compact:10,split:2,stacked:1,sheet:0};const lim=limRaw!==''?Math.max(0,Math.min(10,Number(limRaw)||0)):(LIM[st]??2);const inB=entries.slice(0,lim),inSheet=entries.slice(lim);const div=$('arBtnDividers')?.checked;return (inB.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join(div?'<div class="pv-div"></div>':'')||'')+(inSheet.length&&lim<entries.length?`<div class="pv-sheet">⬒ ${e(($('arBtnListTitle')?.value||'').trim()||'الخيارات')} · ${inSheet.length} في ورقة سفلية</div>`:'')||'<div class="pv-muted">لا أزرار بعد</div>'})()}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
+      html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e($('arButtonBody')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-btns">${(()=>{const st=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';const limEl=$('arBtnLimit');const limRaw=limEl?.dataset.style===st?(limEl.value||'').trim():'';const LIM={auto:2,compact:10,split:2,stacked:1,sheet:0};const legacy=document.querySelector('input[name="arBtnKind"]:checked')?.value==='template';const lim=legacy?3:limRaw!==''?Math.max(0,Math.min(10,Number(limRaw)||0)):(LIM[st]??2);const inB=entries.slice(0,lim),inSheet=entries.slice(lim);const div=$('arBtnDividers')?.checked;return (inB.map(x=>`<div class="pv-btn">${e(x.label||'زر')}<small>${e(BTN_TYPE_LABELS[x.type]||'رد')}${x.next?' → خطوة':''}</small></div>`).join(div?'<div class="pv-div"></div>':'')||'')+(inSheet.length&&lim<entries.length?`<div class="pv-sheet">⬒ ${e(($('arBtnListTitle')?.value||'').trim()||'الخيارات')} · ${inSheet.length} في ورقة سفلية</div>`:'')||'<div class="pv-muted">لا أزرار بعد</div>'})()}</div><div class="pv-foot">اختر من الخيارات</div></div>`;
     }else if(type==='carousel'){
       let cards=[];try{cards=readCards()}catch{}
       html=`<div class="pv-bubble"><div class="pv-text">${e($('arCarouselCaption')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-cards">${cards.map((c,i)=>{const im=document.querySelector(`.ar-carousel-card[data-card="${i}"] .cc-image-preview img`)?.getAttribute('src')||'';return `<div class="pv-card">${im?`<img class="pv-img" src="${im}">`:''}<b>${e(c.title||'بطاقة')}</b><span>${e(c.body||'')}</span><div class="pv-btns">${(c.buttons||[]).map(b=>`<div class="pv-btn">${e(b.label||'زر')}</div>`).join('')||'<div class="pv-muted">لا أزرار</div>'}</div></div>`}).join('')}</div><div class="pv-foot">${e($('arCarouselFooter')?.value||'')}</div></div>`;
@@ -923,22 +994,14 @@
     }
     // ═══ [RICH-TYPES-2 v8.99.14] نماذج الأنواع الخمسة الثانية ═══
     if(type==='album'){
-      let cfg={caption:'',footer:'',items:[{type:'image',ref:'',caption:''},{type:'image',ref:'',caption:''}]};
-      try{const p=JSON.parse(r.replyContent||'{}');if(p.caption)cfg.caption=p.caption;if(p.footer)cfg.footer=p.footer;if(Array.isArray(p.items)&&p.items.length)cfg.items=p.items}catch{}
-      const rows=cfg.items.map((it,i)=>{
-        const ref=it.ref||'';const isLocal=ref.startsWith('local:');const isUrl=/^https?:\/\//.test(ref);
-        return `<div class="al-item" data-album-item><h3>الوسيط ${i+1}</h3>
-          <label class="ar-field"><span>النوع</span><select class="al-type"><option value="image" ${it.type!=='video'?'selected':''}>🖼️ صورة</option><option value="video" ${it.type==='video'?'selected':''}>🎬 فيديو</option></select></label>
-          <label class="ar-field"><span>ملف من الجهاز</span><input type="file" class="al-file" accept="image/*,video/*"></label>
-          <label class="ar-field"><span>أو رابط مباشر</span><input class="al-url" placeholder="https://…" value="${isUrl?e(ref):''}"></label>
-          <input type="hidden" class="al-local" value="${isLocal?e(ref):''}">
-          <label class="ar-field"><span>تعليق هذا الوسيط (اختياري)</span><input class="al-cap" maxlength="1000" value="${e(it.caption||'')}"></label>
-          <button type="button" class="btn btn-s al-remove">حذف الوسيط</button></div>`;
-      }).join('');
+      let cfg={caption:'',footer:'',items:[]};
+      try{const p=JSON.parse(r.replyContent||'{}');cfg.caption=p.caption||'';cfg.footer=p.footer||'';cfg.items=Array.isArray(p.items)?p.items:(Array.isArray(p.media)?p.media:[])}catch{}
       return area('arAlbumCaption','نص الرسالة مع الألبوم',cfg.caption||'')+
         input('arAlbumFooter','التذييل (اختياري)',cfg.footer||'')+
-        `<div id="arAlbumItems">${rows}</div><button type="button" class="btn btn-s" id="arAddAlbumItem">＋ إضافة وسيط</button>`+
-        '<div class="ar-note">🖼️ ألبوم واتساب: من 2 إلى 30 صورة/فيديو في رسالة واحدة قابلة للتمرير.<br>📦 كل وسيط يُرسل برسالة منفصلة مرتبطة بالألبوم (بروتوكول MEDIA_ALBUM).</div>';
+        `<div class="al-toolbar"><div><b>وسائط الألبوم</b><small id="arAlbumCount" aria-live="polite">${cfg.items.length} / 30</small></div><label class="ar-img-btn">📁 اختيار صور وفيديوهات<input id="arAlbumFiles" type="file" accept="image/*,video/*" multiple hidden></label><button type="button" class="btn btn-s" id="arAddAlbumItem">＋ إضافة رابط</button></div>`+
+        `<p class="ar-note">اختر عدة ملفات دفعة واحدة، أو أضف رابطاً مباشراً. لكل ملف حد 40 ميغابايت؛ الألبوم من 2 إلى 30 وسيطاً.</p>`+
+        `<div id="arAlbumProgress" class="al-progress" hidden aria-live="polite"><span></span><progress max="100" value="0"></progress></div>`+
+        `<div id="arAlbumItems" class="al-grid">${cfg.items.map(albumItemEditor).join('')}</div>`;
     }
     if(type==='group_invite'){
       let cfg={link:'',subject:'',text:'',expiresInDays:3,imageRef:''};
@@ -1045,26 +1108,27 @@
     //      الأجهزة — تحكم محسوس في المظهر.
     // والأزرار الأفقية الحقيقية خيار منفصل تماماً (قالب قديم).
     function buttonLayoutField(cfg){
-      const isTpl = cfg.buttonStyle === 'template';
-      const style = isTpl ? 'auto' : (cfg.buttonStyle || 'auto');
-      const layoutOpts = [
-        ['auto','🎲 افتراضي','بلا تدخّل — كما يقرّره واتساب'],
-        ['compact','⬇️ كاملة العرض','أزرار كبيرة واضحة'],
-        ['split','⚌ مضغوطة','أزرار صغيرة (حتى 10 في صف)'],
-        ['sheet','⬒ في ورقة سفلية','بلا أزرار في الفقاعة'],
+      const isTpl=cfg.buttonStyle==='template';
+      const style=isTpl?'auto':(cfg.buttonStyle||'auto');
+      const layoutOpts=[
+        ['auto','افتراضي واتساب','يحدد واتساب العرض حسب الجهاز.','◌ ◌'],
+        ['compact','10 أزرار داخل الرسالة','حتى 10 أزرار داخل الرسالة.','▰ ▰ ▰'],
+        ['split','زران داخل الرسالة','الباقي في القائمة السفلية.','▰ ▰ ···'],
+        ['stacked','زر واحد داخل الرسالة','الباقي في القائمة السفلية.','▰ ···'],
+        ['sheet','كل الخيارات في القائمة السفلية','لا أزرار داخل الرسالة.','☰'],
       ];
-      return `<div class="ar-field"><span>🧩 نوع رسالة الأزرار</span>`+
-        `<div class="bl-grid">`+
-        `<label class="bl-opt${!isTpl?' bl-on':''}" data-bl="modern"><input type="radio" name="arBtnKind" value="modern" ${!isTpl?'checked':''}><b>⬇️ أزرار حديثة</b><small>حتى 10 · قوائم وخطوات · موصى بها</small></label>`+
-        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnKind" value="template" ${isTpl?'checked':''}><b>⚌ أزرار صغيرة أفقية</b><small>أزرار رد صغيرة · حتى 3 · صورة مصغّرة</small></label>`+
-        `</div></div>`+
-        `<div id="arClassicLayoutNote" class="ar-note" ${isTpl?'':'hidden'}>⚠️ لأزرار الرد: تُعرض الصورة كمصغّر داخل رأس موقع (قد يفتح خريطة عند ضغط الصورة). جرّبناه في قروب، وقد يختلف المظهر على أجهزة أخرى. عند خطأ إرسال ظاهر نحاول الأزرار الحديثة؛ اكتمال الإرسال لا يضمن ظهور الرسالة.</div>`+
-        `<div id="arModernLayoutFields" ${isTpl?'hidden':''}><div class="ar-field"><span>📐 تخطيط الأزرار الحديثة</span>`+
-        `<div class="bl-grid">${layoutOpts.map(([v,t,d])=>`<label class="bl-opt${style===v?' bl-on':''}" data-bl="${v}"><input type="radio" name="arBtnStyle" value="${v}" ${style===v?'checked':''}><b>${t}</b><small>${d}</small></label>`).join('')}</div>`+
-        `<label class="ar-field ar-inline"><input id="arBtnDividers" type="checkbox" ${cfg.dividerIndices?'checked':''}><span>فواصل بين الأزرار</span></label></div>`+
-        `<div class="ar-note">💡 خيارات الورقة السفلية قد يختلف عرضها بين الأجهزة. للأزرار الصغيرة اختر «أزرار صغيرة أفقية» أعلاه.</div></div>`;
+      const custom=Number.isInteger(Number(cfg.inThreadButtonsLimit))&&cfg.inThreadButtonsLimit!==undefined&&cfg.inThreadButtonsLimit!==''?String(cfg.inThreadButtonsLimit):'';
+      const label=isTpl?'أزرار أفقية صغيرة قديمة':(layoutOpts.find(x=>x[0]===style)?.[1]||layoutOpts[0][1]);
+      const current=!isTpl&&custom!==''?`${label} · عدد مخصص: ${custom}`:label;
+      return `<section class="ar-layout-card"><div class="ar-layout-head"><div><span>🎛️ شكل الأزرار</span><strong id="arLayoutSummary">${e(current)}</strong></div><small>المظهر تقريبي وقد يختلف حسب واتساب والجهاز</small></div>`+
+        `<details class="ar-layout-options"><summary>عرض الخيارات وتعديلها</summary>`+
+        `<div class="bl-grid"><label class="bl-opt${!isTpl?' bl-on':''}" data-bl="modern"><input type="radio" name="arBtnKind" value="modern" ${!isTpl?'checked':''}><b>أزرار حديثة</b><small>تخطيط قابل للتعديل · حتى 10 أزرار</small></label>`+
+        `<label class="bl-opt${isTpl?' bl-on':''}" data-bl="template"><input type="radio" name="arBtnKind" value="template" ${isTpl?'checked':''}><b>⚌ أزرار أفقية صغيرة قديمة</b><small>قالب قديم منفصل · حتى 3 أزرار رد</small><i>▰ ▰ ▰</i></label></div>`+
+        `<div id="arClassicLayoutNote" class="ar-note" ${isTpl?'':'hidden'}>⚠️ قد يختلف شكل الصورة والأزرار بين الأجهزة؛ عند تعذّر الإرسال تُجرّب الأزرار الحديثة.</div>`+
+        `<div id="arModernLayoutFields" ${isTpl?'hidden':''}><input type="hidden" id="arBtnLimit" value="${e(custom)}" data-style="${e(style)}"><div class="bl-grid bl-presets">${layoutOpts.map(([v,t,d,preview])=>`<label class="bl-opt${style===v?' bl-on':''}" data-bl="${v}"><input type="radio" name="arBtnStyle" value="${v}" data-label="${e(t)}" ${style===v?'checked':''}><b>${e(t)}</b><small>${e(d)}</small><i>${e(preview)}</i></label>`).join('')}</div>`+
+        `<label class="ar-field ar-inline"><input id="arBtnDividers" type="checkbox" ${cfg.dividerIndices?'checked':''}><span>فواصل بين الأزرار</span></label></div></details></section>`;
     }
-    if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind)+buttonLayoutField(cfg)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
+    if(type.startsWith('button_')){let cfg={text:'',entries:[],steps:{}};try{cfg=JSON.parse(r.replyContent||'{}')}catch{}const kind=BTN_KIND[type]||'quick';editingSteps=cfg.steps||{};return area('arButtonBody','نص الرسالة',cfg.text||'')+btnRows(cfg.entries||[],kind,Object.entries(cfg.steps||{}).map(([key,step])=>({key,title:String(step?.title||'')})))+buttonLayoutField(cfg)+stepsEditor(cfg.steps||{})+imagePickerField(r.imageRef,{title:'صورة مع الأزرار (اختياري)'});}
     const withImage=['text','ai'].includes(type)?imagePickerField(r.imageRef,{title:'صورة مع الرد (اختياري)'}):'';
     return area('arContent',type==='ai'?'برومبت الرد (اختياري)':type==='reaction'?'الإيموجي':'نص الرد',r.replyContent==='__ai_default__'?'':r.replyContent||'',type==='text'?'المتغيرات: {name} (منشن في القروبات) {number} {group} {time} {date} {random}':type==='ai'?'اتركه فارغاً لاستخدام الإعداد الافتراضي.':'')+withImage;
   }
@@ -1115,12 +1179,13 @@
     } catch (e) { /* لا نُعطّل المحرر إن فشل شيء هنا */ }
     const syncNumbers=()=>{const target=$('arTarget').value;$('arNumbersWrap').style.display=['specific','multiple'].includes(target)?'':'none';const unknown=target==='unknown';$('arCase').disabled=unknown;if(unknown)$('arCase').checked=false;const scope=$('arScope');if(unknown){scope.value='private';scope.disabled=true;}else{scope.disabled=false;}const note=$('arTargetNote');if(note)note.textContent=target==='all'?'الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.':target==='unknown'?'يعمل في الخاص فقط مع غير الموجودين في قسم الأشخاص. اترك الكلمة فارغة لمطابقة أي رسالة، والتطابق غير حساس لحالة الأحرف.':target==='self'?'هذا الخيار يطابق رسائل الرقم المرتبط فقط.':'اختر الأرقام المستهدفة في الحقل أدناه.'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
     $('arType').addEventListener('change',()=>{
+      releaseAlbumPreviews();releaseSingleMediaPreview();
       $('arTypeFields').innerHTML=makeBody($('arType').value,{});
       wireHtmlStudio();
-      wireCards();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');
+      wireCards();wireRichTypes();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');
       refreshPreview();
     });
-    wireCards();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');
+    wireHtmlStudio();wireCards();wireRichTypes();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');
     if(!editing.id)wireTemplates();
     $('arForm').addEventListener('change',ev=>{
       if(!['arBtnKind','arBtnStyle'].includes(ev.target?.name))return;
@@ -1134,6 +1199,8 @@
         if(note)note.hidden=!horizontal;
         if(modern)modern.hidden=horizontal;
       }
+      const summary=$('arLayoutSummary');
+      if(summary){const kind=form.querySelector('input[name="arBtnKind"]:checked')?.value;const chosen=form.querySelector('input[name="arBtnStyle"]:checked');const limit=$('arBtnLimit');const custom=limit&&limit.dataset.style===chosen?.value&&limit.value!==''?` · عدد مخصص: ${limit.value}`:'';summary.textContent=kind==='template'?'أزرار أفقية صغيرة قديمة':(chosen?.dataset?.label||'افتراضي واتساب')+custom}
     });
     $('arForm').addEventListener('input',refreshPreview);
     $('arForm').addEventListener('change',refreshPreview);
@@ -1210,7 +1277,7 @@
   }
 
   async function saveEditor(event){
-    event.preventDefault();const b=$('arSave');b.disabled=true;b.textContent='جارٍ الحفظ…';
+    event.preventDefault();const b=$('arSave');if(b.disabled)return;b.disabled=true;b.textContent='جارٍ الحفظ…';const form=$('arForm'),closeButton=$('arClose');if(form)form.inert=true;if(closeButton)closeButton.disabled=true;
     try{
       const type=$('arType').value; const payload={id:editing.id,name:($('arName')?.value||'').trim(),folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,
         // [v8.98.9] الاستثناءات تُحفظ مع الرد — مصدرها arExclSel
@@ -1325,29 +1392,26 @@
       }
       // ═══ [RICH-TYPES-2 v8.99.14] جمع بيانات الأنواع الخمسة الثانية ═══
       if(type==='album'){
-        b.textContent='جارٍ رفع وسائط الألبوم…';
         const elItems=[...document.querySelectorAll('[data-album-item]')];
-        const items=[];
+        if(elItems.length<2||elItems.length>30)throw Error('الألبوم يحتاج من 2 إلى 30 وسيطاً');
+        for(const el of elItems){if(!el._albumFile&&!el.querySelector('.al-local').value.trim()&&!el.querySelector('.al-url').value.trim())throw Error('أضف ملفاً أو رابطاً لكل وسيط');}
+        const progress=$('arAlbumProgress'),items=[];let completed=0;
+        const pending=elItems.filter(el=>el._albumFile).length;
+        if(progress){progress.hidden=!pending;progress.querySelector('progress').value=0;}
         for(const el of elItems){
-          let local=(el.querySelector('.al-local')?.value||'').trim();
-          const url=(el.querySelector('.al-url')?.value||'').trim();
-          const file=el.querySelector('.al-file')?.files?.[0];
-          if(file){local=(await uploadReplyFile(file,el.querySelector('.al-type')?.value==='video'?'video':'image')).replyContent;}
-          const ref=local||url;
-          if(!ref)continue;
-          items.push({
-            type:el.querySelector('.al-type')?.value==='video'?'video':'image',
-            ref,
-            caption:(el.querySelector('.al-cap')?.value||'').trim(),
-          });
+          let local=el.querySelector('.al-local').value.trim();const url=el.querySelector('.al-url').value.trim();
+          const file=el._albumFile;
+          if(file){
+            b.textContent=`جارٍ رفع ${completed+1} من ${pending}…`;
+            if(progress)progress.querySelector('span').textContent=`رفع الملف ${completed+1} من ${pending}`;
+            local=(await uploadReplyFile(file,el.querySelector('.al-type').value,p=>{if(progress)progress.querySelector('progress').value=Math.round((completed+p)/pending*100)})).replyContent;
+            el.querySelector('.al-local').value=local;el._albumFile=null;el.querySelector('.al-file').value='';completed++;
+            if(progress)progress.querySelector('progress').value=Math.round(completed/pending*100);
+          }
+          items.push({type:el.querySelector('.al-type').value==='video'?'video':'image',ref:local||url,caption:el.querySelector('.al-cap').value.trim()});
         }
-        if(items.length<2)throw Error('الألبوم يحتاج وسيطين على الأقل');
-        if(items.length>30)throw Error('الحد 30 وسيطاً');
-        payload.replyContent=JSON.stringify({
-          caption:($('arAlbumCaption')?.value||'').trim(),
-          footer:($('arAlbumFooter')?.value||'').trim(),
-          items,
-        });
+        updateAlbum();
+        payload.replyContent=JSON.stringify({caption:($('arAlbumCaption')?.value||'').trim(),footer:($('arAlbumFooter')?.value||'').trim(),items});
       }
       if(type==='group_invite'){
         const link=($('arInviteLink')?.value||'').trim();
@@ -1422,19 +1486,24 @@
         // [BUTTON-LAYOUT v8.99.20] 🧩 نوع الرسالة + التخطيط
         const btnKind=document.querySelector('input[name="arBtnKind"]:checked')?.value||'modern';
         const btnStyle=document.querySelector('input[name="arBtnStyle"]:checked')?.value||'auto';
-        Object.assign(payload,{
-          ...(btnKind==='template'?{buttonStyle:'template'}:{}),
-          ...(btnKind==='modern'&&btnStyle!=='auto'?{buttonStyle:btnStyle}:{}),
-          ...(btnKind==='modern'&&$('arBtnDividers')?.checked?{dividerIndices:true}:{}),
-        });
+        let previous={};
+        if(editing.replyType===type){try{const parsed=JSON.parse(editing.replyContent||'{}');if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))previous=parsed}catch{}}
+        const originalStyle=previous.buttonStyle||'auto',selectedStyle=btnKind==='template'?'template':btnStyle;
+        const config={...previous};
+        if(selectedStyle==='auto')delete config.buttonStyle;else config.buttonStyle=selectedStyle;
+        if(originalStyle!==selectedStyle)delete config.inThreadButtonsLimit;
+        if(btnKind==='modern'){
+          if($('arBtnDividers')?.checked){if(!config.dividerIndices)config.dividerIndices=true;}
+          else delete config.dividerIndices;
+        }
         const entries=readBtnRows().map(x=>({label:x.label,value:x.value,type:x.type||'quick',...(x.next?{next:x.next}:{})}));
         if(!entries.length)throw Error('أضف زراً واحداً على الأقل');
         if(type==='button_url'&&entries.some(x=>x.type==='url'&&!/^https?:\/\//i.test(x.value)))throw Error('أزرار الروابط تحتاج رابطاً يبدأ بـ https://');
         const steps=readSteps();
         if(Object.values(steps).some(s=>!s.text))throw Error('اكتب نص كل خطوة');
-        // [BUTTON-TEMPLATE v8.99.19]
-        payload.replyContent=JSON.stringify({...payload,text:$('arButtonBody').value.trim(),entries,...(Object.keys(steps).length?{steps}:{})});
-        delete payload.buttonStyle; delete payload.dividerIndices;
+        config.text=$('arButtonBody').value.trim();config.entries=entries;
+        if(Object.keys(steps).length)config.steps=steps;else delete config.steps;
+        payload.replyContent=JSON.stringify(config);
       }
       // [REPLY-IMAGE] صورة اختيارية مع أي رد نصي أو أزرار
       if(['text','ai','button_quick','button_url','button_list'].includes(type)){
@@ -1447,7 +1516,7 @@
         else {if(editing.replyType!==type)throw Error('ارفع ملفاً');payload.replyContent=editing.replyContent||'';payload._audioMime=editing._audioMime||'';payload._fileName=editing._fileName||'';}
       }
       await api('/api/replies/save',payload);close();await refresh();render(host,Q);toast('✅ تم حفظ الرد');
-    }catch(err){toast('❌ '+err.message)}finally{if(b.isConnected){b.disabled=false;b.textContent='💾 حفظ الرد'}}
+    }catch(err){toast('❌ '+err.message)}finally{if(form)form.inert=false;if(closeButton)closeButton.disabled=false;if(b.isConnected){b.disabled=false;b.textContent='💾 حفظ الرد'}}
   }
   window.RepliesUI={render};
 })();

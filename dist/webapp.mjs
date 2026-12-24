@@ -697,6 +697,19 @@ export function registerWebApp(app, { scheduleService, replyService, aiService, 
     res.setHeader('Cache-Control', 'private, max-age=120');
     res.end(image.buffer);
   }));
+  // Saved album videos: authenticated, owner-scoped and byte-range streamed.
+  app.get('/api/replies/video-preview', guard(async (uid, req, res) => {
+    const {openVideoPreview,videoPreviewRange}=await import('../services/reply-media.mjs');
+    const video=await openVideoPreview(uid,req.query?.ref||'');
+    const range=videoPreviewRange(req.headers.range,video.size);
+    if(!range){await video.fd.close();res.status(416);res.setHeader('Content-Range',`bytes */${video.size}`);res.end();return;}
+    res.setHeader('Content-Type',video.mimetype);res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Cache-Control','private, max-age=120');res.setHeader('Accept-Ranges','bytes');
+    res.setHeader('Content-Length',range.end-range.start+1);
+    if(range.partial){res.status(206);res.setHeader('Content-Range',`bytes ${range.start}-${range.end}/${video.size}`);}
+    const stream=video.fd.createReadStream({start:range.start,end:range.end,autoClose:true});
+    stream.on('error',()=>res.destroy());res.on('close',()=>stream.destroy());stream.pipe(res);
+  }));
   // ═══ [v8.98.9] 🛡️ حرس البيانات الدائمة — عرض/لقطة/استعادة ═══
   // سبب الحاجة: bot-data وdata/auto-reply-media وdata/channel-images محجوبة عن git
   // ⇒ أي إعادة بناء للمجلد تمسح القنوات والردود وصورها. هذه المسارات تمنح

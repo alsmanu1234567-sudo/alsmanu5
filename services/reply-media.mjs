@@ -80,3 +80,36 @@ export async function readAbsoluteImage(fullPath) {
   const buffer = await readFile(fullPath);
   return { buffer, mimetype: imageMime(fullPath) || 'image/jpeg', size: buffer.length, path: fullPath };
 }
+
+// Gallery videos are streamed only from the authenticated owner's media directory.
+// Keep the extension allowlist narrow so arbitrary uploaded documents are never
+// served as active web content under the app's origin.
+const VIDEO_MIME_BY_EXT = Object.freeze({'.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.ogv':'video/ogg'});
+export async function openVideoPreview(uid, ref) {
+  const raw=String(ref||'').trim();
+  if(!raw.startsWith('local:')) throw new Error('مرجع الفيديو غير صالح');
+  const full=path.resolve(raw.slice(6)),root=userMediaDir(uid);
+  if(!full.startsWith(root+path.sep)) throw new Error('الفيديو لا يخص حسابك');
+  const mimetype=VIDEO_MIME_BY_EXT[path.extname(full).toLowerCase()];
+  if(!mimetype) throw new Error('صيغة معاينة الفيديو غير مدعومة');
+  const {realpath,open}=await import('node:fs/promises');
+  const {constants}=await import('node:fs');
+  const realRoot=await realpath(root), realParent=await realpath(path.dirname(full));
+  if(realParent!==realRoot&&!realParent.startsWith(realRoot+path.sep))throw new Error('الفيديو لا يخص حسابك');
+  const fd=await open(full,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+  try{
+    const info=await fd.stat();
+    if(!info.isFile()||info.size<=0||info.size>MAX_IMAGE_BYTES)throw new Error('الفيديو غير صالح أو أكبر من 40 ميغابايت');
+    return {fd,size:info.size,mimetype};
+  }catch(err){await fd.close();throw err}
+}
+export function videoPreviewRange(header,size){
+  if(!header)return {start:0,end:size-1,partial:false};
+  const match=/^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if(!match||(!match[1]&&!match[2]))return null;
+  let start,end;
+  if(!match[1]){const suffix=Number(match[2]);if(!Number.isSafeInteger(suffix)||suffix<=0)return null;start=Math.max(0,size-suffix);end=size-1;}
+  else {start=Number(match[1]);end=match[2]?Number(match[2]):size-1;if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end))return null;end=Math.min(end,size-1);}
+  if(start>=size||start>end)return null;
+  return {start,end,partial:true};
+}
