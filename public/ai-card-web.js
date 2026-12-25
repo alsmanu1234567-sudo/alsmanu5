@@ -36,7 +36,7 @@
     setTimeout(() => el.remove(), 2600);
   }
 
-  const imageUrl = (version) => `/api/ai/card/image?token=${encodeURIComponent(token)}&v=${version || Date.now()}`;
+  const imageUrl = (version) => { const url = `/api/ai/card/image?token=${encodeURIComponent(token)}&v=${version || Date.now()}`; return typeof window.BOT_API_URL === "function" ? window.BOT_API_URL(url) : url; };
 
   async function mount(container) {
     const wrap = container.querySelector(".ai-wrap") || container;
@@ -53,8 +53,8 @@
           <label style="display:flex;align-items:center;gap:8px;font-size:13px">
             <input type="checkbox" data-card-enabled> إرفاق الكرت مع ردود الذكاء
           </label>
-          <label style="display:inline-flex;align-items:center;gap:6px;background:#7651c4;color:#fff;border-radius:10px;padding:9px 13px;font-size:12.5px;cursor:pointer">
-            ⬆️ تغيير صورة الكرت<input type="file" accept="image/png,image/jpeg" data-card-file style="display:none">
+          <label style="display:inline-flex;align-items:center;gap:6px;background:#7651c4;color:#fff;border-radius:10px;padding:9px 13px;font-size:12.5px;cursor:pointer;position:relative;overflow:hidden">
+            ⬆️ تغيير صورة الكرت<input type="file" accept="image/png,image/jpeg" data-card-file style="position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer">
           </label>
           <button type="button" class="secondary" data-card-reset style="background:#817b9a">↺ إرجاع الكرت الأصلي</button>
           <small class="ai-note" data-card-state></small>

@@ -56,11 +56,12 @@
   .gg-cardimg .title-row small{font-size:10px;opacity:.7;white-space:nowrap}
   .gg-cardimg .tools{display:flex;align-items:stretch;gap:7px;flex-wrap:wrap;min-width:0}
   .gg-cardimg .tools label{font-size:11px;border-radius:9px;padding:7px 9px;cursor:pointer;white-space:normal;line-height:1.45;min-height:34px;box-sizing:border-box}
-  .gg-cardimg .gg-change{flex:1 1 78px;text-align:center;background:#ffffff1c}
+  .gg-cardimg .gg-change{flex:1 1 78px;text-align:center;background:#ffffff1c;position:relative;overflow:hidden}
   .gg-cardimg .gg-off{display:flex;align-items:center;justify-content:center;gap:6px;flex:1 1 150px;background:#ffffff0d;border:1px solid #ffffff1c}
   .gg-cardimg .gg-off input{display:block;width:17px;height:17px;margin:0;accent-color:#f5b301}
   .gg-cardimg .gg-off span{font-size:11px}
-  .gg-cardimg input[type="file"]{display:none}
+  .gg-cardimg input[type="file"]{display:block;position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+  .gg-cardimg .gg-change:focus-within{outline:2px solid #f5b301;outline-offset:2px}
   .gg-card.wide{grid-column:1/-1}
   .gg-list{display:grid;gap:8px;margin-top:8px}
   .gg-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #ffffff17;border-radius:14px;background:#ffffff08}

@@ -66,7 +66,7 @@
     } catch { return ''; }
   }
 
-  const PIC = (jid) => `/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(state.sourceNumberId)}&token=${encodeURIComponent(tokenOf())}`;
+  const PIC = (jid) => {const url=`/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(state.sourceNumberId)}&token=${encodeURIComponent(tokenOf())}`;return typeof window.BOT_API_URL === 'function' ? window.BOT_API_URL(url) : url;};
   const initial = (name, number) => esc(String(name || number || '?').replace(/^\+/, '').trim().charAt(0) || '?');
 
   function row(chat) {

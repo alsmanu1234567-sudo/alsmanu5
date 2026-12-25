@@ -17,6 +17,10 @@
 .ar-btn-del{flex:0 0 auto;width:30px;height:30px;border-radius:9px;border:1px solid #6a3f52;background:#2a1830;color:#ffb4c8;cursor:pointer;font-size:13px}
 .ar-img-pick .ar-img-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .ar-img-btn{display:inline-flex;align-items:center;gap:6px;border:1px dashed #7a68a8;border-radius:11px;padding:9px 12px;cursor:pointer;font-size:13px;color:#dcd2f4;background:#221d38}
+/* A real, touchable file control avoids hidden-input issues in mobile webviews. */
+.ar-img-btn{position:relative;overflow:hidden}
+.ar-img-btn input[type="file"]{display:block!important;position:absolute!important;inset:0!important;width:100%!important;height:100%!important;margin:0!important;padding:0!important;opacity:0!important;cursor:pointer;z-index:1}
+.ar-img-btn:focus-within{outline:2px solid #a78bfa;outline-offset:2px}
 .ar-img-del{border:1px solid #6a3f52;background:#2a1830;color:#ffb4c8;border-radius:11px;padding:8px 10px;cursor:pointer;font-size:12px}
 .ar-img-preview{margin-top:8px}
 .ar-img-preview img{max-width:100%;max-height:170px;border-radius:12px;border:1px solid #4a3f66;display:block}

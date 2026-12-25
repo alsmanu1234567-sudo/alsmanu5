@@ -5,13 +5,14 @@ const path=require('node:path');
 const {JSDOM}=require('jsdom');
 const source=fs.readFileSync(path.join(__dirname,'../../public/auto-replies.js'),'utf8').replace('window.RepliesUI={render};','window.RepliesUI={render,openEditor};');
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
-async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,realXHR=false,fastStall=false,initialReplies=[],origin="https://ui.test/",token="test-token"}={}){
+async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,realXHR=false,fastStall=false,initialReplies=[],origin="https://ui.test/",token="test-token",apiBase=""}={}){
  const dom=new JSDOM('<!doctype html><html><body><main id="root"></main><div id="sheetBg"></div><div id="sheet"></div></body></html>',{url:origin,runScripts:'outside-only'});
  const w=dom.window, d=w.document, saved=[], notices=[],uploads=[],revoked=[];let blobN=0;
  const realTimeout=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>realTimeout(fn,(ms===500||ms===1500)?1:(fastStall&&ms===45000?5:ms),...args);
  w.HTMLMediaElement.prototype.pause=function(){};w.TOKEN=token;w.TAB='replies';w.Q='';w.structuredClone=structuredClone;
  w.esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  w.toast=x=>notices.push(x);w.closeSheet=()=>{};
+ if(apiBase)w.BOT_API_URL=url=>String(url).startsWith("/api/")?apiBase+url:url;
  w.URL.createObjectURL=()=>`blob:test-${++blobN}`;w.URL.revokeObjectURL=url=>revoked.push(url);
  w.api=async (url,payload)=>{
   if(url==='/api/replies/list')return {replies:initialReplies,numbers:[]};
@@ -26,7 +27,7 @@ async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,rea
   open(method,url){this.method=method;this.url=url}
   abort(){this.aborted=true}
   setRequestHeader(k,v){this.headers[k]=v}
-  send(file){uploads.push({file,headers:this.headers});this.upload.onprogress?.({lengthComputable:true,loaded:1,total:2});queueMicrotask(()=>{
+  send(file){uploads.push({file,headers:this.headers,url:this.url});this.upload.onprogress?.({lengthComputable:true,loaded:1,total:2});queueMicrotask(()=>{
     const attempt=uploads.filter(x=>x.file.name===file.name).length;
     const failure=uploadOutcome?.(file,attempt,uploads.length)||(failUploadAt===uploads.length?{status:500,error:'رفع تجريبي فشل'}:null);
     if(failure?.event==='stall')return;
@@ -294,4 +295,21 @@ test('compact list retains folder, type, state filtering and bulk selection',asy
   f=d.querySelector('#arFilterFolder');f.value='';change(w,f);let state=d.querySelector('#arFilterState');state.value='off';change(w,state);assert.equal(d.querySelector('.ar-card').dataset.card,'b');
   state=d.querySelector('#arFilterState');state.value='';change(w,state);const type=d.querySelector('#arFilterType');type.value='text';change(w,type);const pick=d.querySelector('[data-pick]');pick.checked=true;change(w,pick);assert.match(d.querySelector('#arBulkBar strong').textContent,/1/);
  }finally{h.close()}
+});
+
+
+test('Pages renders stored images and sends album progress uploads to the bot origin',async()=>{
+ const h=await harness({apiBase:'https://bot.trycloudflare.com',initialReplies:[{id:'x',trigger:'image',replyType:'image',replyContent:'local:/saved/x.png',isActive:true}]}),{w,d}=h;
+ try {
+  assert.match(d.querySelector('.ar-card-thumb').getAttribute('src'),/^https:\/\/bot\.trycloudflare\.com\/api\/replies\/image\?/);
+  h.open(rule('album',{items:[{type:'image',ref:'local:/saved/old.jpg'},{type:'image',ref:'https://example.org/old.jpg'}]}));await tick();
+  assert.match(d.querySelector('.al-thumb img').getAttribute('src'),/^https:\/\/bot\.trycloudflare\.com\/api\/replies\/image\?/);
+  const inp=d.querySelector('#arAlbumFiles');
+  assert.equal(inp.hidden,false);
+  files(inp,[new w.File(['new'],'new.jpg',{type:'image/jpeg'})]);change(w,inp);
+  submit(w,d);await tick();await tick();await tick();
+  assert.equal(h.uploads.length,1);
+  assert.equal(h.uploads[0].url,'https://bot.trycloudflare.com/api/replies/upload');
+  assert.equal(h.saved.length,1);
+ } finally { h.close(); }
 });

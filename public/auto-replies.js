@@ -1,6 +1,8 @@
 (() => {
   const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'🔘 رد بأزرار سريعة',button_list:'📋 قائمة خيارات',button_url:'🔗 أزرار روابط',carousel:'🎠 بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة',poll:'📊 تصويت',contact:'👤 جهة اتصال',location:'📍 موقع',event:'📅 حدث',product:'🛍️ منتج',album:'🖼️ ألبوم صور',group_invite:'👥 دعوة مجموعة',ptv:'🎥 فيديو دائري',share_phone:'📤 مشاركة رقمي',request_phone:'📥 طلب رقم',gif:'🎞️ صورة متحركة GIF',voice_note:'🎤 رسالة صوتية',view_once:'👁️ عرض مرة واحدة',audio_once:'🔊 صوتية مؤقتة',video_msg:'🎬 رسالة فيديو',poll_result:'📈 نتيجة تصويت'};
   const media=['image','video','audio','document','sticker'];
+  // Static Pages and the bot have different origins; non-fetch media/XHR need an explicit URL.
+  const mediaUrl = url => typeof window.BOT_API_URL === 'function' ? window.BOT_API_URL(url) : url;
   const templateCategories=['الكل','ترحيب','قوائم وأزرار','دعم وخدمة','مبيعات','ذكاء وأتمتة','تفاعل','نصوص متقدمة','ألعاب','وسائط','أخرى'];
   const templateCategory=(t)=>t?.category||({text:'نصوص',ai:'ذكاء وأتمتة',reaction:'تفاعل',rotating:'نصوص متقدمة',morphing:'نصوص متقدمة',xo:'ألعاب',xo_ultra:'ألعاب',xo_multi:'ألعاب',ludo:'ألعاب',button_quick:'قوائم وأزرار',button_list:'قوائم وأزرار',button_url:'قوائم وأزرار',carousel:'مبيعات',html:'تفاعل',code:'نصوص متقدمة',image:'وسائط',video:'وسائط',audio:'وسائط',document:'وسائط',sticker:'وسائط'}[t?.replyType]||'أخرى');
   function replyPreview(r){
@@ -17,7 +19,7 @@
   }
   function replyImageHtml(r,cls='ar-card-image'){
     if(!String(r?.imageRef||'').startsWith('local:'))return '';
-    return `<img class="${cls}" loading="lazy" alt="صورة الرد" src="/api/replies/image?ref=${encodeURIComponent(r.imageRef)}&token=${encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')}">`;
+    return `<img class="${cls}" loading="lazy" alt="صورة الرد" src="${e(mediaUrl(`/api/replies/image?ref=${encodeURIComponent(r.imageRef)}&token=${encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')}`))}">`;
   }
   function replyThumbnail(r){
     let ref=String(r?.imageRef||'');
@@ -198,7 +200,7 @@
           <p class="ar-note">تُستخدم تلقائياً في أي رد لا يملك تذييلاً أو صورة.</p>
           ${input('arGFooter', 'التذييل الافتراضي (حتى 60 حرفاً)', settings.defaultFooter || '')}
           <div class="ar-field ar-img-pick"><span>صورة افتراضية للردود بلا صورة</span>
-            <div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر من المعرض<input type="file" id="arGImage" accept="image/*" hidden></label><button type="button" class="ar-img-del" id="arGImageClear" ${hasImage ? '' : 'hidden'}>✕ إزالة</button></div>
+            <div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر من المعرض<input type="file" id="arGImage" accept="image/*"></label><button type="button" class="ar-img-del" id="arGImageClear" ${hasImage ? '' : 'hidden'}>✕ إزالة</button></div>
             <div class="ar-img-preview" id="arGImagePreview" ${hasImage ? '' : 'hidden'}>${hasImage ? `<img alt="الصورة الافتراضية" id="arGImageTag">` : ''}</div>
           </div>
           ${input('arGLimit', 'الحد اليومي العام لكل الردود (0 بلا حد)', settings.dailyGlobalLimit || 0, 'number', 'min="0" max="100000"')}
@@ -215,7 +217,7 @@
     click('arCancel', close);
     if (hasImage) {
       const tag = $('arGImageTag');
-      if (tag) tag.src = '/api/replies/image?ref=' + encodeURIComponent(settings.defaultImageRef) + '&token=' + encodeURIComponent(typeof TOKEN === 'string' ? TOKEN : '');
+      if (tag) tag.src = mediaUrl('/api/replies/image?ref=' + encodeURIComponent(settings.defaultImageRef) + '&token=' + encodeURIComponent(typeof TOKEN === 'string' ? TOKEN : ''));
     }
     document.querySelectorAll('[data-pause]').forEach((btn) => {
       btn.onclick = async () => {
@@ -421,7 +423,7 @@
   function imagePickerField(currentRef,{id='arReplyImage',title='صورة مع الرد (اختياري)'}={}){
     const has=String(currentRef||'').startsWith('local:');
     pendingReplyImage=null;clearReplyImage=false;
-    return `<div class="ar-field ar-img-pick"><span>${e(title)}</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر من المعرض<input type="file" id="${id}" accept="image/*" hidden></label><button type="button" class="ar-img-del" id="${id}Clear" ${has?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview" id="${id}Preview" ${has?'':'hidden'}>${has?`<img alt="معاينة الصورة" src="/api/replies/image?ref=${encodeURIComponent(currentRef)}&token=${encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')}">`:''}</div></div>`;
+    return `<div class="ar-field ar-img-pick"><span>${e(title)}</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر من المعرض<input type="file" id="${id}" accept="image/*"></label><button type="button" class="ar-img-del" id="${id}Clear" ${has?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview" id="${id}Preview" ${has?'':'hidden'}>${has?`<img alt="معاينة الصورة" src="${e(mediaUrl(`/api/replies/image?ref=${encodeURIComponent(currentRef)}&token=${encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')}`))}">`:''}</div></div>`;
   }
   function wireImagePicker(currentRef,{id='arReplyImage'}={}){
     const inputEl=$(id),clear=$(id+'Clear'),preview=$(id+'Preview');
@@ -444,7 +446,7 @@
     if(type==='image'&&!/^image\//.test(mime))throw Error('اختر صورة JPG أو PNG أو WebP أو GIF');
     if(onProgress && typeof XMLHttpRequest!=='undefined'){
       return await new Promise((resolve,reject)=>{
-        const xhr=new XMLHttpRequest();xhr.open('POST','/api/replies/upload');xhr.timeout=300000;
+        const xhr=new XMLHttpRequest();xhr.open('POST',mediaUrl('/api/replies/upload'));xhr.timeout=300000;
         let stallTimer=null,stalled=false,finished=false;
         const clearStall=()=>{if(stallTimer!==null)clearTimeout(stallTimer);stallTimer=null};
         const finish=(callback,value)=>{if(finished)return;finished=true;clearStall();callback(value)};
@@ -492,9 +494,9 @@
   const blankCard=()=>({title:'',body:'',imageUrl:'',buttons:[{type:'cta_url',label:'',value:''}]});
   function cardEditor(c,i){
     const has=String(c.imageLocal||'').startsWith('local:');
-    const previewSrc=has?('/api/replies/image?ref='+encodeURIComponent(c.imageLocal)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')):'';
+    const previewSrc=has?mediaUrl('/api/replies/image?ref='+encodeURIComponent(c.imageLocal)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')):'';
     const rows=(Array.isArray(c.buttons)&&c.buttons.length?c.buttons:[{}]).map(b=>`<div class="ar-btn-row" data-btn-row><input class="cc-b-label" maxlength="24" placeholder="عنوان الزر" value="${e(b.label||'')}"><input class="cc-b-value" placeholder="نص الرد أو رابط https:// (اتركه فارغاً ليُرسل العنوان)" value="${e(b.value||'')}"><select class="cc-b-type"><option value="quick_reply" ${b.type!=='cta_url'?'selected':''}>رد</option><option value="cta_url" ${b.type==='cta_url'?'selected':''}>رابط</option></select><button type="button" class="ar-btn-del" data-del-row title="حذف">✕</button></div>`).join('');
-    return `<div class="ar-form-section ar-carousel-card" data-card="${i}"><h3>البطاقة ${i+1}</h3>${input('unused','اسم البطاقة (حتى 60 حرفاً)',c.title||'').replace('id="unused"','class="cc-title"')}${area('unused','الوصف',c.body||'').replace('id="unused"','class="cc-body"')}<div class="ar-field ar-img-pick"><span>صورة البطاقة (من المعرض)</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر صورة<input type="file" class="cc-image-file" accept="image/*" hidden></label><button type="button" class="ar-img-del cc-image-clear" ${has?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview cc-image-preview" ${has?'':'hidden'}>${has?`<img alt="معاينة الصورة" src="${previewSrc}">`:''}</div></div><div class="ar-field"><span>أو رابط صورة مباشر (اختياري — تُولَّد صورة تلقائياً إن تركتها فارغة)</span><input class="cc-image" placeholder="https://…" value="${e(c.imageUrl||'')}"></div>
+    return `<div class="ar-form-section ar-carousel-card" data-card="${i}"><h3>البطاقة ${i+1}</h3>${input('unused','اسم البطاقة (حتى 60 حرفاً)',c.title||'').replace('id="unused"','class="cc-title"')}${area('unused','الوصف',c.body||'').replace('id="unused"','class="cc-body"')}<div class="ar-field ar-img-pick"><span>صورة البطاقة (من المعرض)</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر صورة<input type="file" class="cc-image-file" accept="image/*"></label><button type="button" class="ar-img-del cc-image-clear" ${has?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview cc-image-preview" ${has?'':'hidden'}>${has?`<img alt="معاينة الصورة" src="${e(previewSrc)}">`:''}</div></div><div class="ar-field"><span>أو رابط صورة مباشر (اختياري — تُولَّد صورة تلقائياً إن تركتها فارغة)</span><input class="cc-image" placeholder="https://…" value="${e(c.imageUrl||'')}"></div>
 <div class="ar-note" style="margin:2px 0 6px">🖼️ كل بطاقة تحتاج صورة ليعرضها واتساب. إن لم تختر صورة، يولّد البوت صورة ملوّنة تلقائياً بلون مشتق من عنوان البطاقة.</div><div class="ar-field"><span>أزرار البطاقة (حتى 3)</span><div class="ar-btn-rows" data-kind="card">${rows}</div><button type="button" class="btn btn-s cc-add-btn">＋ إضافة زر</button></div><input type="hidden" class="cc-image-local" value="${e(c.imageLocal||'')}"><button type="button" class="btn btn-s cc-remove">حذف البطاقة</button></div>`;
   }
   function readCards(){return [...document.querySelectorAll('.ar-carousel-card')].map(el=>({title:el.querySelector('.cc-title').value.trim(),body:el.querySelector('.cc-body').value.trim(),imageUrl:(el.querySelector('.cc-image')?.value||'').trim(),imageLocal:(el.querySelector('.cc-image-local')?.value||'').trim(),buttons:[...el.querySelectorAll('[data-btn-row]')].map(row=>({type:row.querySelector('.cc-b-type')?.value==='cta_url'?'cta_url':'quick_reply',label:row.querySelector('.cc-b-label').value.trim(),value:row.querySelector('.cc-b-value').value.trim()})).filter(b=>b.label||b.value)}))}
@@ -528,7 +530,7 @@
     return `<article class="al-item" data-album-item><div class="al-item-head"><b class="al-number">الوسيط ${i+1}</b><div><button type="button" class="al-up" aria-label="نقل الوسيط للأعلى">↑</button><button type="button" class="al-down" aria-label="نقل الوسيط للأسفل">↓</button><button type="button" class="al-remove" aria-label="حذف الوسيط">✕</button></div></div>
       <div class="al-thumb" aria-label="معاينة الوسيط"></div><small class="al-name"></small>
       <label class="ar-field"><span>النوع</span><select class="al-type"><option value="image" ${it.type!=='video'?'selected':''}>🖼️ صورة</option><option value="video" ${it.type==='video'?'selected':''}>🎬 فيديو</option></select></label>
-      <label class="ar-img-btn al-replace">📁 اختيار ملف أو استبداله<input type="file" class="al-file" accept="image/*,video/*" hidden></label>
+      <label class="ar-img-btn al-replace">📁 اختيار ملف أو استبداله<input type="file" class="al-file" accept="image/*,video/*"></label>
       <label class="ar-field"><span>رابط مباشر اختياري</span><input class="al-url" placeholder="https://…" value="${e(url)}"></label><input type="hidden" class="al-local" value="${e(local)}">
       <label class="ar-field"><span>تعليق الوسيط (اختياري)</span><input class="al-cap" maxlength="1000" value="${e(it.caption||'')}"></label><small class="al-upload-status" aria-live="polite"></small></article>`;
   }
@@ -544,7 +546,7 @@
       row.querySelector('.al-up').disabled=i===0;row.querySelector('.al-down').disabled=i===rows.length-1;
       const type=row.querySelector('.al-type').value,ref=row.querySelector('.al-local').value,url=row.querySelector('.al-url').value.trim();
       let src=row._albumObjectUrl||(/^https?:\/\//i.test(url)?url:'');
-      if(!src&&ref.startsWith('local:'))src='/api/replies/'+(type==='video'?'video-preview':'image')+'?ref='+encodeURIComponent(ref)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'');
+      if(!src&&ref.startsWith('local:'))src=mediaUrl('/api/replies/'+(type==='video'?'video-preview':'image')+'?ref='+encodeURIComponent(ref)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:''));
       const thumb=row.querySelector('.al-thumb');
       thumb.innerHTML=src?(type==='video'?`<video src="${e(src)}" muted playsinline preload="metadata"></video><span>▶</span>`:`<img src="${e(src)}" alt="معاينة الوسيط">`):`<span>${type==='video'?'🎬':'🖼️'}</span>`;
       const media=thumb.querySelector('img,video');if(media)media.onerror=()=>{thumb.textContent=type==='video'?'🎬':'🖼️';thumb.title='المعاينة غير متاحة لهذا الملف'};
@@ -707,7 +709,7 @@
     if(/^https?:\/\//i.test(value))return value;
     if(value.startsWith('local:')){
       const route=kind==='video'?'video-preview':kind==='audio'?'audio-preview':'image';
-      return '/api/replies/'+route+'?ref='+encodeURIComponent(value)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'');
+      return mediaUrl('/api/replies/'+route+'?ref='+encodeURIComponent(value)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:''));
     }
     return '';
   }
@@ -909,7 +911,7 @@
   </div>
   <div class="ar-field"><span>اسم المشروع</span><input id="arSiteName" maxlength="60" placeholder="موقعي"></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
-    <label class="btn btn-s" style="cursor:pointer">📂 رفع index.html<input type="file" id="arSiteFile" accept=".html,.htm,text/html" hidden></label>
+    <label class="btn btn-s ar-img-btn">📂 رفع index.html<input type="file" id="arSiteFile" accept=".html,.htm,text/html"></label>
     <button type="button" class="btn btn-s" id="arSiteImport">🌐 تنزيل من رابط</button>
   </div>
   <div class="ar-field" id="arSiteUrlWrap" hidden><span>رابط الموقع</span>
@@ -1099,13 +1101,13 @@
       let cfg={title:'',description:'',price:'',currencyCode:'SAR',productId:'',retailerId:'',url:'',businessOwnerJid:'',body:'',footer:'',imageUrl:'',imageLocal:''};
       try{const p=JSON.parse(r.replyContent||'{}');Object.assign(cfg,{title:p.title||'',description:p.description||'',price:(p.price!==undefined?p.price:''),currencyCode:p.currencyCode||'SAR',productId:p.productId||'',retailerId:p.retailerId||'',url:p.url||'',businessOwnerJid:p.businessOwnerJid||'',body:p.body||'',footer:p.footer||'',imageUrl:p.imageUrl||'',imageLocal:p.imageLocal||''})}catch{}
       const hasImg=Boolean(cfg.imageLocal||cfg.imageUrl);
-      const productSrc=cfg.imageLocal?.startsWith('local:')?'/api/replies/image?ref='+encodeURIComponent(cfg.imageLocal)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:''):(/^https?:\/\//i.test(cfg.imageUrl)?cfg.imageUrl:'');
+      const productSrc=cfg.imageLocal?.startsWith('local:')?mediaUrl('/api/replies/image?ref='+encodeURIComponent(cfg.imageLocal)+'&token='+encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')):(/^https?:\/\//i.test(cfg.imageUrl)?cfg.imageUrl:'');
       const preview=productSrc?`<img alt="معاينة" src="${e(productSrc)}">`:'';
       return input('arProdTitle','اسم المنتج',cfg.title||'')+
         area('arProdDesc','الوصف',cfg.description||'')+
         `<div class="ar-field"><span>السعر</span><input id="arProdPrice" type="number" step="any" min="0" placeholder="25.50" value="${e(cfg.price??'')}"></div>`+
         `<label class="ar-field"><span>العملة</span><select id="arProdCurrency">${['SAR','USD','AED','EGP','SDG','QAR','KWD','BHD','OMR','JOD','MAD','TND','DZD','IQD','LBP','YER','EUR','GBP'].map(c=>`<option value="${c}" ${cfg.currencyCode===c?'selected':''}>${c}</option>`).join('')}</select></label>`+
-        `<div class="ar-field ar-img-pick"><span>صورة المنتج (مطلوبة ليظهر المنتج)</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر صورة<input type="file" class="pr-image-file" accept="image/*" hidden></label><button type="button" class="ar-img-del pr-image-clear" ${hasImg?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview pr-image-preview" ${hasImg?'':'hidden'}>${preview}</div></div>`+
+        `<div class="ar-field ar-img-pick"><span>صورة المنتج (مطلوبة ليظهر المنتج)</span><div class="ar-img-row"><label class="ar-img-btn">🖼️ اختر صورة<input type="file" class="pr-image-file" accept="image/*"></label><button type="button" class="ar-img-del pr-image-clear" ${hasImg?'':'hidden'}>✕ إزالة</button></div><div class="ar-img-preview pr-image-preview" ${hasImg?'':'hidden'}>${preview}</div></div>`+
         `<input type="hidden" id="arProdImageUrl" value="${e(cfg.imageUrl||'')}"><input type="hidden" id="arProdImageLocal" value="${e(cfg.imageLocal||'')}">`+
         `<details class="ar-advanced"><summary>⚙️ إعدادات متقدمة (اختياري)</summary>`+
         input('arProdId','معرّف المنتج',cfg.productId||'')+
@@ -1123,7 +1125,7 @@
       try{const p=JSON.parse(r.replyContent||'{}');cfg.caption=p.caption||'';cfg.footer=p.footer||'';cfg.items=Array.isArray(p.items)?p.items:(Array.isArray(p.media)?p.media:[])}catch{}
       return area('arAlbumCaption','نص الرسالة مع الألبوم',cfg.caption||'')+
         input('arAlbumFooter','التذييل (اختياري)',cfg.footer||'')+
-        `<div class="al-toolbar"><div><b>وسائط الألبوم</b><small id="arAlbumCount" aria-live="polite">${cfg.items.length} / 30</small></div><label class="ar-img-btn">📁 اختيار صور وفيديوهات<input id="arAlbumFiles" type="file" accept="image/*,video/*" multiple hidden></label><button type="button" class="btn btn-s" id="arAddAlbumItem">＋ إضافة رابط</button></div>`+
+        `<div class="al-toolbar"><div><b>وسائط الألبوم</b><small id="arAlbumCount" aria-live="polite">${cfg.items.length} / 30</small></div><label class="ar-img-btn">📁 اختيار صور وفيديوهات<input id="arAlbumFiles" type="file" accept="image/*,video/*" multiple></label><button type="button" class="btn btn-s" id="arAddAlbumItem">＋ إضافة رابط</button></div>`+
         `<p class="ar-note">اختر عدة ملفات دفعة واحدة، أو أضف رابطاً مباشراً. لكل ملف حد 40 ميغابايت؛ الألبوم من 2 إلى 30 وسيطاً.</p>`+
         `<div id="arAlbumProgress" class="al-progress" hidden aria-live="polite"><span></span><progress max="100" value="0"></progress></div>`+
         `<div id="arAlbumItems" class="al-grid">${cfg.items.map(albumItemEditor).join('')}</div>`;

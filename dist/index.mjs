@@ -335605,6 +335605,9 @@ app.use((req,res,next) => {
   return res.status(403).json({error:'Origin not allowed'});
 });
 app.use((0, import_cors.default)());
+// Cards accept up to 6 MiB of image data; JSON/base64 needs a larger body limit.
+const { registerCardJsonParsers } = await import("../services/card-json-body.mjs");
+registerCardJsonParsers(app, import_express4.default);
 // Binary reply uploads avoid base64 inflation; retain legacy JSON support.
 app.use("/api/replies/upload", import_express4.default.raw({ type: "application/octet-stream", limit: "40mb" }));
 app.use("/api/replies/upload", import_express4.default.json({ limit: "6mb" }));
