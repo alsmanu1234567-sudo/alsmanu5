@@ -8,8 +8,9 @@
   let current = readSaved();
   function updateSurface() {
     const active = document.querySelector('.tabs .tab.act')?.dataset.tab || '';
+    document.documentElement.dataset.activeTab = active;
     // Older sections contain fixed light text. Keep their original dark surfaces legible.
-    document.documentElement.dataset.themeSurface = ['settings','replies','groups'].includes(active) ? 'light' : 'dark';
+    document.documentElement.dataset.themeSurface = ['settings','replies','groups','channels'].includes(active) ? 'light' : 'dark';
   }
   function apply(value, persist) {
     current = normalize(value);

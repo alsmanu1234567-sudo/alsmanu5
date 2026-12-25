@@ -17,7 +17,7 @@
   function tokenOf() {
     try { const q = new URLSearchParams(location.search).get('token'); if (q) return q; } catch { }
     try { const h = new URLSearchParams(String(location.hash || '').replace(/^#/, '')); const t = h.get('token'); if (t) return t; } catch { }
-    try { return localStorage.getItem('fw_token') || localStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
+    try { return sessionStorage.getItem('fw_token') || sessionStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
     catch { return window.TOKEN || window.WEB_TOKEN || ''; }
   }
 
@@ -62,6 +62,12 @@
     const features = data.features || [];
     root.innerHTML = `<style>
       .mm{display:grid;gap:14px;padding-bottom:35px}.mm-hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#1e5472,#4e3e91);color:#fff;display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.mm-hero h2{margin:0 0 6px}.mm-card{border:1px solid #8884;border-radius:16px;padding:16px;background:var(--card,transparent)}.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.mm label{display:block;margin:8px 0 4px;font-size:12px}.mm input:not([type=checkbox]),.mm textarea,.mm select{box-sizing:border-box;width:100%;border:1px solid #8887;border-radius:9px;padding:9px;background:transparent;color:inherit;font:inherit}.mm textarea{min-height:65px}.mm button{border:0;border-radius:9px;background:#6754bc;color:white;padding:9px 12px;cursor:pointer;font:inherit}.mm button.alt{background:#817b9a}.mm .mut{font-size:12px;opacity:.76;line-height:1.7}.mm .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.mm details{border-top:1px solid #8884;padding-top:10px;margin-top:10px}.mm summary{cursor:pointer}.mm-save{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+      .mm > .mm-card:has(#mm-number-info){border:0;padding:0;background:transparent}
+      .mm-grid{grid-template-columns:1fr!important;gap:8px}.mm-collapsed-card{padding:0!important;overflow:hidden}
+      .mm-feature>summary{padding:14px 15px;cursor:pointer;list-style:none;font-weight:750;display:flex;align-items:center;color:var(--txt)}
+      .mm-feature>summary::-webkit-details-marker{display:none}.mm-feature>summary:after{content:'⌄';margin-inline-start:auto;color:var(--mut)}
+      .mm-feature[open]>summary:after{content:'⌃'}.mm-feature> :not(summary){margin-inline:15px}.mm-feature> :last-child{margin-bottom:15px}
+      .mm-feature input:not([type=checkbox]),.mm-feature textarea,.mm-feature select{max-width:calc(100% - 30px)}
     </style><div class="mm">
       <header class="mm-hero"><div><h2>📨 رسائلي</h2><div>تحكم في أوامرك الشخصية لكل رقم، واحفظ التعديلات من نفس البطاقة.</div></div><button class="alt" id="mm-refresh" type="button">↻ تحديث</button></header>
       <section class="mm-card"><div id="mm-number-info" data-phone="${esc(phone)}"></div></section>
@@ -98,6 +104,14 @@
       </section>` : ''}
       ${phone ? `<section class="mm-card"><h3>🔑 رمز ربط رقم</h3><p class="mut">ينشئ جلسة Android مستقلة ويعرض الكود عند جاهزيته.</p><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair" type="button">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>` : ''}
     </div>`;
+    // Keep feature controls mounted while presenting compact, expandable rows.
+    root.querySelectorAll('.mm > .mm-card, .mm-grid > .mm-card').forEach(section => {
+      const heading=section.querySelector(':scope > h3');if(!heading)return;
+      const details=document.createElement('details');details.className='mm-feature';
+      const summary=document.createElement('summary');summary.textContent=heading.textContent;heading.remove();
+      while(section.firstChild)details.appendChild(section.firstChild);
+      details.prepend(summary);section.appendChild(details);section.classList.add('mm-collapsed-card');
+    });
     wire();
   }
 

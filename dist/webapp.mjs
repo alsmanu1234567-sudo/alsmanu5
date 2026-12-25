@@ -30,6 +30,8 @@ import {
   webPreviewChannel,
   webAddChannel,
   webDeleteChannel,
+  webCheckChannelMembership,
+  webFollowSavedChannel,
   webSearchChannels,
   webPreviewChannelFromSearch,
   webChannelImage,
@@ -823,6 +825,9 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   app.post("/api/fw/channels/add-bulk", parseJson, guard(async (uid, req) => {
     return await webAddChannelsBulk(uid, req.body || {});
   }));
+
+  app.post("/api/fw/channels/check-membership", parseJson, guard(async (uid, req) => webCheckChannelMembership(uid,req.body?.ids,req.body?.phone)));
+  app.post("/api/fw/channel/follow-saved", parseJson, guard(async (uid, req) => webFollowSavedChannel(uid,req.body?.id,req.body?.phone)));
 
   app.post("/api/fw/channel/delete", parseJson, guard(async (uid, req) => {
     return webDeleteChannel(uid, req.body?.id);
@@ -2055,8 +2060,8 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=20261215b" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.94.2"></script>
-<script defer src="/my-msgs-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=compact1"></script>
+<script defer src="/my-msgs-web.js?v=compact1" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
 <script defer src="/auto-join-web.js?v=8.100.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
@@ -2726,6 +2731,7 @@ function ensureChStyles(){
   document.head.appendChild(st);
 }
 
+let CHMEM = Object.create(null), CHMEM_BUSY = false, CHMEM_PHONE = "";
 function renderChannels(v){
   ensureChStyles();
   const saved = filt(ST.channels || []);
@@ -2757,8 +2763,10 @@ function renderChannels(v){
 
   // ───── ① صندوق البحث في النت ─────
   html +=
-    '<div class="card addbox">' +
-      '<div class="nm" style="margin-bottom:4px">🔎 ابحث عن قنوات واتساب في النت</div>' +
+    '<div class="ch-toolbar"><div class="ch-heading"><strong>قنواتك</strong><small>إدارة ومتابعة القنوات من مكان واحد</small></div><button type="button" class="btn btn-p" id="ch-check-all" onclick="chCheckAll()" '+(CHMEM_BUSY?'disabled':'')+'>'+ (CHMEM_BUSY?'جارٍ الفحص…':'✓ فحص المتابعة') +'</button></div>' +
+    ((ST.numbers||[]).length>1?'<label class="ch-phone">رقم القنوات غير المرتبطة <select id="ch-phone"><option value="">اختر رقماً للفحص والمتابعة</option>'+(ST.numbers||[]).map(n=>'<option value="'+esc(n)+'" '+(CHMEM_PHONE===String(n)?'selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label>':'') +
+    '<div class="ch-folds"><details class="ch-fold"><summary>🔎 بحث وإضافة قناة <span>⌄</span></summary><div class="card addbox">' +
+      '<div class="nm" style="margin-bottom:4px">ابحث عن قنوات واتساب في النت</div>' +
       '<div class="meta" style="margin-bottom:10px">اكتب اسم القناة — أجيب لك قائمة بصورها وعدد متابعيها، وبزر إضافة يتابعها فعلياً</div>' +
       '<div style="display:flex;gap:8px">' +
         '<input type="text" id="chSearchIn" placeholder="مثال: مقهى الأدب العربي" value="'+esc(CHSR.q)+'" style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)chSearch()">' +
@@ -2770,10 +2778,10 @@ function renderChannels(v){
           '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)previewChannelUrl()">' +
           '<button class="btn" onclick="previewChannelUrl()">🔍 فحص</button></div>' : '')) +
       '<div id="chPreview" class="hide" style="margin-top:10px"></div>' +
-    '</div>' +
+    '</div></details>' +
 
   // ───── [v8.98.7] ①-ب إضافة عدة روابط دفعة واحدة ─────
-  '<div class="card addbox" style="margin-top:10px">' +
+  '<details class="ch-fold"><summary>📥 إضافة عدة قنوات <span>⌄</span></summary><div class="card addbox">' +
     '<div class="nm" style="margin-bottom:4px">📥 إضافة عدة قنوات بروابط متعددة</div>' +
     '<div class="meta" style="margin-bottom:10px">الصق رابطاً في كل سطر — أجيب اسم كل قناة وصورتها وأضيفها كلها مرة واحدة</div>' +
     '<textarea id="chBulkIn" rows="4" placeholder="https://whatsapp.com/channel/0029Va...&#10;https://whatsapp.com/channel/0029Vb...&#10;https://whatsapp.com/channel/0029Vc..." ' +
@@ -2783,7 +2791,7 @@ function renderChannels(v){
       '<span class="meta" id="chBulkCount" style="align-self:center"></span>' +
     '</div>' +
     '<div id="chBulkOut" style="margin-top:10px"></div>' +
-  '</div>';
+  '</div></details></div><div id="ch-check-progress" class="ch-progress" role="status"></div>';
 
   // ───── ② أدوات: تصدير/استرجاع/إصلاح صور ─────
   html +=
@@ -2813,15 +2821,43 @@ function renderChannels(v){
             (c.inviteCode ? ' · <a href="https://whatsapp.com/channel/'+esc(c.inviteCode)+'" target="_blank" rel="noopener">فتح في واتساب</a>' : '') +
           '</div>' +
         '</div>' +
-        '<button class="btn btn-d btn-ic" onclick="delChannel(&quot;'+esc(c.id)+'&quot;)">🗑</button>' +
-      '</div></div>';
+        '<button class="btn btn-d btn-ic" aria-label="حذف القناة" onclick="delChannel(&quot;'+esc(c.id)+'&quot;)">🗑</button>' +
+      '</div>' + (CHMEM[c.id] ? '<div class="ch-membership '+esc(CHMEM[c.id].status)+'"><span>' + (CHMEM[c.id].status==='following'?'✓ متابَعة':CHMEM[c.id].status==='not_following'?'غير متابَعة':'لم يتأكد الفحص') + (CHMEM[c.id].phone?' · +'+esc(String(CHMEM[c.id].phone).replace(/\\D/g,'')):'') + '</span>' + (CHMEM[c.id].status!=='following'?'<button class="btn btn-p ch-follow" type="button" data-ch-follow="'+esc(c.id)+'">＋ متابعة</button>':'') + ((CHMEM[c.id].warning||CHMEM[c.id].reason)?'<small>'+esc(CHMEM[c.id].warning||CHMEM[c.id].reason)+'</small>':'') + '</div>':'') + '</div>';
     }).join("") + '</div>';
   }
 
   v.innerHTML = html;
+  v.querySelector('#ch-phone')?.addEventListener('change',e=>{CHMEM_PHONE=e.target.value});
+  v.querySelectorAll('[data-ch-follow]').forEach(b=>b.addEventListener('click',()=>chFollowSaved(b)));
   if (CHSR.loading) chRenderSearchBox();
   else if (CHSR.error) chRenderSearchBox();
   else if (CHSR.results) chRenderSearchBox();
+}
+
+async function chCheckAll(){
+  if(CHMEM_BUSY)return;
+  const ids=[...new Set((ST.channels||[]).map(c=>String(c.id)).filter(Boolean))];
+  if(!ids.length){toast('لا توجد قنوات لفحصها');return;}
+  CHMEM_BUSY=true;const btn=document.getElementById('ch-check-all'),progress=document.getElementById('ch-check-progress');if(btn)btn.disabled=true;
+  let done=0,failed=false;
+  try{
+    for(let i=0;i<ids.length;i+=25){
+      if(progress)progress.textContent='جارٍ فحص '+done+' من '+ids.length+' قناة…';
+      const batch=ids.slice(i,i+25);const result=await apiT('/api/fw/channels/check-membership',{ids:batch,phone:CHMEM_PHONE},120000);
+      if(!Array.isArray(result.results))throw Error('لم يُرجع الخادم نتائج الفحص');
+      for(const item of result.results)CHMEM[item.id]=item;
+      done+=batch.length;
+    }
+  }catch(e){failed=true;toast('تعذّر إكمال الفحص: '+e.message)}
+  finally{CHMEM_BUSY=false;if(typeof TAB!=='undefined'&&TAB==='channels'){renderChannels(document.getElementById('view'));const p=document.getElementById('ch-check-progress');if(p)p.textContent=failed?'اكتمل فحص '+done+' من '+ids.length+'، حاول مجدداً للبقية.':'اكتمل الفحص: القنوات غير المؤكدة لم تُصنّف كغير متابَعة.';}}
+}
+async function chFollowSaved(button){
+  if(!button||button.disabled)return;button.disabled=true;
+  try{
+    const id=button.dataset.chFollow;const result=await apiT('/api/fw/channel/follow-saved',{id,phone:CHMEM[id]?.phone||CHMEM_PHONE},30000);
+    CHMEM[id]=result;toast(result.warning?'⚠️ '+result.warning:result.status==='following'?'✅ تأكدت متابعة القناة':result.status==='not_following'?'⚠️ لم تتأكد المتابعة؛ حاول لاحقاً':'أُرسل طلب المتابعة، لكن تعذّر تأكيد الحالة');
+    if(typeof TAB!=='undefined'&&TAB==='channels')renderChannels(document.getElementById('view'));
+  }catch(e){toast('تعذّرت المتابعة: '+e.message);button.disabled=false;}
 }
 
 // يرسم نتيجة البحث (قائمة بصور + زر إضافة)

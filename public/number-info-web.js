@@ -15,7 +15,7 @@
   function tokenOf() {
     try { const q = new URLSearchParams(location.search).get('token'); if (q) return q; } catch { }
     try { const h = new URLSearchParams(String(location.hash || '').replace(/^#/, '')); const t = h.get('token'); if (t) return t; } catch { }
-    try { return localStorage.getItem('fw_token') || localStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
+    try { return sessionStorage.getItem('fw_token') || sessionStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
     catch { return window.TOKEN || window.WEB_TOKEN || ''; }
   }
 
@@ -279,33 +279,22 @@
       .ni-st-row i{font-style:normal;color:var(--mut);overflow-wrap:anywhere;direction:ltr;text-align:left}
       .ni-spin{width:16px;height:16px;border-radius:50%;border:2px solid #31d0aa33;border-top-color:var(--acc);animation:ni-sp .8s linear infinite}
       @keyframes ni-sp{to{transform:rotate(360deg)}}
+      .ni-fold{border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden}
+      .ni-fold>summary{cursor:pointer;list-style:none;padding:13px 15px;font-weight:750;display:flex;align-items:center;gap:8px;color:var(--txt)}
+      .ni-fold>summary::-webkit-details-marker{display:none}.ni-fold>summary:after{content:'⌄';margin-inline-start:auto;color:var(--mut)}
+      .ni-fold[open]>summary:after{content:'⌃'}.ni-fold>summary span{font-size:11px;font-weight:400;color:var(--mut);margin-inline-start:auto}
+      .ni-fold>summary span+*{margin:0}.ni-fold .ni-card{margin:0 9px 10px}.ni-fold #ni-out:not(:empty){padding:0 9px 10px}
       @media(max-width:560px){.ni-hero{flex-direction:column;text-align:center}.ni-hero p{max-width:none}.ni-num{font-size:19px}}
     </style>
     <div class="ni">
-      <header class="ni-hero">
-        <div class="ni-svg">${svgRadar()}</div>
-        <div>
-          <h2>🛰️ معلومات الرقم</h2>
-          <p>أدخل أي رقم ليظهر الاسم من مصادرك: جهات الاتصال، واتساب، ثم تروكولر. الدولة ونوع الخط يُحسبان فوراً بلا شبكة، وكل نتيجة تظهر مع نسبة ثقة ومصدرها — بلا تخمين.</p>
-        </div>
-      </header>
-
+      <details class="ni-fold" id="ni-search-fold"><summary>🛰️ معلومات الرقم <span>بحث وتحليل</span></summary>
       <section class="ni-card">
-        <h3>🔍 بحث</h3>
-        <div class="ni-search">
-          <input class="ni-input" id="ni-num" inputmode="tel" placeholder="+249912345678 أو 0912345678" dir="ltr" autocomplete="tel">
-          <button class="ni-btn" id="ni-go" type="button">تحليل الرقم</button>
-        </div>
-        <p class="ni-hint">يقبل الصيغ: <code dir="ltr">+249…</code> · <code dir="ltr">00249…</code> · <code dir="ltr">09…</code> · أرقام عربية ٠١٢…</p>
-        <div id="ni-status"></div>
-      </section>
-
-      <section id="ni-out">${state.report ? reportPanel(state.report) : ''}</section>
-
-      <section class="ni-card">
-        <h3>🔗 حساب تروكولر</h3>
-        <div id="ni-tc">${state.tc ? tcPanel(state.tc.status, state.tc.status) : '<div class="ni-busy"><span class="ni-spin"></span>جارٍ قراءة حالة الحساب…</div>'}</div>
-      </section>
+        <div class="ni-search"><input class="ni-input" id="ni-num" inputmode="tel" placeholder="+249912345678 أو 0912345678" dir="ltr" autocomplete="tel">
+          <button class="ni-btn" id="ni-go" type="button">تحليل الرقم</button></div>
+        <p class="ni-hint">مصادر البحث: جهات الاتصال، واتساب وتروكولر.</p><div id="ni-status"></div>
+      </section><section id="ni-out">${state.report ? reportPanel(state.report) : ''}</section></details>
+      <details class="ni-fold" id="ni-tc-fold"><summary>🔗 حساب تروكولر <span>ربط وإدارة</span></summary>
+      <section class="ni-card"><div id="ni-tc">${state.tc ? tcPanel(state.tc.status, state.tc.status) : '<div class="ni-busy"><span class="ni-spin"></span>جارٍ قراءة حالة الحساب…</div>'}</div></section></details>
     </div>`;
   }
 
@@ -346,10 +335,10 @@
   async function loadTc() {
     try {
       state.tc = await api('/api/my-msgs/truecaller');
-      q('#ni-tc').innerHTML = tcPanel(state.tc.status, state.tc.status);
+      const box=q('#ni-tc');if(!box)return;box.innerHTML = tcPanel(state.tc.status, state.tc.status);
       wireTc();
     } catch (error) {
-      q('#ni-tc').innerHTML = `<div class="ni-warn">${esc(error.message)}</div>`;
+      const box=q('#ni-tc');if(box)box.innerHTML = `<div class="ni-warn">${esc(error.message)}</div>`;
     }
   }
 
@@ -468,8 +457,9 @@
     root.innerHTML = shell();
     q('#ni-go')?.addEventListener('click', search);
     q('#ni-num')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
-    if (options.number) { q('#ni-num').value = options.number; search(); }
-    else loadTc();
+    q('#ni-tc-fold')?.addEventListener('toggle', e => { if(e.currentTarget.open && !state.tc) loadTc(); });
+    if (options.number) { q('#ni-search-fold').open = true; q('#ni-num').value = options.number; search(); }
+    if (state.tc) wireTc();
   }
 
   window.NumberInfoUI = { mount, search };

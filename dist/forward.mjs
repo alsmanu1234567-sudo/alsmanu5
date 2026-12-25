@@ -1,3 +1,4 @@
+import {checkChannelMembership, followSavedChannel} from '../services/channel-membership.mjs';
 // ═══════════════════════════════════════════════════════════════════
 // forward.mjs — قسم التحويل الشامل (نسخة معزولة لكل مستخدم)
 // [FIX-PER-USER] كل مستخدم يرى قنواته وقواعده ومجموعاته فقط
@@ -3915,6 +3916,35 @@ export async function webImportForwardConfig(uid, payload, options = {}) {
   }
 
   return { ok: true, ...report };
+}
+
+// Membership is read-only and scoped to saved channels and owned connected numbers.
+function _membershipSocket(uid, channel, requestedPhone) {
+  const nums = getConnectedForwardNumbers(uid);
+  const target = channel.phoneNumber || requestedPhone || (nums.length === 1 ? nums[0] : null);
+  if (!target) return {phone:null,sock:null,reason:nums.length>1?'اختر رقماً للقنوات غير المرتبطة برقم':'لا يوجد رقم واتساب متصل'};
+  const selected = nums.find(n => _samePhone(n,target));
+  if (!selected) return {phone:String(target),sock:null,reason:'الرقم المرتبط بالقناة غير متصل أو لا تملكه'};
+  const sock=sockForNumber(uid,selected);
+  return {phone:selected,sock,reason:sock?null:'رقم واتساب غير متصل'};
+}
+export async function webCheckChannelMembership(uid, ids, phone) {
+  if (!Array.isArray(ids) || ids.length>25) throw Error('يجب فحص 25 قناة على الأكثر في كل طلب');
+  const own=new Map(userChannels(uid).map(c=>[String(c.id),c]));
+  const selected=[...new Set(ids.map(String))];
+  if(selected.some(id=>!own.has(id))) throw Error('القناة غير موجودة في حسابك');
+  const results=new Array(selected.length);let next=0;
+  async function worker(){while(next<selected.length){const i=next++;const c=own.get(selected[i]);const target=_membershipSocket(uid,c,phone);const r=target.sock?await checkChannelMembership(target.sock,c.id):{status:'unknown',reason:target.reason};results[i]={id:c.id,phone:target.phone,...r};}}
+  await Promise.all(Array.from({length:Math.min(2,selected.length)},worker));
+  return {results};
+}
+export async function webFollowSavedChannel(uid,id,phone) {
+  const c=userChannels(uid).find(c=>String(c.id)===String(id));
+  if(!c) throw Error('القناة غير موجودة في حسابك');
+  const target=_membershipSocket(uid,c,phone);
+  if(!target.sock)throw Error(target.reason);
+  const result=await followSavedChannel(target.sock,c.id);
+  return {id:c.id,phone:target.phone,...result,requested:true};
 }
 
 export function webDeleteChannel(uid, chId) {
