@@ -127,3 +127,55 @@ html[data-theme] .chcard{padding:14px;border:1px solid var(--line);border-radius
 .ch-progress{font-size:12px;color:var(--mut);margin:0 0 8px}.ch-progress:empty{display:none}
 .ch-phone{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;font-size:12px;color:var(--mut)}
 .ch-phone select{flex:1;min-width:170px;background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:11px;padding:10px;font:inherit}
+
+/* Groups workspace: one design system, with a palette for every theme. */
+html[data-theme="dark"]{--gg-hero:linear-gradient(130deg,#30294d,#1f1b39 70%,#333052);--gg-panel:#211d39;--gg-soft:#2e2949;--gg-edge:#4e456b;--gg-highlight:#c9b8ff;--gg-on-highlight:#241b39;--gg-hero-txt:#faf7ff;--gg-hero-muted:#d4c9e8;--gg-status:#91e3c0;--gg-warning:#ffb4b5;--gg-shadow:#0b071a35}
+html[data-theme="light"]{--gg-hero:linear-gradient(130deg,#753144,#5c2637 70%,#894655);--gg-panel:#fbf7f5;--gg-soft:#f1e6e4;--gg-edge:#ddcbc9;--gg-highlight:#762c3c;--gg-on-highlight:#fff;--gg-hero-txt:#fff8f7;--gg-hero-muted:#f2dadd;--gg-status:#226b52;--gg-warning:#a23842;--gg-shadow:#70404b16}
+html[data-theme="ocean"]{--gg-hero:linear-gradient(130deg,#20465d,#152e42 70%,#245065);--gg-panel:#172d3d;--gg-soft:#233f50;--gg-edge:#3c5c6e;--gg-highlight:#91d9e9;--gg-on-highlight:#102b3a;--gg-hero-txt:#f4fbff;--gg-hero-muted:#c1dce7;--gg-status:#92e4bf;--gg-warning:#ffb6b3;--gg-shadow:#030e1838}
+html[data-theme="forest"]{--gg-hero:linear-gradient(130deg,#264d3d,#17372b 70%,#2c5944);--gg-panel:#192f27;--gg-soft:#254237;--gg-edge:#426454;--gg-highlight:#a9ddb7;--gg-on-highlight:#123626;--gg-hero-txt:#f4fff6;--gg-hero-muted:#c8e2cf;--gg-status:#a5eac1;--gg-warning:#ffb9ae;--gg-shadow:#020f0738}
+html[data-theme] .gg-shell{gap:15px;padding-bottom:28px}
+html[data-theme] .gg-shell .gg-hero{background:var(--gg-hero);color:var(--gg-hero-txt);border:1px solid var(--gg-edge);border-radius:24px;padding:20px;box-shadow:0 16px 38px var(--gg-shadow)}
+html[data-theme] .gg-shell .gg-hero:after{background:#ffffff0c;width:180px;height:180px;filter:blur(2px)}
+html[data-theme] .gg-shell .gg-eyebrow{color:var(--gg-hero-muted);font-size:11px;letter-spacing:0;font-weight:700}
+html[data-theme] .gg-shell .gg-hero h2{font-size:20px;line-height:1.45;letter-spacing:0;color:var(--gg-hero-txt)}
+html[data-theme] .gg-shell .gg-hero p{font-size:12px;line-height:1.8;color:var(--gg-hero-muted);max-width:410px}
+html[data-theme] .gg-shell .gg-connection{background:#00000020;border-color:#ffffff2a;color:var(--gg-hero-txt);font-size:10px;padding:7px 10px}
+html[data-theme] .gg-shell .gg-stats{gap:7px;margin-top:17px}
+html[data-theme] .gg-shell .gg-stat{padding:11px 10px;background:#ffffff10;border-color:#ffffff22;border-radius:14px}
+html[data-theme] .gg-shell .gg-stat b{color:var(--gg-hero-txt);font-size:18px}
+html[data-theme] .gg-shell .gg-stat span{color:var(--gg-hero-muted);font-size:10px}
+html[data-theme] .gg-shell .gg-toolbar{align-items:center;gap:10px}
+html[data-theme] .gg-shell .gg-actions-main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex:1 1 100%}
+html[data-theme] .gg-shell .gg-pill{min-height:43px;background:var(--gg-panel);color:var(--txt);border:1px solid var(--gg-edge);border-radius:13px;box-shadow:none;padding:9px 10px;font-size:11px}
+html[data-theme] .gg-shell .gg-pill.primary{background:var(--gg-highlight);color:var(--gg-on-highlight);border-color:transparent}
+html[data-theme] .gg-shell .gg-pill:hover{border-color:var(--gg-highlight);box-shadow:0 7px 18px var(--gg-shadow)}
+html[data-theme] .gg-shell .gg-count{color:var(--mut);font-size:11px;margin-inline-start:0}
+html[data-theme] .gg-shell .gg-filters{gap:7px;padding:1px 0 4px}
+html[data-theme] .gg-shell .gg-filter{background:var(--gg-panel);border:1px solid var(--gg-edge);color:var(--mut);font-size:11px;font-weight:700;padding:8px 12px}
+html[data-theme] .gg-shell .gg-filter.active{background:var(--gg-soft);border-color:var(--gg-highlight);color:var(--txt)}
+html[data-theme] .gg-shell .gc-list{gap:11px}
+html[data-theme] .gg-shell .gc-card{width:100%;max-width:none;background:var(--gg-panel);border:1px solid var(--gg-edge);border-radius:20px;box-shadow:0 9px 24px var(--gg-shadow)}
+html[data-theme] .gg-shell .gc-card:hover,html[data-theme] .gg-shell .gc-card.open{border-color:var(--gg-highlight);box-shadow:0 13px 28px var(--gg-shadow)}
+html[data-theme] .gg-shell .gc-head{display:flex;align-items:flex-start;gap:5px;padding:13px;cursor:default}
+html[data-theme] .gg-shell .gc-head:hover{background:transparent}
+html[data-theme] .gg-shell .gc-toggle{appearance:none;display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:right;border:0;background:transparent;color:var(--txt);font:inherit;cursor:pointer;padding:0}
+html[data-theme] .gg-shell .gc-pic{width:52px;height:52px;border-radius:16px;background:var(--gg-soft);border:1px solid var(--gg-edge);box-shadow:none;font-size:23px}
+html[data-theme] .gg-shell .gc-meta{gap:5px;min-width:0}
+html[data-theme] .gg-shell .gc-name{color:var(--txt);font-size:14px;font-weight:800}
+html[data-theme] .gg-shell .gc-sub{color:var(--mut);font-size:11px;gap:7px;min-width:0}
+html[data-theme] .gg-shell .gc-sub .gc-count{color:var(--mut);background:var(--gg-soft);border:1px solid var(--gg-edge);font-size:10px;padding:3px 7px;font-weight:700}
+html[data-theme] .gg-shell .gc-phone{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+html[data-theme] .gg-shell .gc-status{font-size:10.5px;font-weight:700;color:var(--gg-status)}
+html[data-theme] .gg-shell .gc-status.off{color:var(--gg-warning)}
+html[data-theme] .gg-shell .gc-pin{width:38px;height:38px;flex:0 0 38px;border:1px solid var(--gg-edge);background:var(--gg-soft);color:var(--mut);border-radius:12px;font-size:17px}
+html[data-theme] .gg-shell .gc-pin.on{color:#ba8a19;border-color:#ba8a1955;background:#ba8a1918}
+html[data-theme] .gg-shell .gc-caret{width:26px;height:30px;flex:0 0 26px;border:0;background:transparent;color:var(--mut);font-size:19px;opacity:1}
+html[data-theme] .gg-shell .gc-card.open .gc-body{border-color:var(--gg-edge)}
+html[data-theme] .gg-shell .gc-actions{gap:8px;padding:12px 13px 13px}
+html[data-theme] .gg-shell .gc-act,html[data-theme] .gg-shell .gc-act.chat,html[data-theme] .gg-shell .gc-act.manage{background:var(--gg-soft);border:1px solid var(--gg-edge);color:var(--txt);min-height:42px;font-size:11px;font-weight:700;border-radius:12px}
+html[data-theme] .gg-shell .gc-act:hover{border-color:var(--gg-highlight);background:var(--gg-panel)}
+html[data-theme] .gg-shell :is(.gc-toggle,.gc-pin,.gc-act,.gg-pill,.gg-filter):focus-visible{outline:2px solid var(--gg-highlight);outline-offset:3px}
+html[data-theme] .gg-shell .gg-error{background:var(--gg-panel);border-color:var(--gg-warning);color:var(--txt)}
+html[data-theme] .gg-shell #grInviteBox:empty{display:none!important}
+@media(max-width:600px){html[data-theme] .gg-shell .gg-actions-main{grid-template-columns:repeat(2,minmax(0,1fr))}html[data-theme] .gg-shell .gg-hero{padding:18px 16px}html[data-theme] .gg-shell .gg-hero h2{font-size:18px}html[data-theme] .gg-shell .gc-pic{width:48px;height:48px}html[data-theme] .gg-shell .gc-head{padding:12px}}
+@media(prefers-reduced-motion:reduce){html[data-theme] .gg-shell *{transition:none!important;animation:none!important}}

@@ -3216,8 +3216,8 @@ async function delChannel(id){
 function renderGroups(v){
   const all = Array.isArray(ST.groups) ? ST.groups : [];
   const pinned = new Set(Array.isArray(ST.groupsPinned) ? ST.groupsPinned : []);
-  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
-  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\D/g, "")) : connectedNumbers.length === 1);
+  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/[^0-9]/g, ""));
+  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/[^0-9]/g, "")) : connectedNumbers.length === 1);
   let items = filt(all);
   if (GROUP_FILTER === "connected") items = items.filter(isConnected);
   if (GROUP_FILTER === "pinned") items = items.filter(g => pinned.has(g.id));
@@ -3227,7 +3227,7 @@ function renderGroups(v){
   const connectedCount = all.filter(isConnected).length;
   const attentionCount = all.length - connectedCount;
   let html = '<div class="gg-shell">' +
-    '<section class="gg-hero"><div class="gg-hero-content"><div><div class="gg-eyebrow">مركز التحكم · واتساب</div><h2>إدارة مجموعاتك بوضوح</h2><p>افتح المحادثة، راقب الاتصال، وأدر الأعضاء والحماية من مكان واحد — مع اختيار الرقم المرتبط بكل مجموعة.</p></div>' +
+    '<section class="gg-hero"><div class="gg-hero-content"><div><div class="gg-eyebrow">مساحة مجموعاتك</div><h2>كل مجموعاتك، في مكان واحد</h2><p>تابع مجموعاتك وأدر محادثاتها وحمايتها بسهولة.</p></div>' +
     '<span class="gg-connection"><i class="dot '+(ST.waConnected?'on':'off')+'"></i>'+(ST.waConnected?'متصل الآن':'غير متصل')+'</span></div>' +
     '<div class="gg-stats"><div class="gg-stat"><b>'+all.length+'</b><span>إجمالي المجموعات</span></div><div class="gg-stat"><b>'+connectedCount+'</b><span>اتصال جاهز</span></div><div class="gg-stat"><b>'+attentionCount+'</b><span>تحتاج انتباهاً</span></div></div></section>' +
     // ── [v8.98.7] 👥➕ زر «إضافة برابط» — لم يكن موجوداً إطلاقاً.
@@ -3236,6 +3236,7 @@ function renderGroups(v){
     '<button class="gg-pill" data-add-group-invite><b>🔗</b> إضافة برابط</button>' +
     '<button class="gg-pill" data-open-guard><b>🛡️</b> الحماية</button><button class="gg-pill" data-open-docs><b>📖</b> دليل الأوامر</button></div><span class="gg-count">عرض '+items.length+' من '+all.length+'</span></div>' +
     '<div class="gg-filters"><button class="gg-filter '+(GROUP_FILTER==='all'?'active':'')+'" data-gfilter="all">الكل · '+all.length+'</button><button class="gg-filter '+(GROUP_FILTER==='connected'?'active':'')+'" data-gfilter="connected">🟢 متصلة · '+connectedCount+'</button><button class="gg-filter '+(GROUP_FILTER==='pinned'?'active':'')+'" data-gfilter="pinned">⭐ المثبتة · '+pinned.size+'</button><button class="gg-filter '+(GROUP_FILTER==='attention'?'active':'')+'" data-gfilter="attention">⚠️ تحتاج انتباهاً · '+attentionCount+'</button></div>';
+  html += '<div id="grInviteBox" style="display:none"></div>';
   if (GROUPS_LOADING) {
     html += '<div class="gc-list"><div class="gg-skeleton"></div><div class="gg-skeleton"></div><div class="gg-skeleton"></div></div>';
   } else if (GROUPS_ERROR) {
@@ -3243,15 +3244,14 @@ function renderGroups(v){
   } else if (!items.length) {
     html += '<div class="empty"><div class="big">👥</div>'+(all.length?'لا توجد مجموعة مطابقة لهذا البحث أو الفلتر':'لا توجد مجموعات محفوظة بعد')+'<br><small>حدّث القائمة من واتساب، ثم افتح أي بطاقة لإدارة تفاصيلها أو دردشتها.</small></div>';
   } else {
-    // [v8.98.7] لوحة إضافة المجموعة بالرابط (تُعرض عند الضغط)
-  html += '<div id="grInviteBox" style="display:none;margin:10px 0"></div>';
-  html += '<div class="gc-list">'+items.map(g=>{
+    html += '<div class="gc-list">'+items.map(g=>{
       const live = isConnected(g);
-      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\D/g,'') : 'الرقم يُحدّد عند الاتصال';
-      return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head" data-toggle="1" role="button" tabindex="0" aria-expanded="false">' +
-        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
-        '<span class="gc-head-actions"><button class="gc-pin '+(pinned.has(g.id)?'on':'')+'" data-pin="1" title="'+(pinned.has(g.id)?'إلغاء التثبيت':'تثبيت المجموعة')+'">'+(pinned.has(g.id)?'★':'☆')+'</button><span class="gc-status '+(live?'':'off')+'"><i></i><span>'+(live?'جاهزة':'غير جاهزة')+'</span></span><span class="gc-caret">⌄</span></span></div>' +
-        '<div class="gc-body"><div class="gc-actions"><button class="gc-act chat" data-act="chat"><b>💬</b> فتح الدردشة</button><button class="gc-act manage" data-act="details"><b>⚙️</b> التفاصيل والإدارة</button><button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button><button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعة</button></div></div></article>';
+      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/[^0-9]/g,'') : 'الرقم يُحدّد عند الاتصال';
+      return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head">' +
+        '<button type="button" class="gc-toggle" data-toggle="1" aria-expanded="false" aria-label="إدارة '+esc(g.name||'المجموعة')+'">' +
+        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members!=null && g.members!==''?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span class="gc-phone" dir="ltr">'+esc(phone)+'</span></span><span class="gc-status '+(live?'':'off')+'"><i></i><span>'+(live?'جاهزة للاتصال':'تحتاج اتصالاً')+'</span></span></span><span class="gc-caret" aria-hidden="true">⌄</span></button>' +
+        '<button type="button" class="gc-pin '+(pinned.has(g.id)?'on':'')+'" data-pin="1" aria-label="'+(pinned.has(g.id)?'إلغاء تثبيت المجموعة':'تثبيت المجموعة')+'" title="'+(pinned.has(g.id)?'إلغاء التثبيت':'تثبيت المجموعة')+'">'+(pinned.has(g.id)?'★':'☆')+'</button></div>' +
+        '<div class="gc-body" hidden><div class="gc-actions"><button class="gc-act chat" data-act="chat"><b>💬</b> فتح الدردشة</button><button class="gc-act manage" data-act="details"><b>⚙️</b> التفاصيل والإدارة</button><button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button><button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعة</button></div></div></article>';
     }).join('')+'</div>';
   }
   html += '</div>';
@@ -3266,9 +3266,8 @@ function renderGroups(v){
   v.querySelectorAll('[data-gfilter]').forEach(btn=>btn.addEventListener('click',()=>{GROUP_FILTER=btn.dataset.gfilter;render();}));
   v.querySelectorAll('.gc-card').forEach(card=>{
     const head=card.querySelector('[data-toggle]');
-    const toggle=()=>{const wasOpen=card.classList.contains('open');v.querySelectorAll(".gc-card.open").forEach(x=>{if(x!==card){x.classList.remove('open');x.querySelector('[data-toggle]')?.setAttribute('aria-expanded','false');}});card.classList.toggle("open", !wasOpen);head.setAttribute('aria-expanded',String(!wasOpen));};
-    head.addEventListener('click',e=>{if(e.target.closest('[data-pin]'))return;toggle();});
-    head.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
+    const toggle=()=>{const wasOpen=card.classList.contains('open');v.querySelectorAll(".gc-card.open").forEach(x=>{if(x!==card){x.classList.remove('open');x.querySelector('[data-toggle]')?.setAttribute('aria-expanded','false');x.querySelector('.gc-body').hidden=true;}});card.classList.toggle("open", !wasOpen);head.setAttribute('aria-expanded',String(!wasOpen));card.querySelector('.gc-body').hidden=wasOpen;};
+    head.addEventListener('click',toggle);
     card.querySelector('[data-pin]')?.addEventListener('click',async e=>{e.stopPropagation();const btn=e.currentTarget;btn.disabled=true;try{const out=await api('/api/fw/groups/pin',{groupId:card.dataset.card});ST.groupsPinned=out.pinned||[];toast('⭐ تم تحديث التثبيت');render();}catch(err){toast('❌ '+err.message);btn.disabled=false;}});
     card.querySelectorAll('[data-act]').forEach(btn=>btn.addEventListener('click',e=>{e.stopPropagation();const id=card.dataset.card;if(btn.dataset.act==='guard'&&window.GroupGuardUI)window.GroupGuardUI.openFor(id);else if(btn.dataset.act==='docs'){if(window.openCommands)window.openCommands();else if(window.GroupGuardUI)window.GroupGuardUI.docs();}else if(btn.dataset.act==='chat')openGroupChat(id);else if(btn.dataset.act==='details')openGroupDetails(id);}));
   });
@@ -3289,7 +3288,7 @@ function openGroupInviteBox(){
   if (!box) return;
   if (box.style.display !== "none") { box.style.display = "none"; box.innerHTML = ""; return; }
   box.style.display = "block";
-  const nums = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
+  const nums = (ST.numbers || []).map(n => String(n).replace(/[^0-9]/g, ""));
   box.innerHTML =
     '<div class="card addbox">' +
       '<div class="nm" style="margin-bottom:4px">🔗 إضافة مجموعة برابط الدعوة</div>' +
