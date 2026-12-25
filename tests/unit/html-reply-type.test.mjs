@@ -83,7 +83,7 @@ test('guard: the reply type is wired end-to-end (engine, web, UI, bot)', async (
   ]);
   assert.match(index, /reply\.replyType === 'html'/, 'لا يوجد فرع تنفيذ في محرك الردود');
   assert.match(index, /htmlReplyDocument/, 'المحرك لا يستدعي باني مستند HTML');
-  assert.match(web, /\['.*'html'\]|'html'\]\)/, 'النوع غير مسموح في تحقق الويب');
+  assert.match(web, /const TYPES\s*=\s*new Set\(\[[\s\S]*?'html'/, 'النوع غير مسموح في تحقق الويب');
   assert.match(ui, /html:'📄 واجهة HTML حرة'/, 'النوع غير معروض في واجهة الويب');
   assert.match(ui, /type==='html'\)return htmlStudio\(r\)/, 'لا يوجد محرر كود في واجهة الويب');
   assert.match(bot, /html:\s+"📄/, 'لا يوجد تلميح للنوع في بوت تلجرام');

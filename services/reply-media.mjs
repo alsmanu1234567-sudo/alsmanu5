@@ -31,8 +31,11 @@ export function safeUserKey(uid) {
   return String(uid ?? '').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
-export function userMediaDir(uid) {
-  return path.resolve(replyMediaRoot(), safeUserKey(uid));
+export function userMediaDir(uid, sourceNumberId = null) {
+  const root=path.resolve(replyMediaRoot(), safeUserKey(uid));
+  if(sourceNumberId == null)return root;
+  if(typeof sourceNumberId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sourceNumberId))throw Error('معرّف رقم الوسائط غير صالح');
+  return path.join(root,'numbers',sourceNumberId);
 }
 
 export function imageMime(filePath) {
@@ -47,12 +50,12 @@ export function isLocalRef(ref) {
  * يتحقق أن المرجع يخص المستخدم ويعيد المسار المطلق.
  * يرجع '' إذا لم يوجد مرجع. يرمي خطأً عربياً إذا كان المرجع خارج مجلد المستخدم.
  */
-export function normalizeImageRef(uid, ref) {
+export function normalizeImageRef(uid, ref, sourceNumberId = null) {
   const raw = String(ref ?? '').trim();
   if (!raw) return '';
   if (!isLocalRef(raw)) throw new Error('اختر الصورة من المعرض (زر «إضافة صورة»)');
   const full = path.resolve(raw.slice(6));
-  const root = userMediaDir(uid);
+  const root = userMediaDir(uid,sourceNumberId);
   if (full !== root && !full.startsWith(root + path.sep)) {
     throw new Error('الصورة لا تخص حسابك؛ أعد اختيارها من المعرض');
   }
@@ -61,8 +64,8 @@ export function normalizeImageRef(uid, ref) {
 }
 
 /** يقرأ الصورة ويعيد {buffer, mimetype, size} أو null إذا لم يوجد مرجع. */
-export async function readImageRef(uid, ref) {
-  const normalized = normalizeImageRef(uid, ref);
+export async function readImageRef(uid, ref, sourceNumberId = null) {
+  const normalized = normalizeImageRef(uid, ref,sourceNumberId);
   if (!normalized) return null;
   const full = normalized.slice(6);
   const info = await stat(full).catch(() => null);
@@ -86,12 +89,12 @@ export async function readAbsoluteImage(fullPath) {
 // served as active web content under the app's origin.
 const VIDEO_MIME_BY_EXT = Object.freeze({'.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.ogv':'video/ogg'});
 const AUDIO_MIME_BY_EXT = Object.freeze({'.mp3':'audio/mpeg','.ogg':'audio/ogg','.opus':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.wav':'audio/wav','.webm':'audio/webm'});
-export async function openVideoPreview(uid, ref) {return openPlayablePreview(uid,ref,VIDEO_MIME_BY_EXT)}
-export async function openAudioPreview(uid, ref) {return openPlayablePreview(uid,ref,AUDIO_MIME_BY_EXT)}
-async function openPlayablePreview(uid, ref, allowed) {
+export async function openVideoPreview(uid, ref, sourceNumberId = null) {return openPlayablePreview(uid,ref,VIDEO_MIME_BY_EXT,sourceNumberId)}
+export async function openAudioPreview(uid, ref, sourceNumberId = null) {return openPlayablePreview(uid,ref,AUDIO_MIME_BY_EXT,sourceNumberId)}
+async function openPlayablePreview(uid, ref, allowed, sourceNumberId) {
   const raw=String(ref||'').trim();
   if(!raw.startsWith('local:')) throw new Error('مرجع الفيديو غير صالح');
-  const full=path.resolve(raw.slice(6)),root=userMediaDir(uid);
+  const full=path.resolve(raw.slice(6)),root=userMediaDir(uid,sourceNumberId);
   if(!full.startsWith(root+path.sep)) throw new Error('الفيديو لا يخص حسابك');
   const mimetype=allowed[path.extname(full).toLowerCase()];
   if(!mimetype) throw new Error('صيغة معاينة الفيديو غير مدعومة');

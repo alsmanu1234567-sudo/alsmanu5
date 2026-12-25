@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { validateInteractiveConfig, templateEntriesForRule } from '../services/auto-reply-interactive.mjs';
-import { normalizeImageRef } from '../services/reply-media.mjs';
+import { normalizeImageRef, userMediaDir } from '../services/reply-media.mjs';
 import { listTemplates, applyTemplate as applyReplyTemplate } from '../services/reply-templates.mjs';
 
 // [v8.99.17] ⚠️ السطر السابق كان 20 نوعاً فقط ⇒ أي نوع جديد يُرفض بـ
@@ -36,37 +36,36 @@ const TYPES = new Set([
 const MEDIA = new Set(['image','video','audio','document','sticker']);
 const STR = (v,max,name) => { const s=String(v ?? '').trim(); if(s.length>max) throw Error(`${name} طويل جداً`); return s; };
 const integer = (v,name) => { const n=Number(v || 0); if(!Number.isInteger(n)||n<0||n>100000) throw Error(`${name} غير صالح`);return n; };
-const safeUser = uid => String(uid).replace(/[^a-zA-Z0-9_-]/g,'_');
-const mediaRoot = uid => path.resolve('data/auto-reply-media',safeUser(uid));
-function localMedia(uid, content) {
+const mediaRoot = (uid,sourceNumberId=null) => userMediaDir(uid,sourceNumberId);
+function localMedia(uid, content,sourceNumberId=null) {
   if (!content.startsWith('local:')) throw Error('ارفع ملف الوسائط من جهازك');
-  const full=path.resolve(content.slice(6)), root=mediaRoot(uid);
+  const full=path.resolve(content.slice(6)), root=mediaRoot(uid,sourceNumberId);
   if (!full.startsWith(root+path.sep)) throw Error('الملف لا يخص حسابك؛ ارفع الملف من جديد');
   return content;
 }
 const IMAGE_REPLY_TYPES = new Set(['text','ai','button_quick','button_url','button_list']);
 // [REPLY-IMAGE] يُتحقق أن صور البطاقات المختارة من المعرض تخص صاحب الحساب
-function sanitizeCarouselImages(uid, raw) {
+function sanitizeCarouselImages(uid, raw,sourceNumberId=null) {
   let cfg; try { cfg = JSON.parse(raw); } catch { return raw; }
   if (!cfg || !Array.isArray(cfg.cards)) return raw;
   cfg.cards = cfg.cards.map(card => {
     if (!card || typeof card !== 'object') return card;
     const next = { ...card };
     const local = next.imageLocal;
-    if (local) next.imageLocal = normalizeImageRef(uid, local) || '';
+    if (local) next.imageLocal = normalizeImageRef(uid, local,sourceNumberId) || '';
     else if (next.imageLocal === '' || next.imageLocal === null) delete next.imageLocal;
     return next;
   });
   return JSON.stringify(cfg);
 }
-function normalizeReplyImage(uid, replyType, input, existing) {
+function normalizeReplyImage(uid, replyType, input, existing,sourceNumberId=null) {
   if (!IMAGE_REPLY_TYPES.has(replyType)) return undefined;
   if (!Object.prototype.hasOwnProperty.call(input, 'imageRef')) return undefined;
   const raw = String(input.imageRef || '').trim();
   if (!raw) return '';
-  return normalizeImageRef(uid, raw);
+  return normalizeImageRef(uid, raw,sourceNumberId);
 }
-export function validateWebReply(uid, input, existing = {}) {
+export function validateWebReply(uid, input, existing = {}, {sourceNumberId=null} = {}) {
   // ═══ [v8.99.6] 🏷️ اسم الرد — يُستخدم في `!sp اسم_الرد 5` ═══
   // طلب المستخدم: «عاوز ميزة اضافة للرد اسم... والاسم هذا يظهر فيه من عداد
   // الرد نفسه». الاسم اختياري تماماً: ردود قديمة بلا اسم تظل تعمل، لكن إن
@@ -99,7 +98,7 @@ export function validateWebReply(uid, input, existing = {}) {
     if(siteProjectId){ if(!/^[a-zA-Z0-9_-]{1,64}$/.test(siteProjectId)) throw Error('معرّف مشروع الموقع غير صالح'); }
     else { if(!replyContent.trim()) throw Error('الصق كود HTML أو اربط مشروع موقع'); if(replyContent.length>200000) throw Error('كود HTML أكبر من 200 كيلوبايت'); }
   }
-  if(MEDIA.has(replyType) && !(existing.replyType===replyType && existing.replyContent===replyContent)) localMedia(uid,replyContent);
+  if(MEDIA.has(replyType) && (sourceNumberId!==null || !(existing.replyType===replyType && existing.replyContent===replyContent))) localMedia(uid,replyContent,sourceNumberId);
   // [v8.99.17] حماية أمنية للأنواع الجديدة التي تحمل مسارات محلية:
   // كل ref يبدأ بـ local: يجب أن يكون داخل مجلد المستخدم — وإلا يمكن
   // لحساب قراءة ملفات حساب آخر عبر إرسال الرد. نفس فحص MEDIA أعلاه.
@@ -107,13 +106,13 @@ export function validateWebReply(uid, input, existing = {}) {
     let cfgLocal = null;
     try { cfgLocal = JSON.parse(replyContent || '{}'); } catch { cfgLocal = null; }
     const ref = cfgLocal?.ref || cfgLocal?.imageRef || cfgLocal?.imageLocal || '';
-    if (typeof ref === 'string' && ref.startsWith('local:')) localMedia(uid, ref);
+    if (typeof ref === 'string' && ref.startsWith('local:')) localMedia(uid, ref,sourceNumberId);
   }
   if (replyType === 'album') {
     let cfgAlbum = null;
     try { cfgAlbum = JSON.parse(replyContent || '{}'); } catch { cfgAlbum = null; }
     for (const item of (cfgAlbum?.items || [])) {
-      if (typeof item?.ref === 'string' && item.ref.startsWith('local:')) localMedia(uid, item.ref);
+      if (typeof item?.ref === 'string' && item.ref.startsWith('local:')) localMedia(uid, item.ref,sourceNumberId);
     }
   }
   if(['text','reaction','morphing'].includes(replyType) && !replyContent) throw Error('أدخل محتوى الرد');
@@ -138,7 +137,7 @@ export function validateWebReply(uid, input, existing = {}) {
       catch (e) { if (e?.message) throw Error(e.message); }
     }
   }
-  if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent); }
+  if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent,sourceNumberId); }
   // ═══ [v8.99.17] التحقق من الأنواع الخمسة عشر الجديدة عند الحفظ ═══
   // السبب: كان كل نوع جديد يُرفض بـ 400 «نوع الرد غير مدعوم» لأن TYPES لم
   // تُحدَّث. الآن تُقبل، لكن يجب التحقق من محتواها قبل تخزينها — وإلا فشل
@@ -178,8 +177,22 @@ export function validateWebReply(uid, input, existing = {}) {
         .filter((x) => x && x.length <= 80 && /^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(x))
     )].slice(0, 500);
   }
+  // The scoped editor checks every supported nested media alias, including
+  // button steps and rich media. Legacy validation remains unchanged.
+  if(sourceNumberId!==null) {
+    let content;try{content=JSON.parse(replyContent);}catch{content=null;}
+    const mediaFields=new Set(['ref','imageRef','imageLocal','imageUrl','image','video','videoLocal','videoUrl','audio','audioLocal','audioUrl','gif']);
+    const checkRefs=value=>{
+      if(!value || typeof value!=='object')return;
+      for(const [key,entry] of Object.entries(value)) {
+        if(mediaFields.has(key) && typeof entry==='string' && entry.startsWith('local:'))localMedia(uid,entry,sourceNumberId);
+        else if(entry && typeof entry==='object')checkRefs(entry);
+      }
+    };
+    checkRefs(content);
+  }
   const policy=normalizeReplyPolicy(input,existing);
-  const imageRef = normalizeReplyImage(uid, replyType, input, existing);
+  const imageRef = normalizeReplyImage(uid, replyType, input, existing,sourceNumberId);
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
   if (replyType !== 'html') delete base.siteProjectId;
@@ -195,22 +208,22 @@ export function validateWebReply(uid, input, existing = {}) {
     ...(["xo_ultra","xo_multi","ludo"].includes(replyType) ? {xoFallbackEnabled:input.xoFallbackEnabled !== false, xoFallbackText:STR(input.xoFallbackText||"",2000,"رسالة الرابط")} : {}),
     ...(MEDIA.has(replyType) ? {_audioMime: STR(input._audioMime || existing._audioMime || '',120,'نوع الملف'), _fileName: STR(input._fileName || existing._fileName || '',160,'اسم الملف')} : {})};
 }
-export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser,getGroupsForExclusion=null}) {
+export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser,getGroupsForExclusion=null,mediaNumberId=null}) {
   const list=uid=>getUserReplies(String(uid)).map(r=>({...r, usage:getReplyStat(String(uid),r.id)}));
   function write(uid, replies) { inMemoryDB.autoReplies.set(String(uid), replies); persistReplies(); }
-  function find(uid,id) {const r=getUserReplies(String(uid)).find(x=>String(x.id)===String(id)); if(!r) throw Error('الرد غير موجود'); return r;}
+  function find(uid,id,items=getUserReplies(String(uid))) {const r=items.find(x=>String(x.id)===String(id)); if(!r) throw Error('الرد غير موجود'); return r;}
   return {
     list,
     exportJSON(uid){uid=String(uid);return {format:'alsmanu-replies-json',version:1,createdAt:new Date().toISOString(),replies:getUserReplies(uid).map(r=>structuredClone(r)),settings:{general:getGeneralSettings(uid),typing:getUser?typingSettings(getUser(uid)):null},notice:'الوسائط المحلية ليست مرفقة بهذا الملف'};},
     previewMatch(uid,input={}){uid=String(uid);return previewReplyMatch({replies:getUserReplies(uid),db:inMemoryDB,uid,text:input.text,kind:input.kind,chat:input.chat,sender:input.sender,fromMe:input.fromMe===true,known:input.known===true,paused:isAutoReplyPaused(uid),globalLimit:Number(getGeneralSettings(uid)?.dailyGlobalLimit)||0});},
     typing(uid){if(!getUser)throw Error('الإعداد غير جاهز');return typingSettings(getUser(String(uid)));},
     saveTyping(uid,input){if(!getUser||!saveUser)throw Error('الإعداد غير جاهز');const settings=validateTypingSettings(input);saveUser(String(uid),{autoReplyTyping:settings});return settings;},
-    save(uid,input) {uid=String(uid);const items=getUserReplies(uid),old=input.id?find(uid,input.id):null; const r=validateWebReply(uid,input,old||{}); if(old){r.id=old.id;write(uid,items.map(x=>x===old?r:x));} else {r.id=randomUUID();r.createdAt=new Date().toISOString();write(uid,[...items,r]);}return r;},
-    delete(uid,id){uid=String(uid);const old=find(uid,id);write(uid,getUserReplies(uid).filter(x=>x!==old));return {ok:true};},
-    toggle(uid,id,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');uid=String(uid);const old=find(uid,id);write(uid,getUserReplies(uid).map(x=>x===old?{...x,isActive:on}:x));return {ok:true};},
+    save(uid,input) {uid=String(uid);const items=getUserReplies(uid),old=input.id?find(uid,input.id,items):null; const r=validateWebReply(uid,input,old||{},{sourceNumberId:mediaNumberId}); if(old){r.id=old.id;write(uid,items.map(x=>x===old?r:x));} else {r.id=randomUUID();r.createdAt=new Date().toISOString();write(uid,[...items,r]);}return r;},
+    delete(uid,id){uid=String(uid);const items=getUserReplies(uid),old=find(uid,id,items);write(uid,items.filter(x=>x!==old));return {ok:true};},
+    toggle(uid,id,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');uid=String(uid);const items=getUserReplies(uid),old=find(uid,id,items);write(uid,items.map(x=>x===old?{...x,isActive:on}:x));return {ok:true};},
     all(uid,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');uid=String(uid);write(uid,getUserReplies(uid).map(x=>({...x,isActive:on})));return {ok:true};},
     duplicate(uid,id){uid=String(uid);const old=find(uid,id);const copy={...structuredClone(old),id:randomUUID(),trigger:old.trigger,createdAt:new Date().toISOString(),isActive:false};write(uid,[...getUserReplies(uid),copy]);return copy;},
-    import(uid,data){uid=String(uid);if(!Array.isArray(data)||!data.length||data.length>500)throw Error('أدخل مصفوفة تضم من 1 إلى 500 رد'); const previous=getUserReplies(uid); const items=data.map(x=>({...validateWebReply(uid,x,previous.find(r=>r.replyType===x.replyType && r.replyContent===x.replyContent)||{}),id:randomUUID(),createdAt:new Date().toISOString()}));write(uid,[...getUserReplies(uid),...items]);return {count:items.length};},
+    import(uid,data){uid=String(uid);if(!Array.isArray(data)||!data.length||data.length>500)throw Error('أدخل مصفوفة تضم من 1 إلى 500 رد'); const previous=getUserReplies(uid); const items=data.map(x=>({...validateWebReply(uid,x,previous.find(r=>r.replyType===x.replyType && r.replyContent===x.replyContent)||{},{sourceNumberId:mediaNumberId}),id:randomUUID(),createdAt:new Date().toISOString()}));write(uid,[...getUserReplies(uid),...items]);return {count:items.length};},
     // ─── [v8.98.9] 🚫 استثناءات المحادثات (مجموعات/أشخاص) ─────────────────
     // تُرجع القائمة الحالية + كل المجموعات المتاحة للاختيار.
     exclusions(uid, id) {
@@ -225,33 +238,33 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
     },
     setExclusions(uid, id, chats) {
       uid = String(uid);
-      const old = find(uid, id);
+      const items = getUserReplies(uid), old = find(uid, id, items);
       const list = [...new Set(
         (Array.isArray(chats) ? chats : [])
           .map((x) => String(x || '').trim())
           .filter((x) => x && x.length <= 80 && /^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(x))
       )].slice(0, 500);
-      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: list } : x)));
+      write(uid, items.map((x) => (x === old ? { ...x, blockedChats: list } : x)));
       return { ok: true, blockedChats: list, count: list.length };
     },
     addExclusion(uid, id, chat) {
       uid = String(uid);
-      const old = find(uid, id);
+      const items = getUserReplies(uid), old = find(uid, id, items);
       const cur = Array.isArray(old.blockedChats) ? [...old.blockedChats] : [];
       const v = String(chat || '').trim();
       if (!v || !/^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(v)) throw Error('معرّف محادثة غير صالح');
       if (cur.includes(v)) return { ok: true, blockedChats: cur, added: false };
       if (cur.length >= 500) throw Error('الحد الأقصى 500 استثناء');
       const next = [...cur, v];
-      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: next } : x)));
+      write(uid, items.map((x) => (x === old ? { ...x, blockedChats: next } : x)));
       return { ok: true, blockedChats: next, added: true };
     },
     removeExclusion(uid, id, chat) {
       uid = String(uid);
-      const old = find(uid, id);
+      const items = getUserReplies(uid), old = find(uid, id, items);
       const v = String(chat || '').trim();
       const next = (Array.isArray(old.blockedChats) ? old.blockedChats : []).filter((x) => String(x) !== v);
-      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: next } : x)));
+      write(uid, items.map((x) => (x === old ? { ...x, blockedChats: next } : x)));
       return { ok: true, blockedChats: next, removed: next.length < (old.blockedChats || []).length };
     },
     numbers(uid){return getUserNumbers(String(uid)).map(n=>({id:n.id,number:n.number,label:n.label,randomDelayEnabled:!!n.randomDelayEnabled}));},
@@ -338,6 +351,6 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
     else if (b.length>6 && b.toString('ascii',0,3)==='GIF') ext='.gif';
     else if (b.length>12 && b.toString('ascii',4,8)==='ftyp') ext='.mp4';
   }
-  const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
+  const dir=mediaRoot(uid,mediaNumberId);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
   };
 }
