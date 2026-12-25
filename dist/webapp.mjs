@@ -1,3 +1,4 @@
+import {createReplyUploadCache} from '../services/reply-upload-cache.mjs';
 import {registerNumberReplyRoutes} from '../services/number-reply-routes.mjs';
 import {importNewOwnedSession} from '../services/safe-session-import.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
@@ -113,6 +114,7 @@ function guard(handler) {
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
 export function registerWebApp(app, { chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
+  const replyUploadCache=createReplyUploadCache();
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
       const e=Error('عزل أرقام الشات غير جاهز؛ لم تُستخدم جلسة أخرى');e.status=503;throw e;
@@ -684,7 +686,8 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   app.post('/api/replies/upload', parseReplyUpload, parseJson, guard(async (uid, req) => {
     if (Buffer.isBuffer(req.body)) {
       let name='file'; try { name=decodeURIComponent(String(req.headers['x-reply-media-name']||'file')); } catch {}
-      return reply().upload(uid,{name,buffer:req.body,type:String(req.headers['x-reply-media-type']||''),mime:String(req.headers['x-reply-media-mime']||'')});
+      const data={name,buffer:req.body,type:String(req.headers['x-reply-media-type']||''),mime:String(req.headers['x-reply-media-mime']||'')};
+      return replyUploadCache.run(uid,req.headers['x-reply-upload-id'],data,()=>reply().upload(uid,data));
     }
     return reply().upload(uid,req.body || {});
   }));

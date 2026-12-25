@@ -438,30 +438,46 @@
     });
     if(clear)clear.onclick=()=>{pendingReplyImage=null;clearReplyImage=String(currentRef||'').startsWith('local:');inputEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
   }
-  function replyUploadError(message,retryable=false){const error=Error(message);error.retryable=retryable;return error;}
-  async function uploadReplyFile(file,type='image',onProgress=null){
-    if(!file || !file.size)throw Error('اختر ملفاً غير فارغ');
-    if(file.size>MAX_REPLY_FILE_BYTES)throw Error('الملف أكبر من 40 ميغابايت');
-    const mime=fileMime(file)||'application/octet-stream';
-    if(type==='image'&&!/^image\//.test(mime))throw Error('اختر صورة JPG أو PNG أو WebP أو GIF');
+  function replyUploadError(message,retryable=false){const error=Error(message);error.retryable=retryable;error.uploadFailure=true;return error;}
+  // Keep an upload identity and a successful result per selected File while the
+  // editor stays open. The server can safely coalesce retries with this identity.
+  const replyUploads=new WeakMap();
+  function uploadRecord(file,type){
+    let byType=replyUploads.get(file);if(!byType){byType=new Map();replyUploads.set(file,byType);}
+    if(!byType.has(type)){
+      let id='';try{if(typeof crypto.randomUUID==='function')id=crypto.randomUUID();else if(crypto.getRandomValues){const bytes=crypto.getRandomValues(new Uint8Array(16));id=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');}}catch{}
+      byType.set(type,{id,result:null});
+    }
+    return byType.get(type);
+  }
+  function setUploadStatus(message){const node=$('arSaveState');if(node)node.textContent=message;}
+  function networkUploadError(){return replyUploadError('تعذّر الوصول للبوت أثناء الرفع؛ قد تكون المشكلة في رابط البوت أو الخادم، وليس بالضرورة الإنترنت',true);}
+  function uploadHttpError(status,data){
+    const message=data?.error || (status===413?'الملف أكبر من الحد المسموح للخادم':`تعذّر الرفع من الخادم (HTTP ${status})`);
+    return replyUploadError(message,status===0||status===408||status===429||status>=500);
+  }
+  async function sendReplyFileOnce(file,type,mime,onProgress,id){
+    const headers={ 'content-type':'application/octet-stream','x-webapp-token':TOKEN,
+      'x-reply-media-type':type,'x-reply-media-mime':mime,'x-reply-media-name':encodeURIComponent(file.name||'file') };
+    if(id)headers['x-reply-upload-id']=id;
     if(onProgress && typeof XMLHttpRequest!=='undefined'){
+      let url;
+      try{url=typeof window.BOT_RESOLVE_API_URL==='function'?await window.BOT_RESOLVE_API_URL('/api/replies/upload'):mediaUrl('/api/replies/upload');}
+      catch(error){throw replyUploadError(String(error?.message||'تعذّر العثور على رابط البوت'),true)}
+      if(!url||url==='#')throw replyUploadError('تعذّر العثور على رابط البوت حالياً؛ الملف ما زال محدداً',true);
       return await new Promise((resolve,reject)=>{
-        const xhr=new XMLHttpRequest();xhr.open('POST',mediaUrl('/api/replies/upload'));xhr.timeout=300000;
+        const xhr=new XMLHttpRequest();xhr.open('POST',url);xhr.timeout=300000;
         let stallTimer=null,stalled=false,finished=false;
         const clearStall=()=>{if(stallTimer!==null)clearTimeout(stallTimer);stallTimer=null};
         const finish=(callback,value)=>{if(finished)return;finished=true;clearStall();callback(value)};
-        // Detect a stalled mobile upload without imposing a short total timeout
-        // on large files that are still making progress.
         const armStall=()=>{clearStall();stallTimer=setTimeout(()=>{stalled=true;try{xhr.abort()}catch{}finish(reject,replyUploadError('توقف نقل الملف دون تقدم',true))},45000)};
-        xhr.setRequestHeader('content-type','application/octet-stream');xhr.setRequestHeader('x-webapp-token',TOKEN);
-        xhr.setRequestHeader('x-reply-media-type',type);xhr.setRequestHeader('x-reply-media-mime',mime);
-        xhr.setRequestHeader('x-reply-media-name',encodeURIComponent(file.name||'file'));
+        for(const [key,value] of Object.entries(headers))xhr.setRequestHeader(key,value);
         xhr.upload.onprogress=event=>{armStall();onProgress(event.lengthComputable?event.loaded/event.total:0)};
-        xhr.upload.onload=clearStall; // The server may still need time to save the received bytes.
+        xhr.upload.onload=clearStall;
         xhr.onload=()=>{let data={};try{data=JSON.parse(xhr.responseText)}catch{};
-          if(xhr.status<200||xhr.status>=300)return finish(reject,replyUploadError(data.error||`تعذّر رفع الملف (HTTP ${xhr.status})`,xhr.status===0||xhr.status===408||xhr.status===429||xhr.status>=500));
-          if(!data.replyContent)return finish(reject,replyUploadError('لم يرجع السيرفر مرجع الملف'));finish(resolve,data)};
-        xhr.onerror=()=>finish(reject,replyUploadError('تعذّر الاتصال أثناء الرفع',true));
+          if(xhr.status<200||xhr.status>=300)return finish(reject,uploadHttpError(xhr.status,data));
+          if(!data.replyContent)return finish(reject,replyUploadError('لم يرجع الخادم مرجع الملف'));finish(resolve,data)};
+        xhr.onerror=()=>finish(reject,networkUploadError());
         xhr.ontimeout=()=>finish(reject,replyUploadError('انتهت مهلة رفع الملف',true));
         xhr.onabort=()=>finish(reject,replyUploadError(stalled?'توقف نقل الملف دون تقدم':'أُلغي رفع الملف',stalled));
         armStall();try{xhr.send(file)}catch(error){finish(reject,replyUploadError('تعذّر بدء رفع الملف: '+String(error?.message||error),true))}
@@ -469,19 +485,34 @@
     }
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),300000);
     try {
-      const res=await fetch('/api/replies/upload', {method:'POST',headers:{
-        'content-type':'application/octet-stream','x-webapp-token':TOKEN,
-        'x-reply-media-type':type,'x-reply-media-mime':mime,'x-reply-media-name':encodeURIComponent(file.name||'file')
-      },body:file,signal:controller.signal});
+      const res=await fetch('/api/replies/upload',{method:'POST',headers,body:file,signal:controller.signal});
       const data=await res.json().catch(()=>({}));
-      if(!res.ok)throw replyUploadError(data.error||`تعذّر رفع الملف (HTTP ${res.status})`,res.status===408||res.status===429||res.status>=500);
-      if(!data.replyContent)throw Error('لم يرجع السيرفر مرجع الملف');
+      if(!res.ok)throw uploadHttpError(res.status,data);
+      if(!data.replyContent)throw replyUploadError('لم يرجع الخادم مرجع الملف');
       return data;
     } catch(error) {
       if(error.name==='AbortError')throw replyUploadError('انتهت مهلة رفع الملف',true);
-      if(error instanceof TypeError)throw replyUploadError('تعذّر الاتصال أثناء الرفع',true);
+      if(error.code==='BOT_ORIGIN_UNAVAILABLE')throw replyUploadError('تعذّر العثور على رابط البوت حالياً؛ حاول مجدداً بعد اتصاله',true);
+      if(error instanceof TypeError)throw networkUploadError();
       throw error;
     } finally {clearTimeout(timer)}
+  }
+  async function uploadReplyFile(file,type='image',onProgress=null){
+    if(!file || !file.size)throw Error('اختر ملفاً غير فارغ');
+    if(file.size>MAX_REPLY_FILE_BYTES)throw Error('الملف أكبر من 40 ميغابايت');
+    const mime=fileMime(file)||'application/octet-stream';
+    if(type==='image'&&!/^image\//.test(mime))throw Error('اختر صورة JPG أو PNG أو WebP أو GIF');
+    const record=uploadRecord(file,type);if(record.result)return record.result;
+    // Albums already retry each failed item individually in saveEditor.
+    const limit=onProgress?1:(record.id?3:1);
+    for(let attempt=1;attempt<=limit;attempt++){
+      try{const result=await sendReplyFileOnce(file,type,mime,onProgress,record.id);record.result=result;return result;}
+      catch(error){
+        if(!error.retryable||attempt===limit)throw error;
+        setUploadStatus(`تعذّر الوصول مؤقتاً؛ إعادة محاولة رفع «${file.name||'الملف'}» (${attempt+1}/${limit})…`);
+        await new Promise(resolve=>setTimeout(resolve,attempt===1?500:1500));
+      }
+    }
   }
   async function uploadPickedImage(file){return (await uploadReplyFile(file,'image')).replyContent;}
   async function resolveImageRefForSave(currentRef){
@@ -1305,7 +1336,7 @@
         <span><b>🎯 تشغيل الأوامر من هذا الرد</b>
           <small style="display:block;font-weight:400;opacity:.75;margin-top:3px">عند التفعيل: إذا كان نص الزر أو الخطوة أمراً (مثل <code>/mg</code> أو <code>/تشغيل الحماية</code>) يُنفَّذ كأمر بدل إرساله حرفياً. غير المفعّل = يُرسل النص كما هو.</small>
         </span>
-      </label><p class="ar-note">🧪 «إرسال تجربة» يرسل هذا الرد الآن إلى رقمك على واتساب لتتأكد أنه يعمل (يُحفظ الرد أولاً).</p><div class="ar-form-actions"><button class="btn btn-s" type="button" id="arTest">🧪 إرسال تجربة</button><button class="btn btn-s" type="button" id="arCancel">إلغاء</button><button class="btn btn-p" id="arSave" type="submit">💾 حفظ الرد</button></div></form>`);
+      </label><p class="ar-note">🧪 «إرسال تجربة» يرسل هذا الرد الآن إلى رقمك على واتساب لتتأكد أنه يعمل (يُحفظ الرد أولاً).</p><div id="arSaveState" class="ar-note" role="status" aria-live="polite"></div><div class="ar-form-actions"><button class="btn btn-s" type="button" id="arTest">🧪 إرسال تجربة</button><button class="btn btn-s" type="button" id="arCancel">إلغاء</button><button class="btn btn-p" id="arSave" type="submit">💾 حفظ الرد</button></div></form>`);
     click('arClose',close);click('arCancel',close);
     // ═══ [v8.98.9] 🚫 ربط أزرار الاستثناء ═══
     try {
@@ -1420,7 +1451,7 @@
   }
 
   async function saveEditor(event){
-    event.preventDefault();const b=$('arSave');if(b.disabled)return;b.disabled=true;b.textContent='جارٍ الحفظ…';const form=$('arForm'),closeButton=$('arClose');if(form)form.inert=true;if(closeButton)closeButton.disabled=true;
+    event.preventDefault();const b=$('arSave');if(b.disabled)return;setUploadStatus('');b.disabled=true;b.textContent='جارٍ الحفظ…';const form=$('arForm'),closeButton=$('arClose');if(form)form.inert=true;if(closeButton)closeButton.disabled=true;
     try{
       const type=$('arType').value; const payload={id:editing.id,name:($('arName')?.value||'').trim(),folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,perUserWindowHours:$('arWindow').value,deleteAfterSec:$('arDeleteAfter').value,scheduleDays:[...document.querySelectorAll('input[name="arScheduleDay"]:checked')].map(el=>Number(el.value)),scheduleTimeZone:$('arTimeZone').value.trim(),scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,
         // [v8.98.9] الاستثناءات تُحفظ مع الرد — مصدرها arExclSel
@@ -1680,7 +1711,7 @@
         else {if(editing.replyType!==type)throw Error('ارفع ملفاً');payload.replyContent=editing.replyContent||'';payload._audioMime=editing._audioMime||'';payload._fileName=editing._fileName||'';}
       }
       await api('/api/replies/save',payload);close();await refresh();render(host,Q);toast('✅ تم حفظ الرد');
-    }catch(err){toast('❌ '+err.message)}finally{if(form)form.inert=false;if(closeButton)closeButton.disabled=false;if(b.isConnected){b.disabled=false;b.textContent='💾 حفظ الرد'}}
+    }catch(err){setUploadStatus('❌ '+err.message+(err.uploadFailure?' — الملف ما زال محدداً؛ يمكنك إعادة المحاولة.':' — المحرر ما زال مفتوحاً.'));toast('❌ '+err.message)}finally{if(form)form.inert=false;if(closeButton)closeButton.disabled=false;if(b.isConnected){b.disabled=false;b.textContent='💾 حفظ الرد'}}
   }
   window.RepliesUI={render};
 })();

@@ -22,6 +22,16 @@ async function harness({failUploadAt=0,failSaveOnce=false,uploadOutcome=null,rea
   if(url==='/api/replies/save'){if(failSaveOnce){failSaveOnce=false;throw Error('حفظ تجريبي فشل')}saved.push(payload);return {ok:true}}
   return {};
  };
+ w.fetch=async (url,options={})=>{
+  if(String(url)!=='/api/replies/upload')throw Error('unexpected fetch');
+  const file=options.body;uploads.push({file,headers:options.headers,url:String(url)});
+  const attempt=uploads.filter(x=>x.file.name===file.name).length;
+  const failure=uploadOutcome?.(file,attempt,uploads.length)||(failUploadAt===uploads.length?{status:500,error:'رفع تجريبي فشل'}:null);
+  if(failure?.event==='network')throw new w.TypeError('Failed to fetch');
+  if(failure?.event==='timeout'){const error=new Error('aborted');error.name='AbortError';throw error;}
+  const status=failure?.status||200;
+  return {ok:status>=200&&status<300,status,json:async()=>failure?{error:failure.error||'رفع تجريبي فشل'}:{replyContent:'local:/saved/'+file.name}};
+ };
  class XHR{
   constructor(){this.upload={};this.headers={};this.status=200}
   open(method,url){this.method=method;this.url=url}
@@ -312,4 +322,44 @@ test('Pages renders stored images and sends album progress uploads to the bot or
   assert.equal(h.uploads[0].url,'https://bot.trycloudflare.com/api/replies/upload');
   assert.equal(h.saved.length,1);
  } finally { h.close(); }
+});
+
+test('single reply image retries transient upload with one id then saves',async()=>{
+ const h=await harness({uploadOutcome:(file,n)=>n===1?{event:'network'}:null}),{w,d}=h;
+ try{h.open(rule('text','hello'));await tick();const input=d.querySelector('#arReplyImage');files(input,[new w.File(['image'],'one.jpg',{type:'image/jpeg'})]);change(w,input);submit(w,d);
+  for(let i=0;i<8;i++)await tick();assert.equal(h.uploads.length,2);assert.equal(h.saved.length,1);assert.equal(h.saved[0].imageRef,'local:/saved/one.jpg');
+  assert.ok(h.uploads[0].headers['x-reply-upload-id']);assert.equal(h.uploads[0].headers['x-reply-upload-id'],h.uploads[1].headers['x-reply-upload-id']);
+ }finally{h.close()}
+});
+test('standalone file is not uploaded twice when saving the reply fails',async()=>{
+ const h=await harness({failSaveOnce:true}),{w,d}=h;
+ try{h.open(rule('document','',{replyContent:''}));await tick();const input=d.querySelector('#arFile');files(input,[new w.File(['pdf'],'x.pdf',{type:'application/pdf'})]);change(w,input);submit(w,d);await tick();await tick();
+  assert.equal(h.uploads.length,1);assert.equal(h.saved.length,0);assert.match(d.querySelector('#arSaveState').textContent,/حفظ تجريبي فشل/);
+  submit(w,d);await tick();await tick();assert.equal(h.uploads.length,1);assert.equal(h.saved.length,1);assert.equal(h.saved[0].replyContent,'local:/saved/x.pdf');
+ }finally{h.close()}
+});
+test('permanent single-image errors do not retry and the file remains selected',async()=>{
+ const h=await harness({uploadOutcome:()=>({status:400,error:'صيغة غير مدعومة'})}),{w,d}=h;
+ try{h.open(rule('text','hi'));await tick();const input=d.querySelector('#arReplyImage');files(input,[new w.File(['image'],'bad.jpg',{type:'image/jpeg'})]);change(w,input);submit(w,d);await tick();await tick();
+  assert.equal(h.uploads.length,1);assert.equal(h.saved.length,0);assert.equal(input.files[0].name,'bad.jpg');assert.match(d.querySelector('#arSaveState').textContent,/صيغة غير مدعومة/);
+ }finally{h.close()}
+});
+
+
+test('album XHR awaits asynchronous bot address discovery before upload',async()=>{
+ const h=await harness(),{w,d}=h;
+ try{
+  let count=0;w.BOT_API_URL=()=>'#';w.BOT_RESOLVE_API_URL=async path=>{count++;assert.equal(path,'/api/replies/upload');return 'https://bot.trycloudflare.com'+path};
+  h.open(rule('album',{items:[]}));await tick();const picker=d.querySelector('#arAlbumFiles');files(picker,[new w.File(['a'],'a.jpg',{type:'image/jpeg'}),new w.File(['b'],'b.jpg',{type:'image/jpeg'})]);change(w,picker);submit(w,d);
+  for(let i=0;i<8;i++)await tick();assert.equal(count,2);assert.equal(h.saved.length,1);assert.ok(h.uploads.every(x=>x.url==='https://bot.trycloudflare.com/api/replies/upload'));
+ }finally{h.close()}
+});
+
+test('repeated single-file connection errors keep the editor and allow manual retry',async()=>{
+ const h=await harness({uploadOutcome:(file,n)=>n<=3?{event:'network'}:null}),{w,d}=h;
+ try{h.open(rule('text','hi'));await tick();const input=d.querySelector('#arReplyImage');files(input,[new w.File(['image'],'slow.jpg',{type:'image/jpeg'})]);change(w,input);submit(w,d);
+  for(let i=0;i<12;i++)await tick();assert.equal(h.uploads.length,3);assert.equal(h.saved.length,0);assert.equal(input.files[0].name,'slow.jpg');assert.equal(d.querySelector('#arSave').disabled,false);
+  assert.match(d.querySelector('#arSaveState').textContent,/رابط البوت أو الخادم/);assert.match(d.querySelector('#arSaveState').textContent,/ما زال محدداً/);
+  submit(w,d);await tick();await tick();assert.equal(h.saved.length,1);assert.equal(h.uploads.length,4);assert.equal(new Set(h.uploads.map(u=>u.headers['x-reply-upload-id'])).size,1);
+ }finally{h.close()}
 });

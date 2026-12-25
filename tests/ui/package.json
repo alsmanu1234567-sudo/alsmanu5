@@ -2,7 +2,7 @@
   "name": "auto-reply-ui-tests",
   "private": true,
   "scripts": {
-    "test": "node --test auto-replies-editor.test.cjs settings-theme.test.cjs my-msgs-compact.test.cjs groups-workspace.test.cjs"
+    "test": "node --test auto-replies-editor.test.cjs reply-upload-http.test.cjs settings-theme.test.cjs my-msgs-compact.test.cjs groups-workspace.test.cjs"
   },
   "devDependencies": {
     "jsdom": "26.1.0"
