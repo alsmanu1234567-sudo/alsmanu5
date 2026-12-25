@@ -189,3 +189,49 @@ html[data-theme] .gg-shell .gg-hero.gg-hero-compact:after{display:none}
 .gg-compact-info b{color:var(--gg-hero-txt)}
 html[data-theme] .gg-shell .gg-hero-compact .gg-connection{background:none;border:0;border-radius:0;padding:0;color:var(--gg-hero-txt);font-size:11px}
 @media(max-width:360px){html[data-theme] .gg-shell .gg-hero.gg-hero-compact{padding:9px 11px;gap:7px}.gg-compact-info{gap:7px;font-size:10px}.gg-compact-title{gap:5px}.gg-compact-title strong{font-size:12px}}
+
+/* Custom palettes share the same semantic tokens as every chat surface. */
+html[data-palette="custom"]{color-scheme:dark;--gg-hero:linear-gradient(130deg,var(--card2),var(--card));--gg-panel:var(--card);--gg-soft:var(--card2);--gg-edge:var(--line);--gg-highlight:var(--acc);--gg-on-highlight:var(--accD);--gg-hero-txt:var(--txt);--gg-hero-muted:var(--mut);--gg-status:var(--ok);--gg-warning:var(--del);--gg-shadow:#0003}
+html[data-palette="custom"] body{background:var(--bg);color:var(--txt)}
+html[data-palette="custom"] :is(.hdr,.tabs,.srch input,.settings-home .settings-section,.settings-link,.theme-option,.settings-page .card){background:var(--card);color:var(--txt);border-color:var(--line)}
+html[data-palette="custom"] :is(.tab.act,.btn-p,.brandicon){background:var(--acc);color:var(--accD)}
+
+/* Both chat implementations inject legacy CSS later; these scoped rules deliberately
+   have greater specificity and use only the active theme's semantic colors. */
+html #hck-bg,html .hm-overlay,html #hck-member,html #hck-group,html #hck-chatopts{background:var(--bg);color:var(--txt)}
+html #hck-bg::before,html #hck-bg::after,html .hm-overlay::before,html .hm-overlay::after,html #hck-member::before,html #hck-member::after,html #hck-group::before,html #hck-group::after,html #hck-chatopts::before,html #hck-chatopts::after{background:none;display:none}
+html :is(.hck-head,.hck-tools,.hck-foot,.hm-top,.hm-acts){background:var(--card);border-color:var(--line);color:var(--txt)}
+html :is(.hck-av,.hck-pf,.hm-face,.ch-av,.ch-prof .av,.ch-head .skull){background:var(--card2);border-color:var(--line);color:var(--acc);box-shadow:none}
+html :is(.hck-title b,.hm-name,.ch-head b,.ch-empty b){text-shadow:none;color:var(--txt)}
+html :is(.hck-title small,.hck-who,.hck-msg.me .hck-who,.hm-tag,.hm-top .hm-tag,.hm-sec h4,.hm-lbl,.hm-num,.ch-num,.ch-head small,.ch-prof .nm span){color:var(--acc)}
+html :is(.hck-ico,.hck-rbtn,.hck-origbtn,.hck-dl,.hm-x,.hm-btn,.ch-gear,.ch-btn,.he-grid button,.hck-quick button){background:var(--card2);border-color:var(--line);color:var(--txt);box-shadow:none}
+html :is(.hck-ico,.hck-rbtn,.hck-origbtn,.hck-dl,.hm-x,.hm-btn,.ch-gear,.ch-btn,.he-grid button,.hck-quick button):hover{background:var(--card);border-color:var(--acc);color:var(--txt)}
+html :is(.hck-find,.hck-in,.hm-input,.ch-find,.ch-field input){background:var(--card2);border-color:var(--line);color:var(--txt);color-scheme:inherit}
+html :is(.hck-find,.hck-in,.hm-input,.ch-find,.ch-field input):focus{border-color:var(--acc);box-shadow:0 0 0 2px var(--line);outline:none}
+html :is(.hck-find,.hck-in,.hm-input,.ch-find,.ch-field input)::placeholder{color:var(--mut);opacity:1}
+html :is(.hck-msg,.hck-msg.revoked){background:var(--card);border-color:var(--line);border-right-color:var(--acc);box-shadow:0 5px 18px #0002;color:var(--txt)}
+html .hck-msg.me{background:var(--card2);border-color:var(--line);border-left-color:var(--acc)}
+html :is(.hck-txt,.hm-kv b,.hm-about,.ch-top b,.ch-prof .nm b,.ch-card h3,.he-card h3){color:var(--txt)}
+html :is(.hck-empty,.hck-meta,.hck-count,.hck-note,.hck-origtrans,.hm-hint,.hm-toggle small,.hm-kv span,.hm-empty,.ch-time,.ch-prev,.ch-empty,.ch-prof .nm small,.he-card .he-sub){color:var(--mut)}
+html .hck-empty b{color:var(--txt);text-shadow:none}
+html :is(.hck-rep,.hck-kind,.hck-file,.hck-reply,.hck-tr,.hck-orig,.hck-react,.hck-react.mine,.hck-rev,.hck-pill,.hck-pill.live,.hck-pill.bad,.hm-badge,.he-prev){background:var(--card2);border-color:var(--line);color:var(--txt)}
+html :is(.hck-tr span,.hck-origtrans span,.hck-react .n,.hck-react.mine .n,.hck-ticks.delivered,.hck-ticks.read,.hck-ticks.played){color:var(--acc);text-shadow:none}
+html :is(.hck-send,.ch-btn.primary,.ch-add,.hm-btn.acid){background:var(--acc);border-color:var(--acc);color:var(--accD);box-shadow:none}
+html :is(.hm-btn.kick,.ch-btn.danger,.hm-badge.bad,.hm-msg.err,.hck-note.err){background:var(--card2);border-color:var(--del);color:var(--del)}
+html :is(.hm-msg.ok,.hm-badge.ok,.hck-note.ok){background:var(--card2);border-color:var(--ok);color:var(--ok)}
+html :is(.hm-badge.gold,.hck-note.warn){background:var(--card2);border-color:var(--warn);color:var(--warn)}
+html :is(.hm-sec,.ch-card,.he-card,.hck-quick,.hck-toast){background:var(--card);border-color:var(--line);color:var(--txt);box-shadow:0 12px 36px #0003}
+html :is(.hm-toggle,.hm-kv,.hm-vio){border-color:var(--line)}
+html .hm-sw{background:var(--card2);border-color:var(--line)}
+html .hm-sw::after{background:var(--mut)}
+html .hm-sw.on{background:var(--accD);border-color:var(--acc)}
+html .hm-sw.on::after{background:var(--acc)}
+html .hm-ring{background:var(--acc);box-shadow:0 0 0 6px var(--card2);animation:none}
+html .hm-ring>.hm-face{background:var(--card2);color:var(--acc);animation:none}
+html :is(.ch-head,.ch-row,.ch-row:hover,.ch-empty){background:var(--card);border-color:var(--line);color:var(--txt);box-shadow:none}
+html :is(.ch-field span,.ch-card .sub,.ch-av .ch-initial,.ch-count,.ch-msg){color:var(--txt)}
+html .ch-count{background:var(--card2)}
+html .ch-dot{background:var(--ok);border-color:var(--card);box-shadow:none}
+html #hck-source-picker>div{background:var(--card)!important;color:var(--txt)!important;border:1px solid var(--line)}
+html #hck-source-picker button{background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--txt)}
+html :is(#hck-bg,.hm-overlay,.ch-wrap,.ch-sheet) :focus-visible{outline:2px solid var(--acc);outline-offset:2px}

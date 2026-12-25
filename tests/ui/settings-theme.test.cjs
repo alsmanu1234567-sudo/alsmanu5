@@ -50,7 +50,7 @@ test('leaving settings for another tab during loading does not overwrite it',asy
  }finally{h.close()}
 });
 test('all themes persist and reload; unsupported values fall back safely',()=>{
- for(const name of ['dark','light','ocean','forest']){
+ for(const name of ['dark','light','ocean','forest','slate','royal','rose','sand','navy']){
   const h=make();try{
    h.d.querySelector(`[data-theme-choice="${name}"]`).click();
    assert.equal(h.w.localStorage.getItem('bot_ui_theme_v1'),name);
@@ -79,5 +79,16 @@ test('legacy surfaces switch dynamically with the selected tab',async()=>{
   h.w.eval(theme);await tick();assert.equal(h.d.documentElement.dataset.themeSurface,'dark');
   tabs.children[0].classList.remove('act');tabs.children[1].classList.add('act');await tick();
   assert.equal(h.d.documentElement.dataset.themeSurface,'light');
+ }finally{h.close()}
+});
+
+test('custom palette tokens update and do not leak into built-in themes',()=>{
+ const h=make();try{
+  assert.equal(h.w.AppTheme.list().length,9);
+  h.w.AppTheme.set('royal');assert.equal(h.d.documentElement.dataset.palette,'custom');
+  assert.equal(h.d.documentElement.style.getPropertyValue('--card'),'#291c38');
+  h.w.AppTheme.set('rose');assert.equal(h.d.documentElement.style.getPropertyValue('--card'),'#34212b');
+  h.w.AppTheme.set('light');assert.equal(h.d.documentElement.dataset.palette,'standard');
+  assert.equal(h.d.documentElement.style.getPropertyValue('--card'),'');
  }finally{h.close()}
 });

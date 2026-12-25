@@ -18,6 +18,7 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
 .theme-option[aria-pressed=true]{border-color:var(--acc);box-shadow:0 0 0 2px color-mix(in srgb,var(--acc) 16%,transparent)}
 .theme-preview{height:68px;border-radius:11px;padding:9px;display:flex;align-items:flex-end;gap:6px;overflow:hidden}
 .theme-preview:before{content:'';width:35%;height:24px;border-radius:7px}.theme-preview:after{content:'';width:48%;height:38px;border-radius:7px}
+.theme-preview.dynamic{background:var(--preview-bg);border:1px solid var(--preview-panel)}.theme-preview.dynamic:before{background:var(--preview-accent)}.theme-preview.dynamic:after{background:var(--preview-panel)}
 .theme-preview.dark{background:#18142e;border:1px solid #45375e}.theme-preview.dark:before{background:#b8a1ff}.theme-preview.dark:after{background:#433659}
 .theme-preview.light{background:#fbf7f6;border:1px solid #e8d9d7}.theme-preview.light:before{background:#762c3c}.theme-preview.light:after{background:#e9d6d6}
 .theme-preview.ocean{background:#132b3a;border:1px solid #3d7087}.theme-preview.ocean:before{background:#80c9df}.theme-preview.ocean:after{background:#2b5368}
@@ -33,10 +34,7 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
   section='home';generation++;
   view.innerHTML=`<div class="settings-home"><div class="settings-intro"><span class="eyebrow">مساحتك الشخصية</span><h2>⚙️ الإعدادات</h2><p>اختَر المظهر المناسب، وأدر النسخ الاحتياطية من مكان واحد.</p></div>
    <section class="settings-section"><div class="section-head"><span class="section-icon">◐</span><div><h3>مظهر الموقع</h3><p>يُحفظ اختيارك على هذا الجهاز والمتصفح. في الثيم الفاتح تبقى بعض الأقسام داكنة لحماية وضوح النصوص.</p></div></div>
-    <div class="theme-options"><button type="button" class="theme-option" data-theme-choice="dark"><span class="theme-preview dark"></span><span class="theme-label">الداكن <span class="theme-state"></span></span></button>
-    <button type="button" class="theme-option" data-theme-choice="light"><span class="theme-preview light"></span><span class="theme-label">الكبدي الدافئ <span class="theme-state"></span></span></button>
-    <button type="button" class="theme-option" data-theme-choice="ocean"><span class="theme-preview ocean"></span><span class="theme-label">أزرق المحيط <span class="theme-state"></span></span></button>
-    <button type="button" class="theme-option" data-theme-choice="forest"><span class="theme-preview forest"></span><span class="theme-label">أخضر زمردي <span class="theme-state"></span></span></button></div>
+    <div class="theme-options">${(window.AppTheme?.list?.()||[{id:'dark',label:'الداكن',preview:['#18142e','#433659','#b8a1ff']}]).map(t=>`<button type="button" class="theme-option" data-theme-choice="${esc(t.id)}"><span class="theme-preview dynamic" style="--preview-bg:${esc(t.preview[0])};--preview-panel:${esc(t.preview[1])};--preview-accent:${esc(t.preview[2])}"></span><span class="theme-label">${esc(t.label)} <span class="theme-state"></span></span></button>`).join('')}</div>
    </section><button type="button" class="settings-link" id="settings-open-backup"><span class="settings-link-icon">☁️</span><span class="settings-link-copy"><strong>النسخ الاحتياطي و GitHub</strong><small>الرفع، الاستعادة، والنسخ المجدول</small></span><span class="arrow" aria-hidden="true">‹</span></button></div>`;
   const update=()=>{const selected=window.AppTheme?.get?.()||'dark';view.querySelectorAll('[data-theme-choice]').forEach(button=>{const on=button.dataset.themeChoice===selected;button.setAttribute('aria-pressed',String(on));button.querySelector('.theme-state').textContent=on?'المحدد':''})};
   view.querySelectorAll('[data-theme-choice]').forEach(button=>button.onclick=()=>{window.AppTheme?.set?.(button.dataset.themeChoice);update()});
