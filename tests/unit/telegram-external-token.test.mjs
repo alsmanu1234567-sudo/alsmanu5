@@ -32,7 +32,7 @@ test('configured external data precedes bol, project, environment and requested 
  const paths=[join(extra,'telegram_token.json'),join(external,'bot-data','telegram_token.json'),join(project,'bot-data','telegram_token.json'),join(project,'data','telegram_token.json'),join(project,'data','telegram_token.json.bak')];
  for(let i=0;i<paths.length;i++)writeFileSync(paths[i],JSON.stringify({token:token(String.fromCharCode(65+i))}));
  const api=load({project,external,extra});for(let i=0;i<paths.length;i++){const result=await api._readTelegramToken();assert.equal(result.from,paths[i]);assert.equal(result.token,token(String.fromCharCode(65+i)));rmSync(paths[i]);}
- assert.equal(api._selectTelegramToken('',token('Z')),token('Z'));assert.equal(api._selectTelegramToken('','')===DEFAULT_TELEGRAM_TOKEN,true);assert.equal(api._selectTelegramToken('bad','invalid')===DEFAULT_TELEGRAM_TOKEN,true);assert.match(DEFAULT_TELEGRAM_TOKEN,/^\d{8,12}:[\w-]{35,}$/);
+ assert.equal(api._selectTelegramToken('',token('Z')),token('Z'));assert.equal(api._selectTelegramToken('','')===DEFAULT_TELEGRAM_TOKEN,true);assert.equal(api._selectTelegramToken('bad','invalid')===DEFAULT_TELEGRAM_TOKEN,true);assert.equal(DEFAULT_TELEGRAM_TOKEN,'');
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
 

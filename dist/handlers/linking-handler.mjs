@@ -20,6 +20,11 @@ export async function handleText(bot, msg) {
   const chatId = msg.chat.id;
   const userId = String(msg.from?.id);
 
+  if (['/link', '/link_list', '/link_qr', '/link_number'].includes(text) && String(chatId) !== userId) {
+    await bot.sendMessage(chatId, 'افتح قسم الربط في المحادثة الخاصة مع البوت.');
+    return true;
+  }
+
   if (text === '/link' || text === '/link_list') {
     await _deps.showConnect(bot, chatId, userId);
     return true;
@@ -63,6 +68,10 @@ export async function handleCallback(bot, query) {
     data === 'session_export' || data === 'session_import' ||
     _LINK_CB.slice(1).some((p) => data.startsWith(p))
   ) {
+    if (String(chatId) !== userId) {
+      await bot.sendMessage(chatId, 'افتح قسم الربط في المحادثة الخاصة مع البوت.');
+      return true;
+    }
     await _deps.handleLinkingCallback(bot, chatId, userId, data);
     return true;
   }

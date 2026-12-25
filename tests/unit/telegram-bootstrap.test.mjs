@@ -23,7 +23,7 @@ test('bootstrap prioritizes configured data store and existing tokens over fallb
   for(let i=0;i<files.length;i++){const result=prepareTelegramTokenEnvironment({...f,env,fallback:tok('E')});assert.equal(result.path,files[i]);assert.equal(env.TELEGRAM_BOT_TOKEN,tok(String.fromCharCode(65+i)));rmSync(files[i]);}
   env.TELEGRAM_BOT_TOKEN=tok('D');assert.equal(prepareTelegramTokenEnvironment({...f,env,fallback:tok('E')}).source,'environment');assert.equal(env.TELEGRAM_BOT_TOKEN,tok('D'));
   delete env.TELEGRAM_BOT_TOKEN;assert.equal(prepareTelegramTokenEnvironment({...f,env,fallback:tok('E')}).source,'fallback');assert.equal(env.TELEGRAM_BOT_TOKEN,tok('E'));
-  env.TELEGRAM_BOT_TOKEN='invalid';assert.equal(prepareTelegramTokenEnvironment({...f,env}).source,'fallback');assert.equal(env.TELEGRAM_BOT_TOKEN===DEFAULT_TELEGRAM_TOKEN,true);
+  env.TELEGRAM_BOT_TOKEN='invalid';assert.equal(prepareTelegramTokenEnvironment({...f,env}).source,'missing');assert.equal(DEFAULT_TELEGRAM_TOKEN,'');assert.equal('TELEGRAM_BOT_TOKEN' in env,false);
  }finally{rmSync(f.dir,{recursive:true,force:true})}
 });
 

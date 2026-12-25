@@ -654,6 +654,10 @@ export async function handleText(bot2, msg) {
     // ── Pairing: awaiting phone number ────────────────────────────────────────
     // [FIX_AWAITING_PAIRING_NUMBER] هذا الـ case كان غائباً → البوت لا يستجيب عند إرسال الرقم
     case "awaiting_pairing_number": {
+      if (String(chatId) !== userId) {
+        await bot2.sendMessage(chatId, "أرسل رقم الربط في المحادثة الخاصة مع البوت فقط.");
+        return true;
+      }
       clearState(userId);
       const cleanPhone = text.replace(/\D/g, "");
       if (!/^\d{7,15}$/.test(cleanPhone)) {

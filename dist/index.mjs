@@ -125427,7 +125427,7 @@ var DEVELOPER_ID, TIER_NAMES, TIER_COSTS, TIER_MAX_NUMBERS, EXTRA_NUMBER_COSTS, 
 var init_constants = __esm({
   "src/bot/core/constants.ts"() {
     "use strict";
-    DEVELOPER_ID = "7428421245";
+    DEVELOPER_ID = String(process.env.DEVELOPER_ID || process.env.OWNER_ID || "7428421245");
     // [v8.53.0] المُعرّف الموحّد لسجل المحادثة = مالك البوت
     try { globalThis.__OWNER_UID__ = String(process.env.DEVELOPER_ID || DEVELOPER_ID || ""); } catch { }
     TIER_NAMES = {
@@ -125684,10 +125684,11 @@ function connectMenuKeyboard(numbers = [], maxNumbers = 1, cleanHours = 0, proce
     : "\u23F0 \u062C\u062F\u0648\u0644\u0629 \u0627\u0644\u062A\u0646\u0638\u064A\u0641 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A";
   return {
     inline_keyboard: [
-      [{ text: "\u{1F4F7} QR Code", callback_data: "connect_qr" }, { text: "\u{1F522} \u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062A\u0641", callback_data: "connect_pairing" }],
+      [{ text: "\u{1F4F7} QR Code", callback_data: "connect_qr" }, { text: "📱 ربط برقم الهاتف", callback_data: "connect_pairing" }],
       [{ text: `\u2795 \u0625\u0636\u0627\u0641\u0629 \u0631\u0642\u0645 (${numbers.length}/${maxNumbers})`, callback_data: "connect_add" }, { text: "\u{1F5D1}\uFE0F \u0641\u0635\u0644 \u0631\u0642\u0645", callback_data: "connect_disconnect" }],
       [{ text: "\u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644", callback_data: "connect_reconnect" }, { text: "\u{1F504} \u062A\u062D\u062F\u064A\u062B \u0627\u0644\u062D\u0627\u0644\u0629", callback_data: "connect_refresh" }],
       [{ text: "\u{1F4E6} تصدير الجلسة (ملف)", callback_data: "session_export" }, { text: "\u{1F4E5} استيراد جلسة", callback_data: "session_import" }],
+      [{ text: "❌ إلغاء محاولة الربط", callback_data: "connect_cancel_session" }],
       [{ text: "🧹 تنظيف الرسائل المنتظرة دون فصل واتساب", callback_data: "connect_clean_restart" }],
       [{ text: schedLabel, callback_data: "connect_schedule_clean" }],
       [{ text: processingPaused ? "▶️ تشغيل معالجة الرسائل" : "⏸ إيقاف معالجة الرسائل", callback_data: processingPaused ? "connect_processing_start" : "connect_processing_stop" }],
@@ -294572,7 +294573,8 @@ async function exportDirectoryToTelegram(bot2, chatId, requestedPath, opts = {})
   return { ok: sent, files: files.length, bytes: zipBuf.length, path: target };
 }
 
-async function exportSessionFile(bot2, chatId, userId) {
+async function exportSessionFile(bot2, chatId, userId, requestedKey) {
+  if (String(chatId) !== String(userId)) throw Error("التصدير متاح في المحادثة الخاصة فقط");
   // [v8.98.3] 🔴 سبب «أضغط تصدير فلا يصل أي ملف»:
   //   الكود كان يقول «❌ لا توجد جلسة محفوظة» أو يفشل **بصمت**. ثلاثة أسباب:
   //   ① `_sessionKeysFor` يقارن اسم المجلد بـ String(userId) بينما مجلدات
@@ -294594,8 +294596,9 @@ async function exportSessionFile(bot2, chatId, userId) {
     return { ok: false, reason: "no-session" };
   }
 
+  const selected = selectOwnedSessionDirectory(keys, requestedKey);
   const results = [];
-  for (const sessionKey of keys) {
+  for (const sessionKey of [selected]) {
     const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
     const r = { sessionKey, stage: "build", ok: false };
     try {
@@ -294697,89 +294700,8 @@ async function exportSessionFile(bot2, chatId, userId) {
 }
 
 async function importSessionFile(bot2, chatId, userId, buffer) {
-  // [v8.97.8] 🛡️ الاستيراد الآمن — العطل الذي كان «يكسر الجلسة»:
-  //   القديم: يحذف المجلد المستهدف **قبل** أن يعرف أن الأرشيف سليم.
-  //   الجديد: تحقق أولاً ← فكّ إلى مجلد مؤقت ← تحقق ثانياً ← نقل الحالي للحجر
-  //            ← تثبيت ← فحص نهائي ← رجوع كامل عند أي فشل.
-  //   بيانات المستخدم (`BOT_DATA_DIR/users` ...) في مسار مختلف تماماً ولا تُمس.
-  const Vault = await import("../services/developer/session-vault.mjs");
-  const { digitsFromJid } = await import("./lib/number-intel.mjs");
-  const zipBuf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
-  if (zipBuf.length < 22) {
-    await bot2.sendMessage(chatId, "❌ الملف فارغ أو صغير جداً.").catch(() => { });
-    return { ok: false };
-  }
-
-  // ① تحقق قبل أي تعديل — لا نلمس شيئاً حتى نتأكد
-  let phone = "";
-  let pre = null;
-  try { pre = Vault.verifyBackup(zipBuf); } catch (e) {
-    await bot2.sendMessage(chatId, `❌ تعذر فحص الأرشيف: ${String(e?.message || e).slice(0, 140)}`).catch(() => { });
-    return { ok: false };
-  }
-  if (pre.ok && pre.manifest?.phone) {
-    phone = String(pre.manifest.phone).replace(/\D/g, "");
-  } else {
-    // أرشيف قديم بلا بيان ⇒ نقرأ creds.json مباشرة (ويُقبل لأنه مقروء فقط)
-    const creds = (pre.entries || []).find((f) => f.name === "creds.json" || String(f.name).endsWith("/creds.json"));
-    if (!creds) {
-      await bot2.sendMessage(chatId, `❌ الملف تالف أو لا يحتوي جلسة (creds.json مفقود).\n${(pre.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
-      return { ok: false };
-    }
-    try {
-      const parsed = JSON.parse(creds.toString("utf8"));
-      phone = digitsFromJid(String(parsed?.me?.id || "")).replace(/\D/g, "");
-    } catch { }
-  }
-  if (!phone || phone.length < 8) {
-    await bot2.sendMessage(chatId, "❌ تعذر قراءة رقم الجلسة من الملف — لم يُلمس أي شيء.").catch(() => { });
-    return { ok: false };
-  }
-
-  // ② فكّ إلى مجلد مؤقت **بجوار** الهدف (لضمان rename ذرّي)
-  const sessionKey = `${userId}_${phone}`;
-  const target = path3.join(WA_SESSIONS_ROOT, sessionKey);
-  const staging = path3.join(WA_SESSIONS_ROOT, `.staging-${sessionKey}-${Date.now()}`);
-  const staged = Vault.restoreToStaging(zipBuf, staging);
-  if (!staged.ok) {
-    try { fs6.rmSync(staging, { recursive: true, force: true }); } catch { }
-    await bot2.sendMessage(chatId, `❌ الجلسة في الملف ناقصة — لم يُلمس شيء.\n${(staged.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
-    return { ok: false };
-  }
-
-  // ③ نسخة أمان من الجلسة الحالية على القرص (قبل الاستبدال) — تُحفظ دائمًا
-  let safety = null;
-  if (fs6.existsSync(target)) {
-    try {
-      const cur = Vault.buildBackup(target, { label: "قبل-الاستيراد" });
-      if (cur.ok) safety = Vault.saveBackupToDisk(BOT_DATA_DIR, cur.zip, { sessionKey, phone });
-    } catch { }
-  }
-
-  // ④ التثبيت الآمن (نقل الحالي إلى الحجر بدل حذفه)
-  const installed = Vault.installFromStaging(staging, target, {
-    quarantineRoot: path3.join(WA_SESSIONS_ROOT, "..", "_dead_sessions"),
-  });
-  if (!installed.ok) {
-    await bot2.sendMessage(
-      chatId,
-      `❌ فشل الاستيراد في مرحلة «${installed.stage}» — الجلسة السابقة سليمة كما كانت.\n${(installed.problems?.[0] || "").slice(0, 150)}`,
-    ).catch(() => { });
-    return { ok: false };
-  }
-
-  await bot2.sendMessage(
-    chatId,
-    `✅ *تم استيراد الجلسة بأمان*\n\nالرقم: \`${phone}\`\nالملفات: ${installed.files}\n${installed.quarantined ? "🗄️ الجلسة السابقة محفوظة (لا تُحذف)\n" : ""}${safety ? "💾 نسخة أمان على القرص\n" : ""}⏳ جارٍ الاتصال بواتساب...`,
-    { parse_mode: "Markdown" },
-  ).catch(() => { });
-
-  try {
-    await reconnectSession(String(userId), null);
-  } catch (error) {
-    await bot2.sendMessage(chatId, `⚠️ استُوردت الجلسة لكن تعذر بدء الاتصال: ${String(error?.message || error).slice(0, 140)}\nاضغط «إعادة الاتصال» أو أعد تشغيل البوت.`).catch(() => { });
-  }
-  return { ok: true, phone, written: installed.files, quarantined: installed.quarantined, safety };
+  const { importTelegramSession } = await import("../services/telegram-session-menu.mjs");
+  return importTelegramSession({bot:bot2, chatId, uid:userId, root:WA_SESSIONS_ROOT, buffer});
 }
 // [WA-VERSION] إصدار WhatsApp Web: لو كان قديماً يقبل واتساب كود الربط ثم يفشل
 // إكمال المصافحة بصمت ⇒ يبقى الهاتف على «جاري تسجيل الدخول». نجلب الأحدث ونمرّره.
@@ -295570,6 +295492,11 @@ async function _startPairingSessionOnce(userId, chatId, phoneNumber) {
   // [MULTI-NUM] مفتاح حتمي لهذا الرقم بالذات — إلغاء/مسح خانة هذا الرقم فقط،
   // وجلسات الأرقام الأخرى لا تُمسّ إطلاقاً (الرقم القديم يظل شغالاً)
   const sessKey = `${userId}_${cleanPhone}`;
+  const { mayStartFreshPairing } = await import("../services/pairing-session-guard.mjs");
+  if (!mayStartFreshPairing(WA_SESSIONS_ROOT, sessKey, sessions.get(sessKey))) {
+    if (botRef) await botRef.sendMessage(chatId, "⚠️ توجد جلسة محفوظة أو متصلة لهذا الرقم؛ لم تُحذف. افصل الرقم أو استخدم إعادة الاتصال.");
+    return {ok:false, error:"توجد جلسة محفوظة لهذا الرقم"};
+  }
   _clearPairingFailure(sessKey);
   _pairingCodeInFlight.delete(sessKey);
   _clearCancelledKey(sessKey);
@@ -296461,7 +296388,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
           if (botRef) botRef.sendMessage(Number(chatId), "⌛ انتهت صلاحية كود الربط بعد 60 ثانية. اطلب كوداً جديداً.", { reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }]] } }).catch(() => { });
         }, _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS);
         if (botRef) {
-          await botRef.sendMessage(
+          void botRef.sendMessage(
             chatId,
             `\u{1F522} *\u0643\u0648\u062F \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628*
 
@@ -296485,7 +296412,7 @@ ${displayCode}
                 inline_keyboard: [[{ text: "\u274C \u0625\u0644\u063A\u0627\u0621", callback_data: "connect_cancel_session" }]]
               }
             }
-          );
+          ).catch(() => {});
           _pairingTiming(sessKey, "code-delivered");
         }
       } catch (pairingErr) {
@@ -296613,10 +296540,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
     await reconnectSession(uid, chatId);
   });
   if (qrMsgId && botRef && chatId) {
-    try {
-      await botRef.deleteMessage(chatId, qrMsgId);
-    } catch {
-    }
+    void botRef.deleteMessage(chatId, qrMsgId).catch(() => {});
   }
   // [FIX-AUTO-RESTORE-SPAM] لا نُرسل رسالة "إعادة الاتصال" عند الاستعادة التلقائية الصامتة — فقط الربط الأول يستحق الإشعار
   if (botRef && chatId && (_isFirstEver || (!isAutoRestore && shouldSendReconnectNotice(_effSessKey, numberFull)))) {
@@ -296625,7 +296549,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
       : `\u{1F504} *\u062A\u0645\u062A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0646\u062C\u0627\u062D!*\n\n\u{1F4F1} \u0627\u0644\u0631\u0642\u0645: \`${numberFull}\`\n\u{1F50B} \u0627\u0644\u062D\u0627\u0644\u0629: \u0646\u0634\u0637`;
     init_text_editor();
     const custom=_isFirstEver && texts.link_success!==undefined;
-    await botRef.sendMessage(chatId, custom?getText('link_success',{number:numberFull}):_connMsg, custom?{}:{parse_mode:'Markdown'});
+    void botRef.sendMessage(chatId, custom?getText('link_success',{number:numberFull}):_connMsg, custom?{}:{parse_mode:'Markdown'}).catch(() => {});
   }
   // [MULTI-NUM] لا تحذف خانة الجلسة الحيّة: حذفها كان يمنع معالج الإغلاق من إعادة الاتصال نهائياً.
   {
@@ -329099,20 +329023,24 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     return true;
   }
   if (data === "session_export") {
-    try { await exportSessionFile(bot2, chatId, userId); } catch (error) {
-      await bot2.sendMessage(chatId, "❌ " + String(error?.message || error).slice(0, 140)).catch(() => { });
-    }
+    const { sessionExportMenu } = await import("../services/telegram-session-menu.mjs");
+    await sessionExportMenu({bot:bot2, chatId, uid:userId, root:WA_SESSIONS_ROOT});
+    return true;
+  }
+  if (data.startsWith("session_export_pick_")) {
+    const { sessionExportPick } = await import("../services/telegram-session-menu.mjs");
+    try {
+      await sessionExportPick({bot:bot2, chatId, uid:userId, root:WA_SESSIONS_ROOT, data,
+        send: key => exportSessionFile(bot2, chatId, userId, key)});
+    } catch (error) { await bot2.sendMessage(chatId, "❌ " + String(error?.message || error).slice(0,140)); }
     return true;
   }
   if (data === "session_import") {
-    // [v8.98.3] نُسجّل الحالة حتى يعرف مستلم المستندات أن أي ملف قادم = جلسة،
-    // ويستطيع الردّ بوضوح لو كان الملف غير صالح (بدل الصمت).
-    try { setState(userId, "awaiting_session_import"); } catch { }
-    await bot2.sendMessage(
-      chatId,
-      "📥 *استيراد جلسة*\n\nأرسل الآن ملف الجلسة المضغوط (`.zip`) الذي صدّرته سابقاً — أرسله كـ«ملف» (Document) وليس كصورة.\n\nسأستبدل الجلسة الحالية لنفس الرقم وأعيد الاتصال تلقائياً، وسأخبرك بالنتيجة في كل الأحوال.",
-      { parse_mode: "Markdown", reply_markup: cancelKeyboard() },
-    ).catch(() => { });
+    if (String(chatId) !== String(userId)) { await bot2.sendMessage(chatId, "استيراد الجلسات متاح في المحادثة الخاصة فقط."); return true; }
+    setState(userId, "awaiting_session_import");
+    await bot2.sendMessage(chatId,
+      "📥 استيراد جلسة\n\nأرسل ملف الجلسة ZIP كمستند. تُضاف جلسة جديدة فقط؛ لن تُستبدل جلسة موجودة ولن يبدأ الاتصال تلقائياً.",
+      {reply_markup: cancelKeyboard()});
     return true;
   }
   if (data === "connect_reconnect") {
@@ -329160,14 +329088,20 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
   if (data === "connect_cancel_session") {
     // [MULTI-NUM] ألغِ عملية الربط الجارية فقط (إن وجدت) — لا تفصل الأرقام المتصلة
     const _pend = _pendingConnect.get(String(userId));
-    if (_pend) { await cancelSession(_pend); _pendingConnect.delete(String(userId)); }
-    else await cancelSession(userId); // توافق قديم: جلسة قديمة بمفتاح userId
+    if (_pend) {
+      const pending = sessions.get(_pend);
+      if (pending && (pending.state === "qr_pending" || pending.state === "pairing_pending") && !pending.wasEverConnected && pending.connState !== "open") await cancelSession(_pend);
+      _pendingConnect.delete(String(userId));
+    }
+    // Do not cancel the legacy userId slot unless it is actually pending.
+    const legacy = sessions.get(String(userId));
+    if (legacy && (legacy.state === "qr_pending" || legacy.state === "pairing_pending") && !legacy.wasEverConnected && legacy.connState !== "open") await cancelSession(String(userId));
     // [FIX-CANCEL-ALL] الإلغاء كان يترك محاولات ربط أخرى (QR/كود) عالقة تعمل وتُرسل QR
     try {
       for (const [_k2, _v2] of [...sessions.entries()]) {
         const _ks = String(_k2);
         if (_ks === String(userId) || !_ks.startsWith(String(userId) + "_")) continue;
-        if (_v2?.state === "qr_pending" || _v2?.state === "pairing_pending") await cancelSession(_k2);
+        if ((_v2?.state === "qr_pending" || _v2?.state === "pairing_pending") && !_v2.wasEverConnected && _v2.connState !== "open") await cancelSession(_k2);
       }
       _pendingConnect.delete(String(userId));
     } catch { }
@@ -330880,33 +330814,36 @@ async function startBot() {
   if (savedToken) process.env.TELEGRAM_BOT_TOKEN = savedToken;
   const token = _selectTelegramToken(savedToken, process.env.TELEGRAM_BOT_TOKEN);
   if (token) process.env.TELEGRAM_BOT_TOKEN = token;
-  if (!_TG_TOKEN_RE.test(token)) {
-    // لا توكن صالح حتى في الاحتياطي ⇒ نُبلّغ ونكمل بقية الخدمات.
-    try {
-      logger.error("[TELEGRAM] ⛔ لا يوجد توكن بوت صالح — لن يبدأ تيليجرام.");
-      process.stderr.write(
-        "\n[TELEGRAM] ⛔ لا يوجد توكن بوت تيليجرام صالح.\n" +
-        "   الملف الخارجي (بأولوية): bol/bot-data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
-        "   المسارات المفحوصة:\n" +
-        _TG_TOKEN_CANDIDATES().map((f, i) => `     ${i + 1}. ${f}`).join("\n") + "\n" +
-        "   لن يبدأ البوت بدل منك ببوت آخر. أرسل /start للبوت الآخر أو أعد ربط توكنك.\n\n"
-      );
-    } catch { }
-    return false;
-  }
+  let telegramAvailable = _TG_TOKEN_RE.test(token);
   await connectDatabase();
-  const tgFallback = createTelegramNetworkFallback();
-  bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true }, ...(tgFallback.agent ? {request:{agent:tgFallback.agent}} : {}) });
-  bot.on("polling_error", tgFallback.onPollingError);
-  setupTelegramDiagnostics({bot,token});
-  setBotRef(bot);
+  if (telegramAvailable) try {
+    const tgFallback = createTelegramNetworkFallback();
+    bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true }, ...(tgFallback.agent ? {request:{agent:tgFallback.agent}} : {}) });
+    bot.on("polling_error", tgFallback.onPollingError);
+    setupTelegramDiagnostics({bot,token});
+    setBotRef(bot);
+  } catch (error) {
+    telegramAvailable = false;
+    logger.warn({err:String(error?.message || error).slice(0,100)}, "[TELEGRAM] تعذر بدء تيليجرام؛ يستمر تشغيل الويب");
+  }
+  if (!telegramAvailable) {
+    // Local adapter permits registration of Telegram-only handlers without a
+    // network client. WhatsApp, storage, schedules and restoration still start.
+    bot = {
+      on() { return this; },
+      async setMyCommands() {}, async getMe() { return {}; },
+      async sendMessage() { throw Error('تيليجرام غير مهيأ'); },
+      async stopPolling() {}, async startPolling() {}
+    };
+    logger.warn("[TELEGRAM] غير مهيأ؛ يستمر تشغيل واتساب والويب بصورة مستقلة");
+  }
   // [v8.51.0] مرجع لتيليجرام يستخدمه الويب آب (إرسال البروفايل من بطاقة العضو)
-  import("./lib/tg-send.mjs").then((m) => m.setTgBot(bot)).catch(() => {});
+  if (telegramAvailable) import("./lib/tg-send.mjs").then((m) => m.setTgBot(bot)).catch(() => {});
   // [PATCH_FORWARD_INIT_FIX] تهيئة forward.mjs فور إنشاء البوت — بدلاً من الانتظ��ر لأول رسالة واتساب
   // بدون هذ��: _bot=null داخل forward.mjs → handleForwardCallback ترجع false عند كل ضغطة على قسم التحويل
-  import('./forward.mjs').then(({ initForward }) => initForward(bot)).catch(() => {});
+  import('./forward.mjs').then(({ initForward }) => initForward(telegramAvailable ? bot : null)).catch(() => {});
   // [NEW-FEATURE-SITEGEN] تزويد أداة المواقع المؤقتة بمرجع البوت لإعادة توجيه بيانات النماذج للمحادثة
-  import('./site-generator.mjs').then(({ setSiteGeneratorBot }) => setSiteGeneratorBot(bot)).catch(() => {});
+  if (telegramAvailable) import('./site-generator.mjs').then(({ setSiteGeneratorBot }) => setSiteGeneratorBot(bot)).catch(() => {});
   setTimeout(async () => {
     // [RAM-HYGIENE] احذف مجلدات الربط غير المكتملة قبل الاستعادة — وإلا فُتح سوكت لكل واحدة
     try { await _pruneJunkSessionDirs("boot"); } catch { }
@@ -330947,9 +330884,10 @@ async function startBot() {
     } catch (e) { try { logger.warn({ e }, "[PERSIST-GUARD] تعذّر التشغيل"); } catch { } }
     restoreAllSessions().catch((err) => logger.error({ err }, "Session restore failed"));
   }, 5e3);
-  await bot.setMyCommands(BOT_COMMANDS).catch(() => {
-  });
-  logger.info("Telegram bot started - polling mode");
+  if (telegramAvailable) {
+    void bot.setMyCommands(BOT_COMMANDS).catch(() => {});
+    logger.info("Telegram bot started - polling mode");
+  }
   // ── استعادة جداول التنظيف التلقائي عند إعادة التشغيل ───────────────────
   try {
     const _allUsersForSched = getAllUsers();
@@ -331037,7 +330975,7 @@ async function startBot() {
     'Phase 4: Router & Dispatcher activated — all messages route through them'
   );
   // ── [PATCH_PHASE6_FIX] تعريف المتغيرا�� الناقصة من _p5TxtDeps ──────────��─────────────────────
-  const _botInfo = await bot.getMe().catch(() => ({}));
+  const _botInfo = telegramAvailable ? await Promise.race([bot.getMe().catch(() => ({})), new Promise(resolve => setTimeout(() => resolve({}), 3000))]) : {};
   BOT_USERNAME = _botInfo.username || '';
   // [v8.98.11] هوية البوت الحيّ — يُقارن عند تغيير التوكن لتحذير المطوّر
   try {
@@ -331199,7 +331137,7 @@ async function startBot() {
   }
 
   // ── نهاية Phase 3 ───────────────────────────────────────────────────────
-  startDailyReport(bot);
+  if (telegramAvailable) startDailyReport(bot);
   // [SCHED-FIX-V2] تشغيل حلقة إرسال الرسائل المجدولة — لم تكن تُستدعى أبداً
   try {
     _initScheduleDeps();
@@ -331362,7 +331300,7 @@ async function startBot() {
   });
   // Polling errors are handled by TG-DIAG (rate-limited, without raw stacks or credentials).
   const devId = parseInt(DEVELOPER_ID);
-  if (!isNaN(devId)) {
+  if (telegramAvailable && !isNaN(devId)) {
     setTimeout(async () => {
       try {
         const ram = Math.round(process.memoryUsage().rss / 1024 / 1024);
@@ -335316,7 +335254,7 @@ import { fileURLToPath as fileURLToPath2 } from "url";
 var router2 = (0, import_express2.Router)();
 var __dirnameHere = path6.dirname(fileURLToPath2(import.meta.url));
 var BOT_ROOT = path6.resolve(__dirnameHere, "..");
-var SECRET = process.env.BOT_DOWNLOAD_SECRET || "bot-dl-2024";
+var SECRET = String(process.env.BOT_DOWNLOAD_SECRET || "").trim();
 var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || ""; // [FIX-TG v8.92.4] لا توكن مدمج
 var DEVELOPER_ID2 = process.env.DEVELOPER_ID || "7428421245";
 function getServerBaseUrl(req) {
@@ -335328,7 +335266,7 @@ function getServerBaseUrl(req) {
 }
 function checkSecret(req, res) {
   const s = req.query.secret || req.headers["x-bot-secret"];
-  if (s !== SECRET) {
+  if (!SECRET || SECRET === "bot-dl-2024" || s !== SECRET) {
     res.status(403).json({ error: "\u0643\u0644\u0645\u0629 \u0627\u0644\u0633\u0631 \u062E\u0627\u0637\u0626\u0629" });
     return false;
   }
@@ -336103,13 +336041,24 @@ async function main() {
   });
   // لا نُشغّل لوحة أو حارس رابط منفصلاً؛ /srv و /sc يمران عبر النفق الموحد.
 
+  // Do not leave a previous, dead URL in the file during boot.
+  const { ownerLinkPath, createOwnerLinkPublisher } = await import("../services/owner-web-link.mjs");
+  const linkFile = ownerLinkPath({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR, projectDir:BOT_ROOT});
+  const ownerLink = createOwnerLinkPublisher({file:linkFile, makeLink:base => {
+    if (webappBaseUrl() !== base) throw Error("النفق غير موثق");
+    return webappUrlFor(DEVELOPER_ID);
+  }});
+  try { ownerLink.unavailable(); } catch (e) { logger.warn({err:e?.message}, "[WEBAPP] تعذر تحديث ملف الرابط"); }
+
   // [PUBLIC-LINK] مزوّد واحد مجاني وآلي: Cloudflare Quick Tunnel.
   // يبدأ بعد استماع التطبيق، ولا يُعلن أي رابط حتى ينجح طلب HTTPS حقيقي إلى /healthz.
   import("./tunnel.mjs")
     .then((t) => {
       try {
+        t.setTunnelClearHook(() => ownerLink.unavailable());
         t.setTunnelUrlHook((url, provider) => {
           if (!/^https:\/\//i.test(String(url || ""))) return;
+          try { ownerLink.publish(url); } catch (e) { logger.error({err:e?.message}, "[WEBAPP] تعذر حفظ رابط المالك"); }
           const text = `🌐 *رابط HTTPS العام الحالي*\n\n${url}/webapp\n\n` +
             `✅ تم فحص الرابط فعلياً عبر ${provider} وسيُستخدم نفسه للوحة المطوّر ولوحة السيرفر والويب آب والألعاب.`;
           const targets = new Set();

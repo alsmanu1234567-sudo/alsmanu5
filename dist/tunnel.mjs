@@ -42,6 +42,7 @@ let recreateAt = [];
 let lastFailAt = 0;
 let urlHook = null;
 let failHook = null;
+let clearHook = null;
 let lastNotifiedUrl = null;
 let lastArgs = null;
 
@@ -54,6 +55,7 @@ try {
 
 export function setTunnelUrlHook(fn) { urlHook = typeof fn === "function" ? fn : null; }
 export function setTunnelFailHook(fn) { failHook = typeof fn === "function" ? fn : null; }
+export function setTunnelClearHook(fn) { clearHook = typeof fn === "function" ? fn : null; }
 export function tunnelUrl() { return currentUrl; }
 export function tunnelProvider() { return currentProvider; }
 export function tunnelPassword() { return null; }
@@ -72,6 +74,7 @@ function logOf(logger) {
 }
 
 function clearPublicLink() {
+  try { clearHook?.(); } catch (error) { console.error("[WEBAPP] تعذر تحديث ملف الرابط:", error?.message); }
   currentUrl = null;
   currentProvider = null;
   healthFails = 0;
