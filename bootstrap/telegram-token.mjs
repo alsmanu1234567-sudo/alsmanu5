@@ -28,3 +28,23 @@ export function prepareTelegramTokenEnvironment({baseDir,externalDir,env=process
   delete env.TELEGRAM_BOT_TOKEN;
   return {source:'missing'};
 }
+
+// Ask once on an interactive console; never block unattended web-only startup.
+export async function promptMissingTelegramToken({externalDir, input=process.stdin, output=process.stdout, timeoutMs=60000} = {}) {
+  if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== 'function') {
+    output.write('[TELEGRAM] لا يوجد توكن. يمكنك وضعه في bol/bot-data/telegram_token.json ثم إعادة التشغيل؛ يستمر الويب بدونه.\n');
+    return false;
+  }
+  output.write('[TELEGRAM] أدخل توكن تيليجرام (لن يظهر)، أو Enter للمتابعة بدونه: ');
+  const answer=await new Promise(resolve=>{
+    let text='', done=false;
+    const finish=()=>{if(done)return;done=true;clearTimeout(timer);input.off('data',onData);try{input.setRawMode(false);}catch{}input.pause();output.write('\n');resolve(text);};
+    const onData=chunk=>{for(const ch of String(chunk)){if(ch==='\r'||ch==='\n')return finish();if(ch==='\u0003'){text='';return finish();}if(ch==='\u007f'||ch==='\b')text=text.slice(0,-1);else if(ch>=' ' && text.length<256)text+=ch;}};
+    const timer=setTimeout(finish,timeoutMs);input.setEncoding('utf8');input.on('data',onData);input.setRawMode(true);input.resume();
+  });
+  if(!TOKEN_RE.test(answer)) { output.write('[TELEGRAM] لم يُحفظ توكن صالح؛ سيواصل الويب العمل بدونه.\n'); return false; }
+  const {mkdirSync,writeFileSync,renameSync,unlinkSync}=await import('node:fs');
+  const dir=join(externalDir,'bot-data'),file=join(dir,'telegram_token.json'),tmp=`${file}.${process.pid}.tmp`;
+  try {mkdirSync(dir,{recursive:true,mode:0o700});writeFileSync(tmp,JSON.stringify({token:answer})+'\n',{mode:0o600,flag:'wx'});renameSync(tmp,file);output.write('[TELEGRAM] حُفظ التوكن خارج المشروع.\n');return true;}
+  catch {try{unlinkSync(tmp);}catch{}output.write('[TELEGRAM] تعذر حفظ التوكن؛ سيستمر الويب بدونه.\n');return false;}
+}

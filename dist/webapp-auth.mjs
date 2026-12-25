@@ -1,3 +1,4 @@
+import { createPagesPasswordAuth } from "../services/pages-password-auth.mjs";
 // ═══════════════════════════════════════════════════════════════════
 // webapp-auth.mjs — توثيق الويب آب: رمز دخول ثابت لكل مستخدم تيليجرام
 // كل مستخدم يرى بياناته فقط عبر token خاص به
@@ -87,8 +88,11 @@ export function tokenForUser(uid) {
   return tok;
 }
 
+const pagesPasswordAuth = createPagesPasswordAuth({dir: process.env.BOT_EXTERNAL_DEPS_DIR || join(__dirname, "..", "..", "bol")});
+export function pagesPasswordLogin(password) { return pagesPasswordAuth.login(password); }
 export function userForToken(token) {
   if (!token) return null;
+  if (pagesPasswordAuth.verify(String(token))) return ownerUid();
   const tokens = loadTokens();
   return tokens[String(token)] || null;
 }

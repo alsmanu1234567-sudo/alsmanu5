@@ -12,7 +12,7 @@ import { createZip } from "../services/zip-lite.mjs";
 // تعمل داخل نفس خادم البوت — لا تحتاج أي شيء خارجي
 // كل مستخدم يرى بياناته فقط عبر token خاص به
 // ═══════════════════════════════════════════════════════════════════
-import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl } from "./webapp-auth.mjs";
+import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl, pagesPasswordLogin } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
 import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-JOIN v8.56.0] محرّك الانضمام + سوكت حيّ
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
@@ -549,6 +549,11 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
     if (typeof sessionBridge?.sendExport !== "function") throw new Error("الإرسال إلى تيليجرام غير متاح في هذه النسخة");
     return await sessionBridge.sendExport(uid, req.body?.key || "");
   }));
+  // QR uses the same QR session engine as Telegram; guarded by the web owner token.
+  app.post('/api/session/qr',parseJson,guard(async uid=>{if (!sessionBridge?.startQr) throw Error('ربط QR غير متاح'); return sessionBridge.startQr(uid);}));
+  app.get('/api/session/qr/status',guard(async (uid,req)=>{if (!sessionBridge?.qrStatus) throw Error('حالة QR غير متاحة'); return sessionBridge.qrStatus(uid,req.query?.key || '');}));
+  app.post('/api/session/qr/cancel',parseJson,guard(async (uid,req)=>{if (!sessionBridge?.cancelQr) throw Error('إلغاء QR غير متاح'); return sessionBridge.cancelQr(uid,req.body?.sessKey || '');}));
+
   // [ANDROID-PAIRING] ربط جلسة Android companion مباشرة من قسم الربط،
   // مع إعادة كود WhatsApp إلى الواجهة بدلاً من إلزام المستخدم بفتح تيليجرام.
   app.post('/api/session/pair-android', parseJson, guard(async (uid, req) => {
@@ -1953,6 +1958,13 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
     if (!out.ok) throw new Error(out.error || "تعذّر جلب معاينة الدعوة");
     return { ok: true, metadata: out.metadata, skip: AutoJoinRT.engine.joinSkipReason(AutoJoinRT.engine.getAutoJoinSettings(uid), out.metadata) };
   }));
+
+  // Password remains server-side in bol; the browser receives a revocable device credential.
+  app.post('/api/webapp/password-login', parseJson, (req,res) => {
+    res.setHeader('Cache-Control','no-store');
+    try { const out=pagesPasswordLogin(req.body?.password); res.status(out.ok ? 200 : out.status).json(out); }
+    catch { res.status(500).json({ok:false,error:'تعذر حفظ جلسة الجهاز'}); }
+  });
 
   // [v8.49.0] تشخيص المصادقة: افتح /api/webapp/whoami?token=… لتعرف السبب بالضبط
   app.get("/api/webapp/whoami", (req, res) => {

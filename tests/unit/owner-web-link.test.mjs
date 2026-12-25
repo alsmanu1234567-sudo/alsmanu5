@@ -25,6 +25,6 @@ test('startup retains session restoration and schedules without requiring Telegr
  const b=src.slice(src.indexOf('async function startBot() {',src.indexOf('var bot = null;')),src.indexOf('// src/app.ts',src.indexOf('var bot = null;')));
  assert.match(b,/await connectDatabase\(\)/);assert.match(b,/if \(!telegramAvailable\)/);assert.match(b,/restoreAllSessions\(\)/);assert.match(b,/startScheduleLoop/);
  assert.doesNotMatch(b.slice(0,b.indexOf('restoreAllSessions()')),/return false;/);
- assert.match(src,/setTunnelClearHook\(\(\) => ownerLink\.unavailable\(\)\)/);
+ assert.match(src,/setTunnelClearHook\(\(\) => \{ ownerLink\.unavailable\(\); pagesPublisher\.setOrigin\(null\); \}\)/);
  assert.match(src,/ownerLink\.publish\(url\)/);
 });

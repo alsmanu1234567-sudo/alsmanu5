@@ -295258,6 +295258,7 @@ async function _connectQr(sessKey, chatId, userId) {
           if (_ph) setTimeout(() => { _connectPairing(sessKey, chatId, _ph, true, userId).catch(() => { }); }, 1500);
           return;
         }
+        cur.webQr = qr;
         cur.qrCount = (cur.qrCount || 0) + 1;
         sessions.set(sessKey, cur);
         if (cur.qrCount > 4) {
@@ -295274,6 +295275,7 @@ async function _connectQr(sessKey, chatId, userId) {
       }
       if (connection === "open") {
         cur.wasEverConnected = true;
+        delete cur.webQr;
         cur.retries = 0;
         cur.conflicts = 0;
         delete cur.pairingCode;
@@ -335577,6 +335579,18 @@ app.use(
     }
   })
 );
+// Browser access is limited to our Pages site and the bot's own origin.
+app.use((req,res,next) => {
+  const origin=String(req.headers.origin || '');
+  if (!origin) return next();
+  try {
+    const u=new URL(origin);
+    const pages=origin==='https://alsmanu1234567-sudo.github.io';
+    const same=u.host===String(req.headers.host || '') && (u.protocol==='https:' || ((u.hostname==='localhost' || u.hostname==='127.0.0.1') && u.protocol==='http:'));
+    if (pages || same) return next();
+  } catch {}
+  return res.status(403).json({error:'Origin not allowed'});
+});
 app.use((0, import_cors.default)());
 // Binary reply uploads avoid base64 inflation; retain legacy JSON support.
 app.use("/api/replies/upload", import_express4.default.raw({ type: "application/octet-stream", limit: "40mb" }));
@@ -335739,6 +335753,7 @@ try {
   // نتائج فشل واجهة الويب قصيرة العمر؛ لا نضع فيها أي مفاتيح أو بيانات جلسة.
   const _webPairFailures = new Map();
   const _webPairStarts = new Map();
+  const _webQrKeys = new Map();
   const _myMsgsMetaImage = async ({ uid, phone, prompt, to }) => {
     const clean = String(phone || '').replace(/\D/g, '');
     const pick = (value) => {
@@ -335768,6 +335783,42 @@ try {
     await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
   }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
+      startQr: async (uid) => {
+        const userId=String(uid), account=getUser(userId) || {};
+        if (_pendingConnect.get(userId)) throw Error('توجد محاولة ربط جارية؛ ألغها أولاً.');
+        const managed=getUserNumbers(userId);
+        const numbers=Array.isArray(managed) && managed.length ? managed : (Array.isArray(account.whatsappNumbers) ? account.whatsappNumbers : []);
+        if (numbers.length >= (account.maxNumbers || 1)) throw Error('وصلت للحد الأقصى للأرقام.');
+        const started=startQrSession(userId,account.telegramChatId || userId);
+        const key=_pendingConnect.get(userId);
+        if (!key) throw Error('تعذر إنشاء جلسة QR');
+        const item={key,startedAt:Date.now(),error:null}; _webQrKeys.set(userId,item);
+        Promise.resolve(started).catch(e=>{item.error=String(e?.message || 'تعذر بدء الربط');});
+        return {ok:true,state:'starting',sessKey:key};
+      },
+      qrStatus: async (uid,key) => {
+        const item=_webQrKeys.get(String(uid));
+        if (!item || item.key !== String(key)) throw Error('جلسة QR غير صالحة');
+        const cur=sessions.get(item.key);
+        if (cur?.wasEverConnected || cur?.connState === 'open' || cur?.state === 'connected') return {ok:true,state:'connected'};
+        if (item.error) return {ok:false,state:'failed',message:item.error};
+        if (!cur || cur.cancelled) return {ok:false,state:'failed',message:'انتهت محاولة QR؛ ابدأ محاولة جديدة'};
+        if (Date.now()-item.startedAt>180000) {
+          await cancelSession(item.key);
+          if (_pendingConnect.get(String(uid))===item.key) _pendingConnect.delete(String(uid));
+          return {ok:false,state:'failed',message:'انتهت مهلة QR؛ ابدأ محاولة جديدة'};
+        }
+        if (cur.webQr) return {ok:true,state:'qr',image:await import_qrcode.default.toDataURL(cur.webQr,{width:350,margin:2})};
+        return {ok:true,state:'starting'};
+      },
+      cancelQr: async (uid,key) => {
+        const userId=String(uid), item=_webQrKeys.get(userId);
+        if (!item || item.key !== String(key)) throw Error('جلسة QR غير صالحة');
+        const cur=sessions.get(item.key);
+        if (cur?.wasEverConnected || cur?.connState === 'open' || cur?.state === 'connected') throw Error('الجلسة متصلة ولا يمكن إلغاؤها');
+        await cancelSession(item.key); if (_pendingConnect.get(userId)===item.key) _pendingConnect.delete(userId);
+        _webQrKeys.delete(userId); return {ok:true,state:'cancelled'};
+      },
       // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
       // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار
       // مصافحة واتساب، ثم تقرأ الواجهة الكود والحالة من endpoint منفصل وآمن للمستخدم.
@@ -335790,6 +335841,7 @@ try {
           throw new Error(`وصلت للحد الأقصى للأرقام (${account.maxNumbers || 1}). افصل رقماً أو رقِّ الباقة أولاً.`);
         }
         const sessKey = `${userId}_${cleanPhone}`;
+        if (_pendingConnect.get(userId) && _pendingConnect.get(userId) !== sessKey) throw Error("توجد محاولة ربط أخرى جارية؛ ألغها أولاً.");
         _webPairFailures.delete(sessKey);
         _webPairStarts.set(sessKey, Date.now());
         const chatId = account.telegramChatId || userId;
@@ -336041,6 +336093,10 @@ async function main() {
   });
   // لا نُشغّل لوحة أو حارس رابط منفصلاً؛ /srv و /sc يمران عبر النفق الموحد.
 
+  // Public discovery publishes an origin only; all credentials stay in bol.
+  const { createPagesAddressPublisher } = await import("../services/pages-address-publisher.mjs");
+  const pagesPublisher = createPagesAddressPublisher({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR || join(BOT_ROOT, "..", "bol"), log:msg => logger.info(msg)});
+  pagesPublisher.setOrigin(null);
   // Do not leave a previous, dead URL in the file during boot.
   const { ownerLinkPath, createOwnerLinkPublisher } = await import("../services/owner-web-link.mjs");
   const linkFile = ownerLinkPath({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR, projectDir:BOT_ROOT});
@@ -336055,9 +336111,10 @@ async function main() {
   import("./tunnel.mjs")
     .then((t) => {
       try {
-        t.setTunnelClearHook(() => ownerLink.unavailable());
+        t.setTunnelClearHook(() => { ownerLink.unavailable(); pagesPublisher.setOrigin(null); });
         t.setTunnelUrlHook((url, provider) => {
           if (!/^https:\/\//i.test(String(url || ""))) return;
+          pagesPublisher.setOrigin(url);
           try { ownerLink.publish(url); } catch (e) { logger.error({err:e?.message}, "[WEBAPP] تعذر حفظ رابط المالك"); }
           const text = `🌐 *رابط HTTPS العام الحالي*\n\n${url}/webapp\n\n` +
             `✅ تم فحص الرابط فعلياً عبر ${provider} وسيُستخدم نفسه للوحة المطوّر ولوحة السيرفر والويب آب والألعاب.`;

@@ -1315,6 +1315,12 @@
             <div class="gg-actions"><button class="gg-btn ok" id="ssAndroidPair">🔗 بدء الربط</button><button class="gg-btn dng" id="ssAndroidCancel" disabled>إلغاء الربط</button></div>
             <div class="gg-note" id="ssAndroidResult"></div>
           </div>
+          <div class="gg-card">
+            <h3>📷 الربط بكود QR</h3>
+            <div class="mut">من واتساب افتح الأجهزة المرتبطة، ثم امسح الرمز الظاهر هنا. لا تشارك الرمز مع أحد.</div>
+            <div class="gg-actions"><button class="gg-btn ok" id="ssQrStart">📷 بدء ربط QR</button><button class="gg-btn dng" id="ssQrCancel" disabled>إلغاء الربط</button></div>
+            <div class="gg-note" id="ssQrResult"></div><img id="ssQrImage" alt="رمز ربط واتساب" style="display:none;max-width:280px;width:100%;background:white;padding:8px;border-radius:8px">
+          </div>
           <div class="gg-grid">
             <div class="gg-card">
               <h3>تصدير الجلسة</h3>
@@ -1333,6 +1339,23 @@
             </div>
           </div>
         </div>`;
+
+      const qrStart=container.querySelector('#ssQrStart'), qrCancel=container.querySelector('#ssQrCancel'), qrResult=container.querySelector('#ssQrResult'), qrImage=container.querySelector('#ssQrImage');
+      let qrKey='', qrTimer=null;
+      const stopQr=()=>{if(qrTimer)clearTimeout(qrTimer);qrTimer=null;};
+      const pollQr=async()=>{
+        if(!qrKey || !qrStart.isConnected)return;
+        try {
+          const d=await api('/api/session/qr/status?key='+encodeURIComponent(qrKey));
+          if(d.state==='qr' && /^data:image\/png;base64,/.test(d.image || '')) {qrImage.src=d.image;qrImage.style.display='block';qrResult.textContent='امسح الرمز من واتساب ← الأجهزة المرتبطة.';}
+          else if(d.state==='connected'){stopQr();qrKey='';qrImage.style.display='none';qrResult.textContent='✅ تم ربط واتساب بنجاح.';qrStart.disabled=false;qrCancel.disabled=true;return;}
+          else if(d.state==='failed'){stopQr();qrKey='';qrImage.style.display='none';qrResult.textContent='❌ '+(d.message||'انتهت المحاولة');qrStart.disabled=false;qrCancel.disabled=true;return;}
+          else qrResult.textContent='⏳ جارٍ تجهيز الرمز…';
+          qrTimer=setTimeout(pollQr,1500);
+        } catch(e) {qrResult.textContent='❌ '+e.message;qrTimer=setTimeout(pollQr,3000);}
+      };
+      qrStart.addEventListener('click',async()=>{qrStart.disabled=true;qrResult.textContent='⏳ جارٍ بدء الربط…';try {const d=await api('/api/session/qr',{});qrKey=d.sessKey;qrCancel.disabled=false;pollQr();} catch(e){qrStart.disabled=false;qrResult.textContent='❌ '+e.message;}});
+      qrCancel.addEventListener('click',async()=>{if(!qrKey)return;try{await api('/api/session/qr/cancel',{sessKey:qrKey});stopQr();qrKey='';qrImage.style.display='none';qrResult.textContent='أُلغي الربط.';qrCancel.disabled=true;qrStart.disabled=false;}catch(e){qrResult.textContent='❌ '+e.message;}});
 
       const androidPair = container.querySelector("#ssAndroidPair");
       const androidCancel = container.querySelector("#ssAndroidCancel");

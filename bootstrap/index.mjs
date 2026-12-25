@@ -15,7 +15,7 @@ import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manage
 import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { createRuntimeLog, prepareRuntimeLog } from "./runtime-log.mjs";
 import { migrateAccessFiles } from "./access-migrate.mjs";
-import { prepareTelegramTokenEnvironment } from "./telegram-token.mjs";
+import { prepareTelegramTokenEnvironment, promptMissingTelegramToken } from "./telegram-token.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
@@ -529,7 +529,18 @@ assertSingleBaileysRuntime();
   // [RAM-CAP] نقرأ حد الحاوية أولاً ونمرّره للمشغّل ليفرض سقف كومة V8 مناسب
   const limitMb = readMemoryLimitMb();
   reportBaileysVersion();
-  const tgBootstrap = prepareTelegramTokenEnvironment({baseDir:BASE_DIR, externalDir:EXTERNAL_DEPS_DIR});
+  // Create empty external configuration files only; never overwrite existing secrets.
+  try {
+    mkdirSync(EXTERNAL_DEPS_DIR,{recursive:true,mode:0o700});
+    for (const name of ['باسوورد.txt','github-token.txt']) {
+      try { writeFileSync(join(EXTERNAL_DEPS_DIR,name),'',{flag:'wx',mode:0o600}); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    phase(`[PAGES] ملفات الإعداد الخاصة داخل ${EXTERNAL_DEPS_DIR}: باسوورد.txt و github-token.txt`);
+  } catch { wrn('[PAGES] تعذر تجهيز ملفات الإعداد في bol'); }
+  let tgBootstrap = prepareTelegramTokenEnvironment({baseDir:BASE_DIR, externalDir:EXTERNAL_DEPS_DIR});
+  if (tgBootstrap.source === 'missing' && await promptMissingTelegramToken({externalDir:EXTERNAL_DEPS_DIR})) {
+    tgBootstrap = prepareTelegramTokenEnvironment({baseDir:BASE_DIR, externalDir:EXTERNAL_DEPS_DIR});
+  }
   const tgSource = {file:'ملف محفوظ',environment:'متغير البيئة',fallback:'الاحتياطي',missing:'لا يوجد توكن صالح'}[tgBootstrap.source];
   phase(`[TG-BOOTSTRAP-V2] إعداد الاتصال: ${tgSource}.`);
   phase('جارٍ بدء عملية السيرفر…');
