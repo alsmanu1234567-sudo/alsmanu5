@@ -49,3 +49,35 @@ test('leaving settings for another tab during loading does not overwrite it',asy
   h.release();await tick();await tick();assert.ok(d.querySelector('#other-tab'));assert.equal(d.querySelector('#bk-repo'),null);
  }finally{h.close()}
 });
+test('all themes persist and reload; unsupported values fall back safely',()=>{
+ for(const name of ['dark','light','ocean','forest']){
+  const h=make();try{
+   h.d.querySelector(`[data-theme-choice="${name}"]`).click();
+   assert.equal(h.w.localStorage.getItem('bot_ui_theme_v1'),name);
+   assert.equal(h.d.documentElement.dataset.theme,name);
+   assert.equal(h.d.querySelector(`[data-theme-choice="${name}"]`).getAttribute('aria-pressed'),'true');
+  }finally{h.close()}
+  const reloaded=make({saved:name});try{assert.equal(reloaded.d.documentElement.dataset.theme,name);assert.equal(reloaded.d.querySelector(`[data-theme-choice="${name}"]`).getAttribute('aria-pressed'),'true')}finally{reloaded.close()}
+ }
+ const invalid=make({saved:'invalid'});try{assert.equal(invalid.d.documentElement.dataset.theme,'dark')}finally{invalid.close()}
+});
+test('theme changes in another tab update the selection and storage unavailability is safe',()=>{
+ const h=make();try{
+  h.w.localStorage.setItem('bot_ui_theme_v1','forest');
+  h.w.dispatchEvent(new h.w.StorageEvent('storage',{key:'bot_ui_theme_v1'}));
+  assert.equal(h.d.documentElement.dataset.theme,'forest');
+  assert.equal(h.d.querySelector('[data-theme-choice="forest"]').getAttribute('aria-pressed'),'true');
+  Object.defineProperty(h.w,'localStorage',{get(){throw Error('blocked')}});
+  h.w.AppTheme.set('ocean');assert.equal(h.w.AppTheme.get(),'ocean');assert.equal(h.d.documentElement.dataset.theme,'ocean');
+ }finally{h.close()}
+});
+test('legacy surfaces switch dynamically with the selected tab',async()=>{
+ const h=make({saved:'light'});try{
+  const tabs=h.d.createElement('div');tabs.className='tabs';tabs.innerHTML='<button class="tab act" data-tab="rules"></button><button class="tab" data-tab="replies"></button>';
+  h.d.body.prepend(tabs);
+  // Recreate the theme script after inserting the page tabs, as on real page load.
+  h.w.eval(theme);await tick();assert.equal(h.d.documentElement.dataset.themeSurface,'dark');
+  tabs.children[0].classList.remove('act');tabs.children[1].classList.add('act');await tick();
+  assert.equal(h.d.documentElement.dataset.themeSurface,'light');
+ }finally{h.close()}
+});

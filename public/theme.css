@@ -1,6 +1,6 @@
 /* Optional warm white and burgundy theme. Dark remains the unchanged default. */
-html[data-theme="light"]{color-scheme:light;--bg:#f8f4f2;--card:#fff;--card2:#f9f0ef;--line:#eadbd8;--txt:#342123;--mut:#786265;--acc:#762c3c;--accD:#fff;--ok:#28725a;--warn:#a76c17;--del:#a13040;--settings-info:#f8eeec}
-html[data-theme="light"] body{background:radial-gradient(ellipse at 5% 0%,#ead4d633,transparent 30rem),#f8f4f2;color:var(--txt)}
+html[data-theme="light"]{color-scheme:light;--bg:#e9e0dd;--card:#fbf7f5;--card2:#f2e8e5;--line:#d9c7c4;--txt:#342123;--mut:#786265;--acc:#762c3c;--accD:#fff;--ok:#28725a;--warn:#a76c17;--del:#a13040;--settings-info:#f8eeec}
+html[data-theme="light"] body{background:radial-gradient(ellipse at 5% 0%,#ead4d633,transparent 30rem),#e9e0dd;color:var(--txt)}
 html[data-theme="light"] .hdr{background:rgba(255,252,251,.96);border-color:var(--line)}
 html[data-theme="light"] .brandicon{background:linear-gradient(135deg,#8e3a4a,#682132);color:#fff;box-shadow:0 8px 22px #762c3c26}
 html[data-theme="light"] .brandeyebrow{color:#8e5660}
@@ -55,6 +55,7 @@ html[data-theme="light"] .toast{background:#522333;color:#fff;border-color:#6b33
 /* Readable controls in the reply editor and its advanced sections. */
 html[data-theme="light"] .ar-list-header,html[data-theme="light"] .ar-check,html[data-theme="light"] .ar-card-content p{color:#50373d}
 html[data-theme="light"] .ar-kicker{color:#8a4756}
+html[data-theme="light"] .ar-hero .ar-kicker{color:#f3d9e8}
 html[data-theme="light"] .ar-field small,html[data-theme="light"] .al-toolbar small,html[data-theme="light"] .al-name,html[data-theme="light"] .ar-slabel{color:#786265}
 html[data-theme="light"] .ar-policy-card,html[data-theme="light"] .al-item,html[data-theme="light"] .bl-opt,html[data-theme="light"] .ar-tpl{background:#fbf4f3;border-color:#eadbd8;color:#493034}
 html[data-theme="light"] .ar-policy-card h4,html[data-theme="light"] .ar-policy-card>small,html[data-theme="light"] .bl-opt small,html[data-theme="light"] .ar-tpl small{color:#786265}
@@ -62,3 +63,47 @@ html[data-theme="light"] .bl-opt i{background:#efe0df;color:#763847}
 html[data-theme="light"] .bl-opt.bl-on{background:#f4e3e4;border-color:#a76572;box-shadow:0 0 0 1px #a76572}
 html[data-theme="light"] .ar-btn-row input,html[data-theme="light"] .ar-btn-row select,html[data-theme="light"] .ar-guide{background:#fffafa;color:#342123;border-color:#dec8c9}
 html[data-theme="light"] .ar-check input,html[data-theme="light"] .ar-days input,html[data-theme="light"] .ar-pick-wrap input{accent-color:#762c3c}
+
+/* Legacy sections use fixed light type: retain a dark, high-contrast surface
+   instead of painting their cards white. The warm outer shell stays light. */
+html[data-theme="light"][data-theme-surface="dark"] #view,
+html[data-theme="light"][data-theme-surface="dark"] #sheet {
+  --card:#1d1a38;--card2:#272341;--line:#51496e;--txt:#f8f5ff;--mut:#c9c0df;--acc:#cbb9ff;--accD:#211546;
+  --settings-info:#29416466;--ok:#65e0bd;--warn:#fbbf24;--del:#f87171;color:var(--txt);color-scheme:dark;
+}
+html[data-theme="light"][data-theme-surface="dark"] #view .card,
+html[data-theme="light"][data-theme-surface="dark"] #view .ai-card,
+html[data-theme="light"][data-theme-surface="dark"] #view .group-detail-block,
+html[data-theme="light"][data-theme-surface="dark"] #view .auto-post-item,
+html[data-theme="light"][data-theme-surface="dark"] #sheet .card,
+html[data-theme="light"][data-theme-surface="dark"] #sheet .group-detail-block,
+html[data-theme="light"][data-theme-surface="dark"] #sheet .auto-post-item {
+  background:#211d39;border-color:#51496e;color:#f8f5ff;
+}
+html[data-theme="light"][data-theme-surface="dark"] #sheet {background:#1c1935;border-color:#51496e;box-shadow:0 -18px 70px #05031099}
+html[data-theme="light"][data-theme-surface="dark"] #view :is(.msg-field textarea,.msg-field input,.msg-field select,.mm-search),
+html[data-theme="light"][data-theme-surface="dark"] #sheet :is(.msg-field textarea,.msg-field input,.msg-field select,.mm-search){background:#272341;color:#f8f5ff;border-color:#655a7e}
+html[data-theme="light"][data-theme-surface="dark"] :is(#view,#sheet) .group-detail-title{color:#eee5ff}
+html[data-theme="light"][data-theme-surface="dark"] :is(#view,#sheet) .group-shortcuts button{background:#373052;border-color:#71648f;color:#f7f0ff}
+html[data-theme="light"][data-theme-surface="dark"] #view .ai-card button:not(.secondary){background:#704153;color:#fff}
+/* Refined dark palettes share the established dark component colours. */
+html[data-theme="ocean"]{color-scheme:dark;--bg:#0c1925;--card:#162a3a;--card2:#20384a;--line:#3c596b;--txt:#f2f8fc;--mut:#b5cbda;--acc:#83d4eb;--accD:#102e40}
+html[data-theme="forest"]{color-scheme:dark;--bg:#0d1c18;--card:#172d27;--card2:#203b32;--line:#426455;--txt:#effaf3;--mut:#b8d0c0;--acc:#a2dab3;--accD:#133526}
+html[data-theme="ocean"] body{background:radial-gradient(ellipse at 5% 0%,#2483a033,transparent 30rem),#0c1925}
+html[data-theme="forest"] body{background:radial-gradient(ellipse at 5% 0%,#46846733,transparent 30rem),#0d1c18}
+html[data-theme="ocean"] .hdr{background:#102435ed;border-color:#345b70}
+html[data-theme="forest"] .hdr{background:#132b22ed;border-color:#375c49}
+html[data-theme="ocean"] .brandicon{background:linear-gradient(135deg,#a3dfed,#5399bb);color:#102b3a}
+html[data-theme="forest"] .brandicon{background:linear-gradient(135deg,#c2e4bb,#71b38b);color:#163c27}
+html[data-theme="ocean"] :is(.tabs,.srch input){background:#172c3c}
+html[data-theme="forest"] :is(.tabs,.srch input){background:#1c332a}
+html[data-theme="ocean"] :is(.tab.act,.btn-p){background:linear-gradient(135deg,#a5dfed,#72bed7);color:#0b2b3c}
+html[data-theme="forest"] :is(.tab.act,.btn-p){background:linear-gradient(135deg,#bce5ba,#85c4a0);color:#123a25}
+html[data-theme="ocean"] :is(.settings-home .settings-section,.settings-link,.theme-option,.settings-page .card){background:#172c3c}
+html[data-theme="forest"] :is(.settings-home .settings-section,.settings-link,.theme-option,.settings-page .card){background:#1c332a}
+/* A whole dark island is needed for legacy screens with translucent cards and
+   white headings; recolouring individual cards alone makes text disappear. */
+html[data-theme="light"][data-theme-surface="dark"] #view{
+  background:#171529;border:1px solid #51496e;border-radius:20px;
+  padding:16px;margin-bottom:16px;
+}
