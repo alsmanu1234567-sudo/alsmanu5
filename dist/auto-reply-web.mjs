@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { validateInteractiveConfig, templateEntriesForRule } from '../services/auto-reply-interactive.mjs';
-import { normalizeImageRef, userMediaDir } from '../services/reply-media.mjs';
+import { normalizeImageRef, userMediaDir, ensureNumberMediaDir } from '../services/reply-media.mjs';
 import { listTemplates, applyTemplate as applyReplyTemplate } from '../services/reply-templates.mjs';
 
 // [v8.99.17] ⚠️ السطر السابق كان 20 نوعاً فقط ⇒ أي نوع جديد يُرفض بـ
@@ -40,7 +40,7 @@ const mediaRoot = (uid,sourceNumberId=null) => userMediaDir(uid,sourceNumberId);
 function localMedia(uid, content,sourceNumberId=null) {
   if (!content.startsWith('local:')) throw Error('ارفع ملف الوسائط من جهازك');
   const full=path.resolve(content.slice(6)), root=mediaRoot(uid,sourceNumberId);
-  if (!full.startsWith(root+path.sep)) throw Error('الملف لا يخص حسابك؛ ارفع الملف من جديد');
+  if (!full.startsWith(root+path.sep) || (sourceNumberId!==null && path.dirname(full)!==root)) throw Error('الملف لا يخص حسابك؛ ارفع الملف من جديد');
   return content;
 }
 const IMAGE_REPLY_TYPES = new Set(['text','ai','button_quick','button_url','button_list']);
@@ -351,6 +351,6 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
     else if (b.length>6 && b.toString('ascii',0,3)==='GIF') ext='.gif';
     else if (b.length>12 && b.toString('ascii',4,8)==='ftyp') ext='.mp4';
   }
-  const dir=mediaRoot(uid,mediaNumberId);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
+  const dir=mediaNumberId===null?mediaRoot(uid):ensureNumberMediaDir(uid,mediaNumberId,{create:true});if(mediaNumberId===null)await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
   };
 }

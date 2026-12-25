@@ -34,12 +34,12 @@ function asFooter(value, label = 'التذييل') {
 }
 
 /** يحوّل مدخلات الواجهة إلى إعدادات صالحة (يرمي خطأً عربياً عند الخطأ). */
-export function normalizeSettings(input = {}, current = {}, { uid = '' } = {}) {
+export function normalizeSettings(input = {}, current = {}, { uid = '', sourceNumberId = null } = {}) {
   const next = { ...DEFAULTS, ...(current || {}) };
   if (Object.prototype.hasOwnProperty.call(input, 'defaultFooter')) next.defaultFooter = asFooter(input.defaultFooter);
   if (Object.prototype.hasOwnProperty.call(input, 'defaultImageRef')) {
     const raw = String(input.defaultImageRef || '').trim();
-    next.defaultImageRef = raw ? normalizeImageRef(uid, raw) : '';
+    next.defaultImageRef = raw ? normalizeImageRef(uid, raw,sourceNumberId) : '';
   }
   if (Object.prototype.hasOwnProperty.call(input, 'dailyGlobalLimit')) {
     const limit = Number(input.dailyGlobalLimit ?? 0);

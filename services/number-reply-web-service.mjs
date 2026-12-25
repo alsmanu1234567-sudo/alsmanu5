@@ -1,12 +1,15 @@
 import {createAutoReplyWebService} from '../dist/auto-reply-web.mjs';
 import {typingSettings,validateTypingSettings} from './reply-typing.mjs';
+import {createNumberReplySettings} from './number-reply-settings.mjs';
+import {previewReplyMatch} from './reply-match-preview.mjs';
 
 // Scoped adapter for the existing reply-editor validation, to avoid changing
 // validation or message formats for individual reply types. Not yet wired to
 // HTTP or the live WhatsApp dispatcher.
-export function createNumberReplyWebService({store,numberResolver,getNumberReplyStat=()=>0,...deps}={}) {
+export function createNumberReplyWebService({store,numberResolver,settingsStore=null,getNumberReplyStat=()=>0,...deps}={}) {
   if(typeof store?.read!=='function' || typeof store?.replace!=='function' || typeof numberResolver?.resolve!=='function' || !deps.inMemoryDB)
     throw new TypeError('verified scoped reply dependencies required');
+  const settings=settingsStore || createNumberReplySettings({store});
   return Object.freeze({
     forNumber(uid,id) {
       if(typeof uid!=='string' || typeof id!=='string')throw Error('اختر رقم الردود');
@@ -48,6 +51,16 @@ export function createNumberReplyWebService({store,numberResolver,getNumberReply
         ensureOwner(value);const settings=validateTypingSettings(input);
         if(typeof deps.updateNumber!=='function' || !deps.updateNumber(uid,id,{autoReplyTyping:settings}))throw Error('تعذر حفظ إعدادات الرقم');
         return settings;
+      };
+      bound.getSettings=value=>{ensureOwner(value);return {settings:settings.get(uid,id),pause:settings.describe(uid,id),usedToday:settings.replyCount(uid,id)};};
+      bound.saveSettings=(value,input)=>{ensureOwner(value);return {settings:settings.save(uid,id,input),pause:settings.describe(uid,id)};};
+      bound.pause=(value,minutes,reason)=>{ensureOwner(value);if(Number(minutes)===0)settings.resume(uid,id);else settings.pause(uid,id,minutes,reason);return {pause:settings.describe(uid,id)};};
+      bound.exportJSON=value=>{ensureOwner(value);return {format:'alsmanu-replies-json',version:1,createdAt:new Date().toISOString(),sourceNumberId:id,replies:store.read(uid,id),settings:{general:settings.get(uid,id),typing:bound.typing(uid)},notice:'الوسائط المحلية ليست مرفقة بهذا الملف'};};
+      bound.previewMatch=(value,input={})=>{
+        ensureOwner(value);const config=settings.get(uid,id),now=new Date(),db={};
+        db[`greply_${uid}_${now.toDateString()}`]=settings.replyCount(uid,id);
+        const result=previewReplyMatch({replies:store.read(uid,id),db,uid,text:input.text,kind:input.kind,chat:input.chat,sender:input.sender,fromMe:input.fromMe===true,known:input.known===true,paused:settings.isPaused(uid,id),globalLimit:Number(config.dailyGlobalLimit)||0,now});
+        return {...result,notice:result.notice+' عدادات الردود الفردية غير متصلة بالمحرك بعد.'};
       };
       return Object.freeze(bound);
     },

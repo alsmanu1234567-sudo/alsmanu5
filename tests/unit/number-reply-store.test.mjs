@@ -85,3 +85,17 @@ test('typing settings are independent for each number and retain unrelated accou
   assert.deepEqual(a.typing('101'),{enabled:true,preDelaySeconds:2,typingSeconds:3});assert.equal(b.typing('101').enabled,false);assert.equal(account.autoReplyTyping.preDelaySeconds,9);
  }finally{x.cleanup()}
 });
+test('scoped media refuses symbolic-link files and number directories',async()=>{
+ const x=setup(),before=process.cwd(),work=fs.mkdtempSync(path.join(os.tmpdir(),'reply-media-links-'));
+ try {
+  process.chdir(work);const {readImageRef,userMediaDir}=await import('../../services/reply-media.mjs');
+  const a=x.service.forNumber('101','num_A'),b=x.service.forNumber('101','num_B');
+  const image=await b.upload('101',{name:'b.png',buffer:Buffer.from('private-B'),type:'image',mime:'image/png'});
+  await a.upload('101',{name:'a.png',buffer:Buffer.from('A'),type:'image',mime:'image/png'});
+  const rootA=userMediaDir('101','num_A'),symlink=path.join(rootA,'link.png');fs.symlinkSync(image.replyContent.slice(6),symlink);
+  await assert.rejects(readImageRef('101','local:'+symlink,'num_A'));
+  fs.rmSync(rootA,{recursive:true});fs.symlinkSync(userMediaDir('101','num_B'),rootA,'dir');
+  await assert.rejects(readImageRef('101','local:'+path.join(rootA,'something.png'),'num_A'),/غير آمن/);
+  await assert.rejects(a.upload('101',{name:'x.png',buffer:Buffer.from('x'),type:'image',mime:'image/png'}),/غير آمن/);
+ }finally{process.chdir(before);x.cleanup();fs.rmSync(work,{recursive:true,force:true})}
+});

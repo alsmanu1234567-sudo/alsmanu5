@@ -1,3 +1,4 @@
+import {registerNumberReplyRoutes} from '../services/number-reply-routes.mjs';
 import {importNewOwnedSession} from '../services/safe-session-import.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
@@ -109,7 +110,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { chatNumberResolver, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
+export function registerWebApp(app, { chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
       const e=Error('عزل أرقام الشات غير جاهز؛ لم تُستخدم جلسة أخرى');e.status=503;throw e;
@@ -662,6 +663,7 @@ export function registerWebApp(app, { chatNumberResolver, scheduleService, reply
     req.on('end',()=>{if(tooLarge)return res.status(413).json({error:'الملف أكبر من 40 ميغابايت'});req.body=Buffer.concat(chunks,total);next();});
     req.on('error',next);
   };
+  registerNumberReplyRoutes(app,{guard,parseJson,parseReplyUpload,numberReplyService,numberResolver:chatNumberResolver});
   app.post('/api/replies/upload', parseReplyUpload, parseJson, guard(async (uid, req) => {
     if (Buffer.isBuffer(req.body)) {
       let name='file'; try { name=decodeURIComponent(String(req.headers['x-reply-media-name']||'file')); } catch {}

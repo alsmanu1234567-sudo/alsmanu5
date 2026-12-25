@@ -335785,6 +335785,8 @@ try {
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
   const { registerWebApp } = await import("./webapp.mjs");
   const { createAutoReplyWebService } = await import("./auto-reply-web.mjs");
+  const { createNumberReplyStore } = await import("../services/number-reply-store.mjs");
+  const { createNumberReplyWebService } = await import("../services/number-reply-web-service.mjs");
   const { createScheduleWebService } = await import("../services/schedule-web.mjs");
   const { createAiWebService } = await import("./ai-web.mjs");
   const { createMyMsgsWebService } = await import("./my-msgs-web.mjs");
@@ -335820,7 +335822,10 @@ try {
     await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
     return result;
   };
-  registerWebApp(app, { chatNumberResolver:createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions}), replyBackupSend: async (uid, data) => {
+  const _replyNumberResolver=createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions});
+  const _numberReplyStore=createNumberReplyStore({root:__botRootJoin(BOT_DATA_DIR,"number-replies"),numberResolver:_replyNumberResolver});
+  const _numberReplyWebService=createNumberReplyWebService({store:_numberReplyStore,numberResolver:_replyNumberResolver,inMemoryDB,getUserNumbers,updateNumber,getUser,saveUser});
+  registerWebApp(app, { chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService, replyBackupSend: async (uid, data) => {
     if (!botRef) throw Error('تيليجرام غير متصل حالياً');
     await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
   }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {

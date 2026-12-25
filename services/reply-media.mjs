@@ -8,6 +8,7 @@
  */
 import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
+import {lstatSync,mkdirSync} from 'node:fs';
 
 /** جذر مجلد وسائط الردود — يُحسب عند الطلب حتى لا يتأثر بتغيّر مجلد العمل. */
 export function replyMediaRoot() {
@@ -38,6 +39,19 @@ export function userMediaDir(uid, sourceNumberId = null) {
   return path.join(root,'numbers',sourceNumberId);
 }
 
+// Scoped uploads use a dedicated flat directory. Reject symbolic-link
+// directories instead of allowing one number's path to point at another.
+export function ensureNumberMediaDir(uid,sourceNumberId,{create=false}={}) {
+  const root=userMediaDir(uid,sourceNumberId);
+  const data=path.resolve('data');
+  for(const dir of [data,replyMediaRoot(),userMediaDir(uid),path.join(userMediaDir(uid),'numbers'),root]) {
+    if(create)try{mkdirSync(dir,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
+    let st;try{st=lstatSync(dir);}catch(e){if(!create && e.code==='ENOENT')return null;throw e;}
+    if(st.isSymbolicLink() || !st.isDirectory())throw Error('مسار وسائط الرقم غير آمن');
+  }
+  return root;
+}
+
 export function imageMime(filePath) {
   return MIME_BY_EXT[path.extname(String(filePath || '')).toLowerCase()] || '';
 }
@@ -56,7 +70,7 @@ export function normalizeImageRef(uid, ref, sourceNumberId = null) {
   if (!isLocalRef(raw)) throw new Error('اختر الصورة من المعرض (زر «إضافة صورة»)');
   const full = path.resolve(raw.slice(6));
   const root = userMediaDir(uid,sourceNumberId);
-  if (full !== root && !full.startsWith(root + path.sep)) {
+  if ((sourceNumberId!==null && path.dirname(full)!==root) || (full !== root && !full.startsWith(root + path.sep))) {
     throw new Error('الصورة لا تخص حسابك؛ أعد اختيارها من المعرض');
   }
   if (!imageMime(full)) throw new Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP');
@@ -68,6 +82,16 @@ export async function readImageRef(uid, ref, sourceNumberId = null) {
   const normalized = normalizeImageRef(uid, ref,sourceNumberId);
   if (!normalized) return null;
   const full = normalized.slice(6);
+  if(sourceNumberId!==null) {
+    if(!ensureNumberMediaDir(uid,sourceNumberId))return null;
+    const {open}=await import('node:fs/promises');const {constants}=await import('node:fs');let fd;
+    try {
+      fd=await open(full,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+      const info=await fd.stat();if(!info.isFile())throw Error('الصورة ليست ملفاً صالحاً');
+      if(info.size>MAX_IMAGE_BYTES)throw Error('حجم الصورة أكبر من 40 ميغابايت');
+      const buffer=await fd.readFile();return {buffer,mimetype:imageMime(full)||'image/jpeg',size:buffer.length,path:full};
+    } catch(e){if(e.code==='ENOENT')return null;throw e;}finally{if(fd)await fd.close();}
+  }
   const info = await stat(full).catch(() => null);
   if (!info || !info.isFile()) return null;
   if (info.size > MAX_IMAGE_BYTES) throw new Error('حجم الصورة أكبر من 40 ميغابايت');
@@ -95,7 +119,8 @@ async function openPlayablePreview(uid, ref, allowed, sourceNumberId) {
   const raw=String(ref||'').trim();
   if(!raw.startsWith('local:')) throw new Error('مرجع الفيديو غير صالح');
   const full=path.resolve(raw.slice(6)),root=userMediaDir(uid,sourceNumberId);
-  if(!full.startsWith(root+path.sep)) throw new Error('الفيديو لا يخص حسابك');
+  if(!full.startsWith(root+path.sep) || (sourceNumberId!==null && path.dirname(full)!==root)) throw new Error('الفيديو لا يخص حسابك');
+  if(sourceNumberId!==null && !ensureNumberMediaDir(uid,sourceNumberId))throw Error('ملف الوسائط غير موجود');
   const mimetype=allowed[path.extname(full).toLowerCase()];
   if(!mimetype) throw new Error('صيغة معاينة الفيديو غير مدعومة');
   const {realpath,open}=await import('node:fs/promises');
