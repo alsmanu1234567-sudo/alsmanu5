@@ -187,6 +187,8 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   const siteWeb = () => {if(!siteGenService)throw Error('الأداة غير جاهزة');return siteGenService;};
   app.get('/sitegen-web.js',(_req,res)=>{ servePublicJs(res, 'sitegen-web.js'); });
   app.get('/settings-web.js',(_req,res)=>{ servePublicJs(res, 'settings-web.js'); });
+  app.get('/theme.js',(_req,res)=>{ servePublicJs(res, 'theme.js'); });
+  app.get('/theme.css',(_req,res)=>{ res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/theme.css', import.meta.url)))); });
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
   app.post('/api/sitegen/start',parseJson,guard(async(uid,req)=>siteWeb().start(uid,req.body||{})));
   app.post('/api/sitegen/stop',parseJson,guard(async(uid,req)=>siteWeb().stop(uid,req.body?.code)));
@@ -2042,6 +2044,8 @@ const HTML_PAGE = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#171331">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/theme.css">
 <title>لوحة البوت</title>
 <script>window.__TG_READY__=0;</script>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
