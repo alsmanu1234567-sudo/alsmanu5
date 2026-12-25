@@ -3227,9 +3227,9 @@ function renderGroups(v){
   const connectedCount = all.filter(isConnected).length;
   const attentionCount = all.length - connectedCount;
   let html = '<div class="gg-shell">' +
-    '<section class="gg-hero"><div class="gg-hero-content"><div><div class="gg-eyebrow">مساحة مجموعاتك</div><h2>كل مجموعاتك، في مكان واحد</h2><p>تابع مجموعاتك وأدر محادثاتها وحمايتها بسهولة.</p></div>' +
-    '<span class="gg-connection"><i class="dot '+(ST.waConnected?'on':'off')+'"></i>'+(ST.waConnected?'متصل الآن':'غير متصل')+'</span></div>' +
-    '<div class="gg-stats"><div class="gg-stat"><b>'+all.length+'</b><span>إجمالي المجموعات</span></div><div class="gg-stat"><b>'+connectedCount+'</b><span>اتصال جاهز</span></div><div class="gg-stat"><b>'+attentionCount+'</b><span>تحتاج انتباهاً</span></div></div></section>' +
+    '<section class="gg-hero gg-hero-compact" aria-label="ملخص المجموعات">' +
+    '<div class="gg-compact-title"><span aria-hidden="true">👥</span><strong>مجموعاتك</strong><span class="gg-total" aria-label="إجمالي المجموعات">'+all.length+'</span></div>' +
+    '<div class="gg-compact-info"><span class="gg-connection"><i class="dot '+(ST.waConnected?'on':'off')+'"></i>'+(ST.waConnected?'متصل':'غير متصل')+'</span><span><b>'+connectedCount+'</b> جاهزة</span><span><b>'+attentionCount+'</b> تنبيه</span></div></section>' +
     // ── [v8.98.7] 👥➕ زر «إضافة برابط» — لم يكن موجوداً إطلاقاً.
     //    كان المصدر الوحيد للمجموعات هو «تحديث من واتساب» (التي أنت عضو فيها).
     '<div class="gg-toolbar"><div class="gg-actions-main"><button class="gg-pill primary" data-refresh-groups><b>↻</b> تحديث من واتساب</button>' +

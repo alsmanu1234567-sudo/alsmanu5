@@ -10,6 +10,9 @@ function setup(){
  ${render}\n${invitation}\nrender();`);
  return {w,d:w.document,close:()=>w.close()};
 }
+test('compact group summary keeps counts and connection state',()=>{
+ const h=setup();try{const {w,d}=h;const bar=d.querySelector('.gg-hero-compact');assert.ok(bar);assert.match(bar.textContent,/مجموعاتك/);assert.match(bar.textContent,/2/);assert.match(bar.textContent,/1 جاهزة/);assert.match(bar.textContent,/1 تنبيه/);assert.match(bar.textContent,/متصل/);assert.equal(bar.querySelector('h2'),null);w.ST.waConnected=false;w.render();assert.match(d.querySelector('.gg-hero-compact').textContent,/غير متصل/);assert.match(d.querySelector('.gg-hero-compact').textContent,/0 جاهزة/)}finally{h.close()}
+});
 test('group cards normalize phones, show zero members, and expand accessibly without affecting pin',async()=>{
  const h=setup();try{const {w,d}=h,c=d.querySelector('[data-card="1@g.us"]');assert.ok(c);
   assert.equal(c.querySelector('.gc-name').textContent,'مجموعة <الاختبار>');assert.match(c.querySelector('.gc-count').textContent,/0/);assert.equal(c.querySelector('.gc-phone').textContent,'+249912345678');assert.match(c.querySelector('.gc-status').textContent,/جاهزة/);
