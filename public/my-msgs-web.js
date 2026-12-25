@@ -1,4 +1,4 @@
-/* واجهة قسم «رسائلي» — إعدادات الأوامر لكل رقم، بلا نسخ بالتفاعل أو حالات */
+/* واجهة «رسائلي» وإعدادات الأوامر والنسخ بالتفاعل لكل رقم. */
 (function () {
   'use strict';
   if (window.MyMsgsUI) return;
@@ -62,6 +62,7 @@
     const features = data.features || [];
     root.innerHTML = `<style>
       .mm{display:grid;gap:14px;padding-bottom:35px}.mm-hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#1e5472,#4e3e91);color:#fff;display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.mm-hero h2{margin:0 0 6px}.mm-card{border:1px solid #8884;border-radius:16px;padding:16px;background:var(--card,transparent)}.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.mm label{display:block;margin:8px 0 4px;font-size:12px}.mm input:not([type=checkbox]),.mm textarea,.mm select{box-sizing:border-box;width:100%;border:1px solid #8887;border-radius:9px;padding:9px;background:transparent;color:inherit;font:inherit}.mm textarea{min-height:65px}.mm button{border:0;border-radius:9px;background:#6754bc;color:white;padding:9px 12px;cursor:pointer;font:inherit}.mm button.alt{background:#817b9a}.mm .mut{font-size:12px;opacity:.76;line-height:1.7}.mm .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.mm details{border-top:1px solid #8884;padding-top:10px;margin-top:10px}.mm summary{cursor:pointer}.mm-save{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+      .mm-picker{display:grid;gap:6px;min-width:0}.mm-picker button.mm-pick-open{background:var(--card2,#272341);border:1px solid var(--line,#40395d);color:var(--txt,#fff);text-align:right;width:100%;min-height:44px}.mm-picker-box{border:1px solid var(--line,#40395d);background:var(--card,#1d1a38);border-radius:10px;padding:8px}.mm-picker-box[hidden]{display:none}.mm-picker .mm-picker-search{max-width:100%;background:var(--card2,#272341)}.mm-picker-list{max-height:220px;overflow:auto;display:grid;gap:5px;margin-top:8px}.mm-picker-list button{background:var(--card2,#272341);color:var(--txt,#fff);border:1px solid var(--line,#40395d);text-align:right;min-height:42px;overflow-wrap:anywhere}.mm-picker-list button:hover,.mm-picker-list button[aria-pressed=true]{border-color:var(--acc,#b8a1ff)}.mm-picker-state{font-size:12px;color:var(--mut,#b6aecf);line-height:1.6}.mm-selected{font-size:12px;color:var(--mut,#b6aecf)}
       .mm > .mm-card:has(#mm-number-info){border:0;padding:0;background:transparent}
       .mm-grid{grid-template-columns:1fr!important;gap:8px}.mm-collapsed-card{padding:0!important;overflow:hidden}
       .mm-feature>summary{padding:14px 15px;cursor:pointer;list-style:none;font-weight:750;display:flex;align-items:center;color:var(--txt)}
@@ -82,8 +83,7 @@
         <label><input type="checkbox" id="mm-rc-enabled" ${data.reactCopy?.enabled ? 'checked' : ''}> تفعيل الميزة</label>
         <div class="mm-grid" style="margin-top:10px">
           <div><label>الإيموجي</label><input id="mm-rc-emoji" value="${esc(data.reactCopy?.emoji || '📌')}" maxlength="24" dir="auto" placeholder="📌"></div>
-          <div><label>مجموعة المصدر (مراقبة)</label><input id="mm-rc-from" value="${esc(data.reactCopy?.from || '')}" placeholder="…@g.us" dir="ltr"></div>
-          <div><label>مجموعة الهدف (إرسال)</label><input id="mm-rc-to" value="${esc(data.reactCopy?.to || '')}" placeholder="…@g.us" dir="ltr"></div>
+          ${['from','to'].map(key=>`<div class="mm-picker"><label>${key==='from'?'مجموعة المصدر (مراقبة)':'مجموعة الهدف (إرسال)'}</label><input type="hidden" id="mm-rc-${key}" value="${esc(data.reactCopy?.[key] || '')}"><span class="mm-selected" id="mm-rc-${key}-selected">${data.reactCopy?.[key]?'✓ مجموعة محفوظة':'لم تختر مجموعة'}</span><button class="mm-pick-open" type="button" id="mm-rc-${key}-pick" aria-expanded="false" aria-controls="mm-rc-${key}-box">👥 اختر مجموعة</button><div class="mm-picker-box" id="mm-rc-${key}-box" hidden><input class="mm-picker-search" type="search" id="mm-rc-${key}-search" placeholder="ابحث باسم المجموعة" aria-label="بحث في المجموعات"><div class="mm-picker-state" id="mm-rc-${key}-status" role="status"></div><div class="mm-picker-list" id="mm-rc-${key}-list"></div></div></div>`).join('')}
         </div>
         <div style="margin-top:10px;display:grid;gap:6px">
           <label><input type="checkbox" id="mm-rc-all" ${data.reactCopy?.allSenders ? 'checked' : ''}> كل المرسلين (وليس صاحب الرقم فقط)</label>
@@ -92,7 +92,7 @@
         </div>
         <div class="row"><button id="mm-rc-save" type="button">💾 حفظ إعدادات النسخ</button><button class="alt" id="mm-rc-diag" type="button">🔍 تشخيص</button></div>
         <p id="mm-rc-state" class="mut"></p>
-        <details><summary>❓ كيف أعرف معرّف المجموعة؟</summary><p class="mut">انسخه من قسم «المجموعات» أو من رابط الدعوة. الصيغة تنتهي بـ <code dir="ltr">@g.us</code>.</p></details>
+        <p class="mut">اختر المجموعتين من قائمة الرقم المحدد، ثم اضغط حفظ.</p>
       </section>` : ''}
       ${phone ? `<section class="mm-card"><h3>🛡️ حماية البيانات من الحذف</h3>
         <p class="mut">يأخذ البوت نسخة كاملة (مضغوطة) من القنوات والردود وصورها كل 30 دقيقة ويحفظها في مجلد مستقل، ويمكنك الاستعادة بضغطة إن حُذف شيء بعد إعادة التشغيل.</p>
@@ -165,6 +165,38 @@
     // ملاحظة السطر الأول في هذا الملف كان: «… بلا نسخ بالتفاعل أو حالات» —
     // أي أن الميزة أُزيلت عمداً من الواجهة بينما بقيت كاملة في الباك إند
     // (`/api/my-msgs/react-copy` + محرّك attachReactCopy). هذا سبب «وين راحت».
+    // The picker fetches only on request and keeps the original group IDs for the existing API.
+    for (const key of ['from','to']) {
+      const button=el(`mm-rc-${key}-pick`), box=el(`mm-rc-${key}-box`), list=el(`mm-rc-${key}-list`), status=el(`mm-rc-${key}-status`), search=el(`mm-rc-${key}-search`), field=el(`mm-rc-${key}`), selected=el(`mm-rc-${key}-selected`);
+      if(!button||!box||!list||!status||!search||!field||!selected)continue;
+      let groups=[];
+      const showList=()=>{
+        const query=search.value.trim().toLocaleLowerCase();
+        const visible=groups.filter(g=>String(g.subject||'').toLocaleLowerCase().includes(query));
+        list.innerHTML=visible.map(g=>`<button type="button" data-group-id="${esc(g.id)}" aria-pressed="${field.value===g.id}">${g.pinned?'⭐ ':''}${esc(g.subject||'مجموعة')}</button>`).join('');
+        if(groups.length&&!visible.length)list.textContent='لا توجد نتائج مطابقة.';
+        list.querySelectorAll('[data-group-id]').forEach(item=>item.addEventListener('click',()=>{
+          const group=groups.find(g=>g.id===item.dataset.groupId);if(!group)return;
+          field.value=group.id;selected.textContent='✓ '+group.subject;box.hidden=true;button.setAttribute('aria-expanded','false');button.focus();
+        }));
+      };
+      search.addEventListener('input',showList);
+      button.addEventListener('click',async()=>{
+        if(!box.hidden){box.hidden=true;button.setAttribute('aria-expanded','false');return;}
+        box.hidden=false;button.setAttribute('aria-expanded','true');status.textContent='⏳ جارٍ جلب مجموعات الرقم…';list.innerHTML='';search.value='';
+        const requestPhone=phone, requestRoot=root;button.disabled=true;
+        try{
+          const out=await api('/api/my-msgs/groups?phone='+encodeURIComponent(requestPhone));
+          if(phone!==requestPhone||root!==requestRoot||!button.isConnected)return;
+          if(out.scoped!==true || out.phone!==requestPhone)throw Error('حدّث البوت وأعد تشغيله لتفعيل اختيار مجموعات الرقم');
+          groups=Array.isArray(out.groups)?out.groups.filter(g=>g&&typeof g.id==='string'&&/@g\.us$/.test(g.id)).map(g=>({id:g.id,subject:String(g.subject||g.name||'مجموعة'),pinned:!!g.pinned})):[];
+          const match=groups.find(g=>g.id===field.value);if(match)selected.textContent='✓ '+match.subject;
+          status.textContent=out.warning || (groups.length?'اختر مجموعة من القائمة.':'لا توجد مجموعات لهذا الرقم حالياً. تأكد من اتصاله وحاول مجدداً.');
+          showList();
+        }catch(error){if(phone===requestPhone&&root===requestRoot&&button.isConnected)status.textContent='تعذّر جلب المجموعات: '+error.message+'؛ اضغط الزر مجدداً للمحاولة.';}
+        finally{button.disabled=false;}
+      });
+    }
     el('mm-rc-save')?.addEventListener('click', async () => {
       const st = el('mm-rc-state'); const b = el('mm-rc-save');
       b.disabled = true; st.textContent = '⏳ جارٍ الحفظ…';

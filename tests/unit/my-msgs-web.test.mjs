@@ -30,3 +30,15 @@ test('aiImage: ينتظر bytes من Meta ويرسل الوجهة نفسها و�
  const fakeBytesOnly=createMyMsgsWebService({getUser:u=>users[u],inMemoryDB:{sessions:new Map()},metaAiImage:async()=>({bytes:99})});
  await assert.rejects(()=>fakeBytesOnly.aiImage('a','111111111',{prompt:'x'}),/bytes صورة فعلية/);
 });
+
+test('group picker fetches only the selected owned number and scopes offline fallback',async()=>{
+ const users={a:{telegramId:'a',whatsappNumbers:[{number:'111111111'},{number:'222222222'}]}};
+ let selected=[],saved=[];
+ const svc=createMyMsgsWebService({getUser:u=>users[u],inMemoryDB:{sessions:new Map(),groupsCache:new Map([['a',[{id:'wrong@g.us',subject:'unscoped'}]]])},
+  resolveGroupSock:(uid,phone)=>{selected.push([uid,phone]);return phone==='111111111'?{groupFetchAllParticipating:async()=>({'111@g.us':{id:'111@g.us',subject:'one'},'bad@s.whatsapp.net':{id:'bad@s.whatsapp.net'}})}:null},
+  getSavedGroups:(uid,phone)=>{saved.push([uid,phone]);return [{id:'222@g.us',name:'two'}]}});
+ const one=await svc.groups('a','111111111');assert.deepEqual(one.groups.map(x=>x.id),['111@g.us']);assert.equal(one.fetched,true);
+ const two=await svc.groups('a','222222222');assert.deepEqual(two.groups.map(x=>x.id),['222@g.us']);assert.equal(two.fetched,false);assert.match(two.warning,/غير متصل/);
+ assert.deepEqual(selected,[['a','111111111'],['a','222222222']]);assert.deepEqual(saved,[['a','222222222']]);
+ await assert.rejects(()=>svc.groups('a','333333333'),/غير مرتبط/);await assert.rejects(()=>svc.groups('a',''),/غير مرتبط/);
+});

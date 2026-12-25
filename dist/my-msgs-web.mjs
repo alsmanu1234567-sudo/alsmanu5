@@ -3,7 +3,7 @@ import {COMMAND_CONTROL_FEATURES,getMyMsgsSettingsForNumber,saveMyMsgsSettingsFo
 import {sortGroups} from './lib/group-sort.mjs';
 import {listPins} from './lib/group-pins.mjs';
 import {invalidateReactCopySettings,getRecentReactions,viewOnceCacheStats,persistentStoreStats,lastViewOnceMethod} from './react-copy.mjs';
-export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null,startPairingSession=null,resolveSock=null,getContacts=null}){
+export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null,startPairingSession=null,resolveSock=null,getContacts=null,resolveGroupSock=null,getSavedGroups=null}){
  const user=u=>getUser(String(u));
  async function aiImage(uid,phone,input={}){
   const number=String(phone||'').trim();
@@ -28,18 +28,22 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
  async function pairing(uid,phone){const number=String(phone||'').replace(/\D/g,'');if(number.length<7||number.length>15)throw Error('أدخل رقم الهاتف مع رمز الدولة');if(typeof startPairingSession!=='function')throw Error('مسار جلسة الربط الموحد غير متاح لهذا الحساب');const result=await startPairingSession(String(uid),String(uid),number);return result&&typeof result==='object'?result:{ok:true,state:'starting',platform:'android',phone:'+'+number,sessKey:String(uid)+'_'+number}} function reactCopy(uid,phone,input){const s=settings(uid,phone);const okJid=v=>!v||/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(v);const from=String(input.from||'').trim()||null,to=String(input.to||'').trim()||null;if(!okJid(from)||!okJid(to))throw Error('معرف المجموعة غير صالح');if(from&&to&&from===to)throw Error('لا يمكن أن تكون مجموعة المصدر هي نفسها الهدف');const rawEmoji=String(input.emoji||'').trim().slice(0,24);const emoji=rawEmoji;/* [RC-UI v8.22.0] ما تكتبه يُحفظ كما هو؛ الفراغ = 📌 وقت التشغيل فقط */if(input.enabled&&!to)throw Error('حدد مجموعة الهدف أولاً');save(uid,phone,{reactCopyEnabled:!!input.enabled,reactCopyEmoji:emoji,reactCopyFrom:from,reactCopyTo:to,reactCopyViewOnce:input.viewOnce===true,reactCopyAllSenders:!!input.allSenders,reactCopyDeleteOriginal:input.deleteOriginal===true});try{invalidateReactCopySettings(uid)}catch{}return {ok:true,emoji}}
  function reactCopyDiag(uid,phone){const s=settings(uid,phone);return {from:s.reactCopyFrom||'',to:s.reactCopyTo||'',emoji:s.reactCopyEmoji??'📌',allSenders:!!s.reactCopyAllSenders,viewOnce:s.reactCopyViewOnce===true,deleteOriginal:!!s.reactCopyDeleteOriginal,recent:getRecentReactions(5),viewOnceCache:viewOnceCacheStats(),store:persistentStoreStats(uid),lastMethod:lastViewOnceMethod()}}
  async function groups(uid,phone){
-  const u=user(uid);
-  if(phone&&(!Array.isArray(u.whatsappNumbers)||!u.whatsappNumbers.some(n=>n.number===phone)))throw Error('الرقم غير مرتبط بحسابك');
-  const scope=inMemoryDB, sess=scope?.sessions?.get?.(String(uid));
-  const sock=sess?.sock||(sess&&typeof sess.sendMessage==='function'?sess:null);
-  let list=Array.isArray(scope?.groupsCache?.get?.(String(uid)))?scope.groupsCache.get(String(uid)):[];
-  let fetched=false;
+  const number=String(phone||'').trim();
+  settings(uid,number); // ownership is mandatory; never use a different number's session/cache
+  let sock=null,list=[],fetched=false,error='';
+  try{if(typeof resolveGroupSock==='function')sock=await resolveGroupSock(String(uid),number);}catch{}
   if(sock?.groupFetchAllParticipating){
-    try{const c=await sock.groupFetchAllParticipating();const arr=c?Object.values(c):[];if(arr.length){list=arr;fetched=true;try{scope?.groupsCache?.set?.(String(uid),arr)}catch{}}}catch{}
+    try{const found=await sock.groupFetchAllParticipating();list=found?Object.values(found):[];fetched=true;}
+    catch{error='تعذّر جلب المجموعات من واتساب؛ المعروض مجموعات محفوظة لهذا الرقم فقط.';}
+  } else error='الرقم غير متصل؛ المعروض مجموعات محفوظة لهذا الرقم فقط.';
+  if(!fetched && typeof getSavedGroups==='function'){
+    const saved=await getSavedGroups(String(uid),number);
+    if(Array.isArray(saved))list=saved;
   }
   const pins=new Set(listPins(uid).map(String));
-  const sorted=sortGroups(Array.isArray(list)?list:[],pins);
-  return {groups:sorted.map(g=>({id:String(g.id||g.jid||''),subject:String(g.subject||g.name||g.title||g.id||''),size:Number(g.size||(Array.isArray(g.participants)?g.participants.length:0)||0),pinned:pins.has(String(g.id||g.jid||''))})).filter(g=>g.id),total:sorted.length,online:Boolean(sock),fetched};
+  const valid=list.filter(g=>/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(String(g.id||g.jid||'')));
+  const sorted=sortGroups(valid,pins);
+  return {groups:sorted.map(g=>({id:String(g.id||g.jid),subject:String(g.subject||g.name||g.title||g.id),size:Number(g.size||g.members||(Array.isArray(g.participants)?g.participants.length:0)||0),pinned:pins.has(String(g.id||g.jid))})),total:sorted.length,online:Boolean(sock),fetched,warning:error,scoped:true,phone:number};
  }
  // ═══ [NUMBER-INFO v8.67.0] معلومات الرقم + ربط تروكولر ═══
  // كل الدوال تفشل بصوت عالٍ برسالة عربية، ولا تُرجع بيانات وهمية.

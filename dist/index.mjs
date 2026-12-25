@@ -336026,6 +336026,13 @@ try {
     }}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
       // [NUMBER-INFO v8.67.0] سوكت حيّ لرقم القسم + جهات الاتصال المحفوظة
       resolveSock:(uid,phone)=>{try{const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});const sock=found?.sock||_waSockMod.unwrapSock(found?.value);if(sock)return sock;const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const s2=live(String(uid));if(s2)return s2;}}catch{}return null;},
+      resolveGroupSock:(uid,phone)=>{
+        const direct=_fwModRef?.sockForNumber?.(uid,phone);if(direct)return direct;
+        const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});
+        const sock=found?.sock,expected=String(phone||'').replace(/\D/g,''),actual=String(_mmMod.resolveMyMsgsSocketNumber(getUser(String(uid)),sock)||'').replace(/\D/g,'');
+        return expected&&actual===expected&&!['closed','closing'].includes(_waSockMod.socketState(sock))?sock:null;
+      },
+      getSavedGroups:(uid,phone)=>{const n=String(phone||'').replace(/\D/g,'');return (_fwModRef?.userGroups?.(uid,phone)||[]).filter(g=>n&&String(g.phoneNumber||'').replace(/\D/g,'')===n);},
       getContacts:(uid)=>{try{return inMemoryDB.contacts?.get?.(String(uid))||getContacts?.(String(uid))||[];}catch{return [];}}}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)

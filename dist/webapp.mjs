@@ -2061,7 +2061,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/schedule-web.js?v=20261215b" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/number-info-web.js?v=compact1"></script>
-<script defer src="/my-msgs-web.js?v=compact1" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/my-msgs-web.js?v=picker1" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
 <script defer src="/auto-join-web.js?v=8.100.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
