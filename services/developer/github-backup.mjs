@@ -45,7 +45,7 @@ const encodePath = (path) => path.split("/").map(encodeURIComponent).join("/");
  * رفع النسخة إلى GitHub (PUT contents).
  * @returns {{repo:string,path:string,sha:string,bytes:number,url:string}}
  */
-export async function pushBackup({ github, repo, path, branch, snapshot, message } = {}) {
+export async function pushBackup({ github, repo, path, branch, snapshot, message, overwrite = true } = {}) {
   if (!github || typeof github.fetch !== "function") throw Error("GitHub غير متاح: أضف التوكن أولاً");
   const fullRepo = validRepo(repo);
   const target = validBackupPath(path);
@@ -61,7 +61,7 @@ export async function pushBackup({ github, repo, path, branch, snapshot, message
     metadata = await github.fetch(`/repos/${fullRepo}`);
     if (metadata?.private !== true) throw Error('النسخة تحتوي بيانات المستخدمين ومرفقاتهم؛ اختر مستودع GitHub خاصاً');
     if (bytes > MAX_COMPLETE_BACKUP_BYTES) throw Error('النسخة تتجاوز الحد 128MB');
-    if (bytes > MAX_GITHUB_BYTES) return pushChunked({github,repo:fullRepo,target,branch:ref,content,message,metadata});
+    if (bytes > MAX_GITHUB_BYTES) return pushChunked({github,repo:fullRepo,target,branch:ref,content,message,metadata,overwrite});
   } else if (bytes > MAX_GITHUB_BYTES || bytes > MAX_SNAPSHOT_BYTES * 4) {
     throw Error(`النسخة كبيرة (${Math.round(bytes / 1024)}KB) — قلّل الأقسام أو أزل بعض المستخدمين ثم أعد المحاولة`);
   }
@@ -70,8 +70,13 @@ export async function pushBackup({ github, repo, path, branch, snapshot, message
   let sha = "";
   try {
     const existing = await github.fetch(`/repos/${fullRepo}/contents/${encodePath(target)}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
-    if (existing && !Array.isArray(existing) && existing.sha) sha = existing.sha;
-  } catch { }
+    if (existing && !Array.isArray(existing) && existing.sha) {
+      if (!overwrite) throw Error('يوجد ملف بهذا الاسم؛ اختر اسماً جديداً حفاظاً على النسخة الموجودة');
+      sha = existing.sha;
+    }
+  } catch (error) {
+    if (!overwrite && !/not found|404/i.test(String(error?.message || ''))) throw error;
+  }
 
   const body = {
     message: String(message || `Backup user settings (${new Date().toISOString().slice(0, 16).replace("T", " ")})`).slice(0, 200),

@@ -18,6 +18,9 @@ export function createBackupService({
   saveUser = () => { },
   getReplies = () => [],
   setReplies = () => { },
+  getNumberReplyProfiles = () => [],
+  restoreNumberReplyProfiles = () => ({replies:0,skipped:[]}),
+  resolveNumberReplyId = () => null,
   guardExport = () => ({}),
   guardImport = () => ({ applied: 0 }),
   guardUsers = () => [],
@@ -45,6 +48,7 @@ export function createBackupService({
     userIds: userIds(),
     getUser,
     getReplies,
+    getNumberReplyProfiles,
     getGuard: guardExport,
     getForwarding,
     getAutoJoin,
@@ -84,8 +88,8 @@ export function createBackupService({
     restore(_uid, { snapshot, areas, mode = "merge", onlyExistingUsers = true } = {}) {
       const check = validateSnapshot(snapshot);
       if (!check.ok) throw Error(check.errors.join(" · "));
-      const report = restoreSnapshot(hydrateBackupMedia(check.snapshot), {
-        getUser, saveUser, getReplies, setReplies,
+      const report = restoreSnapshot(hydrateBackupMedia(check.snapshot,{resolveNumberId:resolveNumberReplyId}), {
+        getUser, saveUser, getReplies, setReplies, restoreNumberReplyProfiles,
         importGuard: guardImport,
         importForwarding,
         saveAutoJoin,
@@ -152,11 +156,11 @@ export function createBackupService({
     },
 
     /** رفع نسخة إلى المستودع المختار */
-    async githubPush(_uid, { repo, path, branch, areas, message } = {}) {
+    async githubPush(_uid, { repo, path, branch, areas, message, overwrite = true } = {}) {
       const snapshot = completeSnapshotFor(areas);
       const check = validateSnapshot(snapshot);
       if (!check.ok) throw Error(check.errors.join(" · "));
-      const result = await pushBackup({ github, repo: validRepo(repo), path, branch, snapshot, message });
+      const result = await pushBackup({ github, repo: validRepo(repo), path, branch, snapshot, message, overwrite });
       return { ...result, counts: check.counts, areas: check.areas, media: snapshot.mediaSummary };
     },
 
@@ -164,8 +168,8 @@ export function createBackupService({
     async githubPull(_uid, { repo, path, branch, mode = "merge", areas, restore = true } = {}) {
       const pulled = await pullBackup({ github, repo, path, branch });
       if (!restore) return { ...pulled, restored: null };
-      const report = restoreSnapshot(hydrateBackupMedia(pulled.snapshot), {
-        getUser, saveUser, getReplies, setReplies,
+      const report = restoreSnapshot(hydrateBackupMedia(pulled.snapshot,{resolveNumberId:resolveNumberReplyId}), {
+        getUser, saveUser, getReplies, setReplies, restoreNumberReplyProfiles,
         importGuard: guardImport,
         importForwarding,
         saveAutoJoin,

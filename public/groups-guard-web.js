@@ -1326,7 +1326,7 @@
               <h3>تصدير الجلسة</h3>
               <div class="mut">ملف ZIP يحتوي مفاتيح الجلسة. اعتبره كلمة مرور: من يملكه يستطيع استخدام الرقم.</div>
               <select class="gg-sel" id="ssKey"><option value="">جارٍ قراءة الجلسات…</option></select>
-              <div class="gg-actions"><button class="gg-btn ok" id="ssExport">⬇️ تنزيل ملف الجلسة</button></div>
+              <div class="gg-actions"><button class="gg-btn ok" id="ssExport">⬇️ تنزيل ملف الجلسة</button><button class="gg-btn dng" id="ssDelete">🗑️ حذف الجلسة المحددة</button></div>
               <div class="gg-note" id="ssExportNote">يُنزّل الملف إلى جهازك فقط؛ لا يتم نقل مفاتيح جلسة WhatsApp إلى Telegram.</div>
             </div>
             <div class="gg-card">
@@ -1475,6 +1475,15 @@
       } catch (error) {
         select.innerHTML = `<option value="">${esc(error.message)}</option>`;
       }
+
+      container.querySelector("#ssDelete").addEventListener("click", async () => {
+        const key=select.value;
+        if(!key){toast('اختر جلسة أولاً');return;}
+        if(!confirm('حذف الجلسة المحددة وفصلها؟ ستحتاج لإعادة ربط الرقم. لن تتأثر الجلسات الأخرى؛ تُنقل نسخة الجلسة إلى الحجر على السيرفر.'))return;
+        const note=container.querySelector('#ssExportNote');
+        try {await api('/api/session/delete',{key,confirm:true});if(note)note.textContent='✅ حُذفت الجلسة المحددة ونُقلت إلى الحجر.';toast('حُذفت الجلسة المحددة');await SessionUI.render(container);}
+        catch(e){if(note)note.textContent='❌ '+e.message;}
+      });
 
       container.querySelector("#ssExport").addEventListener("click", async () => {
         const key = select.value;

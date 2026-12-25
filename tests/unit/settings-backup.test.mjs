@@ -207,3 +207,9 @@ test('GitHub: المسارات والمستودعات غير الصالحة تُ
   const list = await listBackups({ github, repo: 'owner/repo' });
   assert.deepEqual(list.files, [], 'مجلد غير موجود = لا نسخ');
 });
+
+test('non-overwriting upload rejects an existing filename and does not issue PUT',async()=>{
+ const snap=buildSnapshot({userIds:['111'],...deps(),areas:['replies'],complete:true});let writes=0;
+ const github={fetch:async(_path,opts={})=>{if(opts.method==='PUT'){writes++;return {}};if(_path==='/repos/owner/private')return {private:true};return {sha:'a'.repeat(40),type:'file'};}};
+ await assert.rejects(pushBackup({github,repo:'owner/private',path:'backups/existing.json',snapshot:snap,overwrite:false}),/يوجد ملف/);assert.equal(writes,0);
+});

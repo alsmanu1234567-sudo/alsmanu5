@@ -129,3 +129,33 @@ test("countUnregisteredSessions يحصي الصحيح", () => {
     assert.deepEqual(countUnregisteredSessions(root), { total: 3, unregistered: 2 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+
+test("quarantine and registered sessions survive cleanup after its age threshold", async () => {
+  const parent = makeRoot();
+  const root = join(parent, "wa-sessions");
+  try {
+    mkdirSync(root);
+    addDir(root, "111_123456789", { registered: true }, 48 * 60 * 60 * 1000);
+    addDir(root, "111_987654321", { registered: true }, 48 * 60 * 60 * 1000);
+    addDir(root, "222_123456789", { registered: true }, 48 * 60 * 60 * 1000);
+    addDir(root, "111_unregistered", null, 48 * 60 * 60 * 1000);
+    // A legacy/accidental in-tree reserved directory must also never be pruned.
+    const legacy = addDir(root, "_deleted_sessions", null, 48 * 60 * 60 * 1000);
+    writeFileSync(join(legacy, "keep"), "sensitive");
+    const { quarantineOwnedSession } = await import("../../services/session-quarantine.mjs");
+    await quarantineOwnedSession({root, uid:"111", key:"111_123456789", stop:async()=>{}});
+    const q = join(parent, "_deleted_sessions");
+    const after = Date.now() + 60 * 60 * 1000;
+    const res = pruneUnregisteredSessions(root, { now: after, minAgeMs: 10 * 60 * 1000 });
+    assert.deepEqual(res.removed, ["111_unregistered"]);
+    assert.equal(existsSync(join(legacy, "keep")), true);
+    assert.equal(existsSync(join(root, "111_987654321", "creds.json")), true);
+    assert.equal(existsSync(join(root, "222_123456789", "creds.json")), true);
+    assert.equal(countUnregisteredSessions(root).total, 2);
+    const { readdirSync } = await import("node:fs");
+    const [stored] = readdirSync(q);
+    assert.ok(stored);
+    assert.equal(existsSync(join(q, stored, "creds.json")), true);
+  } finally { rmSync(parent, { recursive:true, force:true }); }
+});

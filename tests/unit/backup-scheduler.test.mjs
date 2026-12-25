@@ -56,9 +56,10 @@ test('الوصف العربي للجدولة', () => {
 
 test('prune يحذف الأقدم ويبقي العدد المطلوب', async () => {
   const files = [
-    { name: 'settings-20260101.json', path: 'backups/settings-20260101.json', sha: 'a'.repeat(40) },
-    { name: 'settings-20260102.json', path: 'backups/settings-20260102.json', sha: 'b'.repeat(40) },
-    { name: 'settings-20260103.json', path: 'backups/settings-20260103.json', sha: 'c'.repeat(40) },
+    { name: 'fw-auto-settings-20260101T0000-12345678.json', path: 'backups/fw-auto-settings-20260101T0000-12345678.json', sha: 'a'.repeat(40) },
+    { name: 'fw-auto-settings-20260102T0000-12345678.json', path: 'backups/fw-auto-settings-20260102T0000-12345678.json', sha: 'b'.repeat(40) },
+    { name: 'fw-auto-settings-20260103T0000-12345678.json', path: 'backups/fw-auto-settings-20260103T0000-12345678.json', sha: 'c'.repeat(40) },
+    { name: 'personal-data.json', path:'backups/personal-data.json', sha:'d'.repeat(40) },
   ];
   const deleted = [];
   const backup = {
@@ -67,7 +68,7 @@ test('prune يحذف الأقدم ويبقي العدد المطلوب', async (
   };
   const removed = await pruneOldBackups({ backup, repo: 'o/r', dir: 'backups', keep: 2 });
   assert.equal(removed, 1);
-  assert.deepEqual(deleted, ['backups/settings-20260101.json']);
+  assert.deepEqual(deleted, ['backups/fw-auto-settings-20260101T0000-12345678.json']);
   assert.equal(await pruneOldBackups({ backup, repo: 'o/r', keep: 5 }), 0, 'لا حذف عندما العدد أقل');
 });
 
@@ -75,12 +76,12 @@ test('تشغيل النسخة المجدولة يرفع باسم يحمل الت
   const pushed = [];
   const backup = {
     githubPush: async (_u, args) => { pushed.push(args); return { path: args.path, bytes: 1234, sha: 'x'.repeat(40) }; },
-    githubList: async () => ({ files: Array.from({ length: 4 }, (_, i) => ({ name: `settings-2026010${i + 1}.json`, path: `backups/settings-2026010${i + 1}.json`, sha: String(i).repeat(40).slice(0, 40) })) }),
+    githubList: async () => ({ files: Array.from({ length: 4 }, (_, i) => ({ name: `fw-auto-settings-2026010${i + 1}T0000-12345678.json`, path: `backups/fw-auto-settings-2026010${i + 1}T0000-12345678.json`, sha: String(i).repeat(40).slice(0, 40) })) }),
     githubDelete: async () => ({ ok: true }),
   };
   const result = await runScheduledBackup({ backup, schedule: { enabled: true, repo: 'owner/repo', dir: 'backups', keep: 2, areas: ['ai'] } });
   assert.ok(result.ok);
-  assert.match(result.path, /^backups\/settings-\d{8}T?\d*\.json$/);
+  assert.match(result.path, /^backups\/fw-auto-settings-\d{8}T\d{4}-[a-f0-9]{8}\.json$/);
   assert.equal(pushed[0].repo, 'owner/repo');
   assert.deepEqual(pushed[0].areas, ['ai']);
   assert.ok(result.pruned >= 1, 'حُذفت نسخ قديمة');

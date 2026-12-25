@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {userMediaDir,replyMediaRoot} from '../reply-media.mjs';
+import {userMediaDir,replyMediaRoot,ensureNumberMediaDir} from '../reply-media.mjs';
 import {channelMediaRoot} from '../channel-search.mjs';
 import {checksum,MAX_COMPLETE_BACKUP_BYTES} from './settings-backup.mjs';
 
@@ -91,6 +91,18 @@ export function packBackupMedia(snapshot) {
       return value;
     };
     if (row.replies) row.replies=walk(row.replies,visitor);
+    if (row.numberReplyProfiles) row.numberReplyProfiles=row.numberReplyProfiles.map(profile=>{
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(profile?.numberId||''))) throw Error('معرّف رقم وسائط الردود غير صالح');
+      const numberRoot=userMediaDir(uid,profile.numberId);
+      const visitNumber=(value,key)=>{
+        if (value.startsWith('local:') || (['imageLocal','localImage'].includes(key) && path.isAbsolute(value))) {
+          if (!ensureNumberMediaDir(uid,profile.numberId)) throw Error('مجلد وسائط الرقم مفقود');
+          return store(numberRoot,value.startsWith('local:')?value.slice(6):value);
+        }
+        return value;
+      };
+      return walk(profile,visitNumber);
+    });
     if (row.messages) row.messages=walk(row.messages,visitor);
     if (row.groupGuard && Object.keys(row.groupGuard).length) {
       warnings.push('صور بطاقات حماية المجموعات المخصصة لا تدخل النسخة؛ أعد رفعها يدوياً');
@@ -121,7 +133,7 @@ export function packBackupMedia(snapshot) {
   return out;
 }
 
-export function hydrateBackupMedia(snapshot) {
+export function hydrateBackupMedia(snapshot, {resolveNumberId} = {}) {
   if (Number(snapshot?.version)!==2) return structuredClone(snapshot);
   const out=structuredClone(snapshot), assets=out.assets||{},decoded=new Map();let total=0;
   if (!assets || typeof assets!=='object' || Array.isArray(assets)) throw Error('مرفقات النسخة غير صالحة');
@@ -144,6 +156,19 @@ export function hydrateBackupMedia(snapshot) {
       return 'local:'+dest;
     };
     if(row.replies) row.replies=walk(row.replies,visitor);
+    if(row.numberReplyProfiles) row.numberReplyProfiles=row.numberReplyProfiles.map(profile=>{
+      const numberId=typeof resolveNumberId==='function' ? resolveNumberId(uid,String(profile?.phone||'')) : null;
+      const numberRoot=numberId ? userMediaDir(uid,numberId) : null;
+      const visitNumber=(value,key)=>{
+        if(!value.startsWith(PREFIX))return value;
+        const id=value.slice(PREFIX.length),bytes=decoded.get(id);
+        if(!ASSET_ID.test(id)||!bytes)throw Error('مرفق رد رقم مفقود من النسخة');
+        if(!numberRoot)return value; // Missing number will be reported and skipped, never rebound.
+        const dest=path.join(numberRoot,id);writes.set(dest,{root:numberRoot,bytes,uid,numberId});
+        return 'local:'+dest;
+      };
+      return walk(profile,visitNumber);
+    });
     if(row.messages) row.messages=walk(row.messages,visitor);
     if(row.forwarding?.channels) row.forwarding.channels=row.forwarding.channels.map(c=>{
       const next={...c};if(String(next.pictureFile||'').startsWith(PREFIX)){
@@ -154,8 +179,9 @@ export function hydrateBackupMedia(snapshot) {
       }return next;
     });
   }
-  for(const [file,{root,bytes}] of writes){
-    fs.mkdirSync(root,{recursive:true,mode:0o700});
+  for(const [file,{root,bytes,uid,numberId}] of writes){
+    if(numberId) ensureNumberMediaDir(uid,numberId,{create:true});
+    else fs.mkdirSync(root,{recursive:true,mode:0o700});
     const isChannelRoot=path.resolve(root)===path.resolve(channelMediaRoot());
     if (!isChannelRoot && fs.lstatSync(root).isSymbolicLink()) throw Error('مجلد الوسائط غير آمن');
     if (!isChannelRoot) {

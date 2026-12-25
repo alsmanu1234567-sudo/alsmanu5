@@ -295016,6 +295016,7 @@ async function startQrSession(userId, chatId) {
 // الحل: تفكيك السوكت السابق بالكامل + تجاهل أحداث السوكتات القديمة
 // + فاصل تعارض متزايد لـ440 + منع اتصالين متزامنين لنفس الجلسة.
 const _waConnecting = new Set();
+const _sessionDeletionInProgress = new Set();
 const _waConnectingAt = new Map();
 // [SOCKET-LIFECYCLE] سجل idempotent لعمر كل سوكت. لا نعتمد على حدث close
 // للتنظيف، لأن terminate/removeAllListeners قد يمنع وصوله أصلاً.
@@ -295169,6 +295170,7 @@ function _handleConflict401(cur, sessKey, userId, chatId, error, reconnect) {
 }
 
 async function _connectQr(sessKey, chatId, userId) {
+  if (_sessionDeletionInProgress.has(String(sessKey))) return;
   userId = userId || _userIdFromSessKey(sessKey); // [MULTI-NUM] المعرّف الحقيق�� لتيليجرام
   const s = sessions.get(sessKey);
   if (!s || s.cancelled) return;
@@ -296046,6 +296048,7 @@ function _pairingNeedsNewCode(cur, authState) {
   return !cur?.pairingCode || _pairingCodeExpired(cur);
 }
 async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId) {
+  if (_sessionDeletionInProgress.has(String(sessKey))) return;
   userId = userId || _userIdFromSessKey(sessKey); // [MULTI-NUM] المعرّف الحقيقي لتيليجرام
   const s = sessions.get(sessKey);
   if (!s || s.cancelled) return;
@@ -296695,6 +296698,8 @@ async function reconnectSession(userId, chatId) {
   }
   if (botRef && chatId) await botRef.sendMessage(chatId, `\u{1F504} \u062C\u0627\u0631\u064A \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628${sessKeys.length > 1 ? sessKeys.length + " \u0623\u0631\u0642\u0627\u0645" : "\u0648\u0627\u062A\u0633\u0627\u0628"}...`).catch(() => {});
   for (const sessKey of sessKeys) {
+    // A previously captured list must not resurrect a session being removed.
+    if (_sessionDeletionInProgress.has(sessKey) || !fs6.existsSync(path3.join(WA_SESSIONS_ROOT, sessKey, "creds.json"))) continue;
     // [RECONNECT-DEAD-SOCK] الخانة القديمة كانت تمنع إعادة الاتصال نهائياً:
     // زر «إعادة الاتصال» لا يفعل شيئاً لأن المفتاح ما زال مسجلاً بسوكت ميت.
     if (sessions.has(sessKey)) {
@@ -296992,6 +296997,7 @@ function _startLidHygiene() {
     try {
       const root = WA_SESSIONS_ROOT;
       for (const d of fs6.readdirSync(root)) {
+        if (d === "_deleted_sessions" || d === "_dead_sessions") continue;
         const full = __botRootJoin(root, d);
         try { if (fs6.statSync(full).isDirectory()) _pruneLidMappings(full); } catch { }
       }
@@ -305672,6 +305678,13 @@ var init_github = __esm({
           return "";
         }
         function _ghLoadToken() {
+          // Re-read the same external token used for Pages; rotation takes effect without restart.
+          try {
+            const root=String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim() || _path2.join(BOT_ROOT,"..","bol");
+            const current=_fs2.readFileSync(_path2.join(root,"github-token.txt"),"utf8").trim();
+            if (GITHUB_TOKEN !== current) { GITHUB_TOKEN=current; process.env.GITHUB_TOKEN=current; globalThis.__ghClearReposCache?.(); }
+            return current;
+          } catch {}
           if (GITHUB_TOKEN) return GITHUB_TOKEN;
           try {
             if (process.env.GITHUB_TOKEN) { GITHUB_TOKEN = process.env.GITHUB_TOKEN; return GITHUB_TOKEN; }
@@ -335600,6 +335613,7 @@ app.use("/api/status/publish", import_express4.default.json({ limit: "28mb" }));
 app.use("/api/developer", import_express4.default.json({ limit: "1mb" }));
 // [MEDIA-TOOLS v8.96.0] ملف الكوكيز قد يصل كـ text/plain (لصق خام) — نقرأه كنص
 app.use("/api/developer/media-lib/cookies", import_express4.default.text({ limit: "1mb", type: ["text/*", "application/octet-stream"] }));
+app.use("/api/settings/backup/restore", import_express4.default.json({ limit: "1mb" }));
 app.use(import_express4.default.json());
 app.use(import_express4.default.urlencoded({ extended: true }));
 app.use("/api", routes_default);
@@ -335682,12 +335696,20 @@ try {
     },
   });
   const { createBackupService } = await import("../services/developer/backup-service.mjs");
+  const { createNumberReplyStore: createBackupNumberStore } = await import("../services/number-reply-store.mjs");
+  const { createNumberReplyBackup } = await import("../services/developer/number-reply-backup.mjs");
+  const backupResolver=createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions});
+  const backupNumberStore=createBackupNumberStore({root:__botRootJoin(BOT_DATA_DIR,"number-replies"),numberResolver:backupResolver});
+  const numberBackup=createNumberReplyBackup({getUserNumbers,store:backupNumberStore});
   const backupService = createBackupService({
     getAllUsers,
     getUser,
     saveUser,
     getReplies: getUserReplies,
     setReplies: setUserReplies,
+    getNumberReplyProfiles: numberBackup.collect,
+    restoreNumberReplyProfiles: numberBackup.restore,
+    resolveNumberReplyId: numberBackup.resolveId,
     guardExport: exportGuardSettings,
     guardImport: importGuardSettings,
     guardUsers: listGuardUserIds,
@@ -335725,6 +335747,10 @@ try {
   });
   developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),userActivity,admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID),null,"المطور",String(prompt||"").slice(0,12000),"devcode")},sessionVault:{sessionsRoot:WA_SESSIONS_ROOT,backupsRoot:BOT_DATA_DIR,reconnect:async(uid,phone)=>{try{await reconnectSession(uid,null)}catch(e){throw e}},sendToTelegram:async(chatId,zipBuffer,filename)=>{try{if(!botRef) return {ok:false,error:"بوت تلجرام غير جاهز بعد — أعد المحاولة بعد ثوانٍ"};const r=await _voSendToTelegram(botRef,Number(chatId),{buffer:zipBuffer,kind:"document",caption:"📦 نسخة جلسة واتساب",mimetype:"application/zip",filename:filename});return r&&r.ok!==false?{ok:true,error:null}:{ok:false,error:String(r?.errors?.[0]||r?.error||"رفض تلجرام الملف")};}catch(e){return {ok:false,error:String(e?.message||e)}}}},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
   developerConsole.register(app);
+  const {registerSettingsBackupRoutes} = await import("../services/developer/settings-web-routes.mjs");
+  registerSettingsBackupRoutes(app,{backup:backupService,verifyRepo:async name=>{
+    init_github(); globalThis.__ghLoadToken?.(); const meta=await ghFetch(`/repos/${name}`); return meta?.private===true;
+  }});
   // [SETTINGS-BACKUP][LEVEL-2] النسخ التلقائي المجدول يعمل داخل البوت (لا يحتاج لوحة مفتوحة)
   try {
     const { startBackupScheduler } = await import("../services/developer/backup-scheduler.mjs");
@@ -335783,6 +335809,22 @@ try {
     await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
   }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
+      numberForSession: (uid,key) => (getUserNumbers(String(uid))||[]).find(n=>n?.sessionId===key)?.number || '',
+      deleteSession: async (uid,key) => {
+        const userId=String(uid), sessionKey=String(key||'');
+        const {quarantineOwnedSession}=await import('../services/session-quarantine.mjs');
+        if (_sessionDeletionInProgress.has(sessionKey) || _waConnecting.has(sessionKey)) throw Error('الجلسة قيد الاتصال أو الحذف؛ حاول مرة أخرى بعد انتهائه');
+        _sessionDeletionInProgress.add(sessionKey);
+        try { return await quarantineOwnedSession({root:WA_SESSIONS_ROOT,uid:userId,key:sessionKey,stop:async()=>{
+          const pending=_pendingConnect.get(userId);
+          if(sessionKey===userId && pending && pending!==sessionKey) throw Error('توجد محاولة ربط أخرى؛ ألغها أولاً');
+          if(sessionKey===userId && inMemoryDB.sessions.get(userId) && inMemoryDB.sessions.get(userId)!==sessions.get(sessionKey)?.sock) throw Error('تعذر عزل الجلسة القديمة بأمان عن الرقم النشط');
+          await cancelSession(sessionKey);
+          if(_pendingConnect.get(userId)===sessionKey)_pendingConnect.delete(userId);
+          // Preserve per-number data; mark only the selected number offline.
+          for(const n of getUserNumbers(userId)||[]) if(n.sessionId===sessionKey && n.id) updateNumber(userId,n.id,{status:'disconnected'});
+        }}); } finally { _sessionDeletionInProgress.delete(sessionKey); }
+      },
       startQr: async (uid) => {
         const userId=String(uid), account=getUser(userId) || {};
         if (_pendingConnect.get(userId)) throw Error('توجد محاولة ربط جارية؛ ألغها أولاً.');

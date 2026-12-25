@@ -16,6 +16,9 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+// These are operational directories, never session candidates.
+const RESERVED_SESSION_DIRS = new Set(["_deleted_sessions", "_dead_sessions"]);
+
 /** يقرأ حالة تسجيل مجلد جلسة واحد */
 export function readAuthDirState(dir) {
   const credsPath = join(dir, "creds.json");
@@ -49,6 +52,7 @@ export function pruneUnregisteredSessions(root, opts = {}) {
     names = readdirSync(root);
   } catch { return out; }
   for (const name of names) {
+    if (RESERVED_SESSION_DIRS.has(name)) continue;
     const dir = join(root, name);
     try { if (!statSync(dir).isDirectory()) continue; } catch { continue; }
     out.scanned++;
@@ -101,6 +105,7 @@ export function countUnregisteredSessions(root) {
     let total = 0;
     let unregistered = 0;
     for (const name of readdirSync(root)) {
+      if (RESERVED_SESSION_DIRS.has(name)) continue;
       const dir = join(root, name);
       try { if (!statSync(dir).isDirectory()) continue; } catch { continue; }
       total++;

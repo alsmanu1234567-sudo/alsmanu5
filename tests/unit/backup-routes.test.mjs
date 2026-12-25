@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { createBackupService } from '../../services/developer/backup-service.mjs';
 import { createDeveloperWeb } from '../../dist/developer-web.mjs';
 import { enableTestPublicLink, disableTestPublicLink } from './public-link-fixture.mjs';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const scratch=mkdtempSync(join(tmpdir(),'backup-routes-'));mkdirSync(join(scratch,'bot-data'));process.env.BOT_EXTERNAL_DEPS_DIR=scratch;
+test.after(()=>rmSync(scratch,{recursive:true,force:true}));
 
 function harness() {
   const state = {
@@ -28,6 +33,7 @@ function harness() {
       repos: () => [{ full_name: 'owner/repo', private: false, default_branch: 'main' }],
       fetch: async (path, opts = {}) => {
         if (path === '/repos/owner/repo' && !opts.method) return { private: true, default_branch: 'main' };
+        if (!opts.method && /\/contents\/backups\/fw-auto-settings-\d{8}T\d{4}-[a-f0-9]{8}\.json/.test(path)) throw Error('404 Not Found');
         if (!opts.method) return { sha: 'a'.repeat(40), type: 'file' };
         return { content: { sha: 'b'.repeat(40), html_url: 'https://github.com/owner/repo/blob/main/backups/x.json' }, commit: { branch: 'main' } };
       },
@@ -113,18 +119,12 @@ test('الأخطاء ترجع رسالة عربية واضحة', async () => {
   assert.match(String(badRepo.data.error), /المستودع غير صالح/);
 });
 
-test('واجهة مركز المطوّر فيها صفحة نسخ الإعدادات وروابطها', async () => {
-  const { readFileSync } = await import('node:fs');
-  const html = readFileSync(new URL('../../public/developer-console.html', import.meta.url), 'utf8');
-  const js = readFileSync(new URL('../../public/developer-console.js', import.meta.url), 'utf8');
-  assert.match(html, /data-page="backup"/);
-  assert.match(js, /backupPage/);
-  assert.match(js, /backup\/snapshot/);
-  assert.match(js, /backup\/github\/push/);
-  assert.match(js, /backup\/github\/pull/);
-  assert.match(js, /backup\/restore/);
-  assert.match(js, /go-backup/, 'رابط من صفحة GitHub إلى النسخ');
-  assert.match(js, /لا تُرفع أبداً/, 'تنبيه الخصوصية ظاهر للمستخدم');
+test('نقلت صفحة النسخ من مركز المطور إلى الإعدادات', async () => {
+  const {readFileSync}=await import('node:fs');
+  const html=readFileSync(new URL('../../public/developer-console.html',import.meta.url),'utf8');
+  const js=readFileSync(new URL('../../public/settings-web.js',import.meta.url),'utf8');
+  assert.doesNotMatch(html,/data-page="backup"/);
+  assert.match(js,/backup\/snapshot/);assert.match(js,/backup\/github\/push/);assert.match(js,/backup\/github\/pull/);assert.match(js,/backup\/restore/);
 });
 
 test('جدولة النسخ التلقائي: حفظ/قراءة/تشغيل الآن عبر المسارات', async () => {
@@ -149,8 +149,8 @@ test('جدولة النسخ التلقائي: حفظ/قراءة/تشغيل ال�
   assert.equal(after.data.keep, 3);
 
   const ran = await call('POST', '/api/developer/backup/schedule/run', {});
-  assert.equal(ran.code, 200);
-  assert.match(String(ran.data.path), /^backups\/settings-/);
+  assert.equal(ran.code, 200, JSON.stringify(ran.data));
+  assert.match(String(ran.data.path), /^backups\/fw-auto-settings-/);
 
   // إيقاف
   const off = await call('POST', '/api/developer/backup/schedule', { enabled: false, repo: 'owner/repo' });

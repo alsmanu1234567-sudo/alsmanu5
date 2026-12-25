@@ -1,0 +1,9 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createRequire} from 'node:module';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'delete-http-'));process.env.BOT_EXTERNAL_DEPS_DIR=root;process.env.WA_SESSIONS_ROOT=path.join(root,'wa-sessions');
+for(const key of ['111_249900000001','222_249900000002']){const dir=path.join(process.env.WA_SESSIONS_ROOT,key);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'creds.json'),'{}');}
+const {registerWebApp}=await import('../../dist/webapp.mjs');const {tokenForUser}=await import('../../dist/webapp-auth.mjs');const express=createRequire(import.meta.url)('express');const calls=[];const app=express();registerWebApp(app,{sessionBridge:{deleteSession:async(uid,key)=>{calls.push({uid,key});return {ok:true}}}});const server=await new Promise(r=>{const s=app.listen(0,'127.0.0.1',()=>r(s))});const base='http://127.0.0.1:'+server.address().port;
+const req=(token,body)=>fetch(base+'/api/session/delete',{method:'POST',headers:{'content-type':'application/json',...(token?{'x-webapp-token':token}:{})},body:JSON.stringify(body)});
+test.after(async()=>{await new Promise(r=>{server.close(r);server.closeAllConnections?.()});fs.rmSync(root,{recursive:true,force:true})});
+test('delete requires owner token, explicit confirmation and selected owned session',async()=>{
+ const a=tokenForUser('111');assert.equal((await req('',{key:'111_249900000001',confirm:true})).status,401);assert.equal((await req(a,{key:'111_249900000001'})).status,400);assert.equal((await req(a,{key:'222_249900000002',confirm:true})).status,400);assert.equal((await req(a,{key:'111_249900000001',confirm:true})).status,200);assert.deepEqual(calls,[{uid:'111',key:'111_249900000001'}]);
+});

@@ -10,13 +10,19 @@ const enc=s=>s.split('/').map(encodeURIComponent).join('/');
 const body=o=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
 const cleanSha=s=>{if(!SHA.test(String(s||'')))throw Error('استجابة GitHub غير صالحة');return s};
 
-export async function pushChunked({github,repo,target,branch,content,message,metadata}){
+export async function pushChunked({github,repo,target,branch,content,message,metadata,overwrite=true}){
  const ref=String(branch||metadata?.default_branch||'');
  if(!ref)throw Error('تعذر تحديد فرع المستودع');
  const raw=Buffer.from(content,'utf8');
  if(raw.length>MAX_COMPLETE_BACKUP_BYTES)throw Error('النسخة تتجاوز الحد 128MB');
  const root=`/repos/${repo}`;
  const head=cleanSha((await github.fetch(`${root}/git/ref/heads/${enc(ref)}`))?.object?.sha);
+ if(!overwrite){
+  let existing=null;
+  try { existing=await github.fetch(`${root}/contents/${enc(target)}?ref=${head}`); }
+  catch(e){ if(!/not found|404/i.test(String(e?.message||'')))throw e; }
+  if(existing)throw Error('يوجد ملف بهذا الاسم؛ اختر اسماً جديداً حفاظاً على النسخة الموجودة');
+ }
  const base=await github.fetch(`${root}/git/commits/${head}`);const baseTree=cleanSha(base?.tree?.sha);
  const dir=target.split('/').slice(0,-1).join('/'),run=randomBytes(12).toString('hex');
  const prefix=(dir?dir+'/':'')+'.fw-backup-parts/'+run;

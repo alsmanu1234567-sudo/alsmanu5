@@ -332,6 +332,7 @@ export function countSnapshot(snapshot) {
   let channels = 0, personSettings = 0, relays = 0, customContacts = 0;
   for (const row of Object.values(snapshot?.users || {})) {
     replies += Array.isArray(row?.replies) ? row.replies.length : 0;
+    for (const profile of Array.isArray(row?.numberReplyProfiles) ? row.numberReplyProfiles : []) replies += Array.isArray(profile?.replies) ? profile.replies.length : 0;
     groups += row?.groupGuard ? Object.keys(row.groupGuard).length : 0;
     groups += Number(row?.forwarding?.groups?.length || 0);
     slots += Array.isArray(row?.myMsgs) ? row.myMsgs.length : 0;
@@ -361,7 +362,7 @@ export function countSnapshot(snapshot) {
  * يبني النسخة.
  * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, getForwarding?:Function, getAutoJoin?:Function, getPersons?:Function, getOperational?:Function, areas?:string[]}} input
  */
-export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS, complete = false } = {}) {
+export function buildSnapshot({ userIds = [], getUser, getReplies, getNumberReplyProfiles, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS, complete = false } = {}) {
   const selected = new Set(areas.filter((area) => ALL_AREAS.includes(area)));
   // Scheduled jobs may refer to saved replies, so include their backing rules
   // (and media) whenever the complete scheduled section is selected.
@@ -377,6 +378,12 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
       const replies = typeof getReplies === "function" ? getReplies(userId) : [];
       const clean = Array.isArray(replies) ? (complete ? cloneComplete(replies) : scrub(replies)) : [];
       if (clean.length) row.replies = clean;
+      // V2 is private and can preserve exact owned-number identity for safe restoration.
+      if (complete && typeof getNumberReplyProfiles === 'function') {
+        const profiles=getNumberReplyProfiles(userId);
+        if (!Array.isArray(profiles)) throw Error('تعذر قراءة ردود الأرقام');
+        if (profiles.length) row.numberReplyProfiles=cloneComplete(profiles);
+      }
     }
     if (selected.has("messages")) {
       const messages = complete ? Object.fromEntries(USER_FIELDS.messages.filter(k => user[k] !== undefined).map(k => [k, cloneComplete(user[k])])) : pick(user, USER_FIELDS.messages);
@@ -484,6 +491,7 @@ export function filterAreas(snapshot, areas) {
   for (const [userId, row] of Object.entries(snapshot.users || {})) {
     const picked = {};
     if (wanted.has("replies") && row?.replies) picked.replies = row.replies;
+    if (wanted.has("replies") && row?.numberReplyProfiles) picked.numberReplyProfiles = row.numberReplyProfiles;
     if (wanted.has("messages") && row?.messages) picked.messages = row.messages;
     if (wanted.has("ai") && row?.ai) picked.ai = row.ai;
     if (wanted.has("myMsgs") && row?.myMsgs) picked.myMsgs = row.myMsgs;
@@ -514,6 +522,7 @@ export function restoreSnapshot(snapshot, {
   saveUser,
   getReplies,
   setReplies,
+  restoreNumberReplyProfiles,
   importGuard,
   importForwarding,
   saveAutoJoin,
@@ -542,6 +551,11 @@ export function restoreSnapshot(snapshot, {
           setReplies(userId, mergeReplies(Array.isArray(current) ? current : [], replies));
         }
         report.replies += replies.length;
+      }
+      if (Array.isArray(row.numberReplyProfiles) && typeof restoreNumberReplyProfiles === 'function') {
+        const numberReport=restoreNumberReplyProfiles(userId,row.numberReplyProfiles);
+        report.numberReplies=(report.numberReplies||0)+(numberReport?.replies||0);
+        report.skippedNumberReplies=[...(report.skippedNumberReplies||[]),...(numberReport?.skipped||[])];
       }
       if (row.messages && typeof saveUser === "function") {
         const patch = {};

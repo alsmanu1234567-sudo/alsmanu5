@@ -7,6 +7,7 @@
 // كل الدوال النقية (computeNextRun / isDue / normalizeSchedule) قابلة للاختبار.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
+import {randomBytes} from "node:crypto";
 
 export const SCHEDULE_KINDS = Object.freeze({ hourly: "كل ساعة", daily: "يومي", weekly: "أسبوعي" });
 export const DEFAULT_KEEP = 7;
@@ -166,7 +167,7 @@ export async function runScheduledBackup({ backup, schedule } = {}) {
   if (!backup) throw Error("خدمة النسخ غير جاهزة");
   const state = normalizeSchedule(schedule || readSchedule());
   if (!state.repo) throw Error("لم يُحدَّد مستودع للنسخ التلقائي");
-  const fileName = `settings-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13)}.json`;
+  const fileName = `fw-auto-settings-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13)}-${randomBytes(4).toString("hex")}.json`;
   const path = `${state.dir}/${fileName}`;
   const result = await backup.githubPush("system", {
     repo: state.repo,
@@ -174,6 +175,7 @@ export async function runScheduledBackup({ backup, schedule } = {}) {
     branch: state.branch,
     areas: state.areas,
     message: `Auto settings backup (${state.kind})`,
+    overwrite: false,
   });
   let pruned = 0;
   try {
@@ -186,7 +188,8 @@ export async function runScheduledBackup({ backup, schedule } = {}) {
 export async function pruneOldBackups({ backup, repo, dir, branch, keep = DEFAULT_KEEP } = {}) {
   if (!backup?.githubList) return 0;
   const list = await backup.githubList("system", { repo, dir, branch });
-  const files = Array.isArray(list?.files) ? [...list.files] : [];
+  // Only our scheduled filenames are eligible; never prune other JSON files.
+  const files = Array.isArray(list?.files) ? list.files.filter(f=>/^fw-auto-settings-\d{8}T\d{4}-[a-f0-9]{8}\.json$/.test(String(f?.name||''))) : [];
   if (files.length <= keep) return 0;
   // الأسماء تحمل التاريخ YYYYMMDDHHMM → الترتيب الأبجدي = الزمني
   files.sort((a, b) => String(a.name).localeCompare(String(b.name)));

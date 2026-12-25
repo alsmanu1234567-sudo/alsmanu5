@@ -1,0 +1,111 @@
+// Settings screen uses the authenticated owner API; no GitHub token is sent to the browser.
+(()=>{'use strict';
+let view=null;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const el=id=>document.getElementById(id),v=id=>el(id)?.value||'';
+const api=async(path,body)=>{const suffix=path.startsWith('backup/')?path.slice(7):path;const r=await fetch('/api/settings/backup/'+suffix,{method:body?'POST':'GET',headers:{'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||'',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'فشل الطلب');return d};
+async function action(button,fn){if(button)button.disabled=true;try{await fn()}catch(e){alert(e.message)}finally{if(button)button.disabled=false}}
+function style(){if(el('settings-style'))return;const s=document.createElement('style');s.id='settings-style';s.textContent=`.settings-page{display:grid;gap:14px;line-height:1.7}.settings-page .card{background:#141d30;border:1px solid #344865;border-radius:16px;padding:16px}.settings-page .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:9px 0}.settings-page .grow{flex:1;min-width:180px}.settings-page .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}.settings-page label{display:block}.settings-page input:not([type=checkbox]),.settings-page select{width:100%;padding:9px;border:1px solid #526986;border-radius:8px;background:#0b1220;color:#edf3ff}.settings-page button{border:0;border-radius:9px;background:#375d9b;color:#fff;padding:10px;cursor:pointer}.settings-page button.primary{background:#34d399;color:#052719}.settings-page .note{font-size:13px;color:#b7c6df}.settings-page .hide{display:none}.settings-page .metric{font-size:20px;font-weight:bold}.settings-page .item{padding:10px;border-bottom:1px solid #344865}.settings-page pre{white-space:pre-wrap;word-break:break-word}`;document.head.appendChild(s)}
+ let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin','persons'],repos:[],result:''};
+ const AREA_LABELS={replies:'الردود التلقائية',messages:'قسم الرسائل',ai:'الذكاء الاصطناعي',myMsgs:'قسم رسائلي',groupGuard:'حماية وإعدادات المجموعات',forwarding:'قواعد ومصادر التحويل بين واتساب',autoJoin:'الانضمام التلقائي للمجموعات',persons:'الأشخاص المعروفون وسياسة الأشخاص والتشغيلية',scheduled:'الرسائل المجدولة',prices:'الأسعار وقوائم الأسعار',contacts:'قوائم جهات الاتصال المخصّصة',autopost:'المنشورات التلقائية في المجموعات',imageTools:'أدوات الصور والفلاتر',search:'البحث العام وإعداداته',profanity:'كلمات الحماية والفلترة',guardLists:'قوائم المجموعات المحمية والمحظورة'};
+ async function backupPage(){
+  if(!backupState.loaded){
+   view.innerHTML='<section class="card">جارٍ تحميل بيانات النسخ…</section>';
+   try{const o=await api('backup/overview');backupState.overview=o;backupState.schedule=await api('backup/schedule');backupState.loaded=true}catch(e){view.innerHTML=`<div class="card">${esc(e.message)}</div>`;return}
+  }
+  const o=backupState.overview||{},c=o.counts||{},S=backupState.schedule||{};
+  view.innerHTML=`<div class="settings-page"><section class="card"><h2>⚙️ الإعدادات · نسخ بيانات المستخدمين</h2>
+   <p class="note">تُرفع إعدادات المستخدمين بما فيها ردود كل رقم بصورة منفصلة، ومصادر التحويل والبيانات التشغيلية القابلة للاستعادة فقط: الردود، الأشخاص، القواعد، القنوات، وتفضيلات الجسر.
+   <b>لا تُرفع أبداً</b>: جلسات وربط واتساب ومفاتيح API المعروفة وقوائم أعضاء الحماية وسجل التحذيرات. نصوص الردود والمرفقات ومعرّفات القروبات والقنوات بيانات حساسة؛ النسخة غير مشفّرة بالتطبيق، فاحمِ الملف والمستودع.</p>
+   <div style="padding:12px;border-radius:12px;background:#29416466;line-height:1.8">📎 تشمل مرفقات الردود المحلية وصور القنوات المشار إليها. الحد: 40MB للملف، 80MB للمرفقات إجمالاً، و128MB للنسخة. صور القنوات المفقودة تُتخطّى مع تحذير؛ مرفقات الردود المفقودة توقف الرفع. القواعد المرتبطة بأرقام تُستعاد معطلة لحين ربطها يدوياً. صور بطاقات حماية القروبات المخصصة تحتاج إعادة رفع يدوية. اختيار الجدولة يشمل الردود وأرقام المرسِل والمستلم تلقائياً، وتُستعاد المواعيد المعلقة متوقفة حتى تراجع المستلم والرقم والوقت.</div>
+   <div class="grid" style="margin:12px 0">
+    <div class="card"><div class="label">المستخدمون</div><div class="metric">${esc(o.users??'—')}</div></div>
+    <div class="card"><div class="label">الردود</div><div class="metric">${esc(c.replies??'—')}</div></div>
+    <div class="card"><div class="label">مجموعات محمية</div><div class="metric">${esc(c.groups??'—')}</div></div>
+    <div class="card"><div class="label">GitHub</div><div class="metric">${o.githubConfigured?'متصل':'غير مضبوط'}</div></div>
+   </div>
+   <label>الأقسام المضمّنة</label>
+   <div class="row" id="bk-areas" style="flex-wrap:wrap;gap:10px">${Object.entries(AREA_LABELS).map(([id,label])=>`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-area="${id}" ${backupState.areas.includes(id)?'checked':''}> ${esc(label)}</label>`).join('')}</div>
+   <div class="row" style="margin-top:14px"><button class="primary" id="bk-download">⬇ إنشاء نسخة وتنزيلها</button><button class="secondary" id="bk-upload">⬆ استعادة من ملف</button><input type="file" id="bk-file" accept="application/json,.json" class="hide"></div>
+   <div class="note">استعادة الردود تدمجها دون حذف الحالي، وقد تحدّث الأقسام الأخرى إعداداتها الموجودة. رفع الملف المحلي محدود بـ 1MB؛ استخدم GitHub للنسخ الأكبر. تُستعاد ردود كل رقم إلى الرقم المطابق فقط؛ الأرقام غير المسجلة تُتخطى ويظهر تقرير بها.</div>
+  </section>
+  <section class="card"><h3>⌘ عبر GitHub</h3>
+   <div class="note">اختر مستودعاً خاصاً ثم ارفع النسخة أو استعدها. النسخ الكبيرة تُقسّم آلياً؛ قد تبقى الأجزاء القديمة وسجل Git بعد الحذف أو الاستبدال، ولا يضمن الحذف محو البيانات نهائياً.</div>
+   <div class="row"><div class="grow"><label>المستودع</label><select id="bk-repo"><option value="">جارٍ تحميل المستودعات…</option></select></div><div class="grow"><label>الفرع</label><input id="bk-branch" placeholder="الافتراضي" dir="ltr"></div><div style="display:flex;align-items:end"><button class="secondary" id="bk-refresh">🔄 تحديث القائمة</button></div></div>
+   <p class="note" id="bk-hint"></p>
+   <div class="row"><div class="grow"><label>مسار ملف النسخة</label><input id="bk-path" dir="ltr" value="backups/${esc(o.suggestedName||'settings.json')}"></div><div class="grow"><label>النمط عند الجلب</label><select id="bk-mode"><option value="merge">دمج مع الحالي (آمن)</option></select></div></div>
+   <div class="row"><button class="primary" id="bk-push">⬆ رفع إلى GitHub</button><button class="secondary" id="bk-preview">👁 عرض الردود في النسخة</button><button class="secondary" id="bk-pull">⬇ جلب من GitHub واستعادة</button><button class="secondary" id="bk-list">📁 عرض النسخ المحفوظة</button></div>
+   <div class="list" id="bk-files"></div>
+  </section>
+  <section class="card"><h3>⏱ النسخ التلقائي المجدول <small style="opacity:.7">(المستوى 2)</small></h3>
+   <div class="note">يعمل داخل البوت بلا حاجة لفتح هذه الصفحة. يحتفظ بآخر عدد تحدده من النسخ المجدولة ويحذف الأقدم منها فقط.</div>
+   <div class="row" style="margin:8px 0"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sc-enabled" ${S.enabled?'checked':''}> <b>تفعيل النسخ التلقائي</b></label>
+    <span class="note">الحالة: <b>${esc(S.description||'متوقف')}</b>${S.nextRunAt?' · القادم: '+esc(new Date(S.nextRunAt).toLocaleString('ar')):''}${S.lastStatus?' · آخر نتيجة: '+esc(S.lastStatus):''}${S.lastError?' · <span style="color:#ff8a94">'+esc(S.lastError)+'</span>':''}</span></div>
+   <div class="row"><div class="grow"><label>المستودع</label><select id="sc-repo"><option value="">اختر المستودع</option>${(backupState.repos||[]).map(r=>`<option value="${esc(r.name)}" data-branch="${esc(r.defaultBranch||'')}" ${S.repo===r.name?'selected':''}>${esc(r.name)} ${r.private?'🔒':''}</option>`).join('')}</select></div>
+    <div class="grow"><label>الفرع</label><input id="sc-branch" value="${esc(S.branch||'')}" dir="ltr" placeholder="الافتراضي"></div></div>
+   <div class="row"><div class="grow"><label>التكرار</label><select id="sc-kind">${(S.kinds||[]).map(k=>`<option value="${esc(k.kind)}" ${S.kind===k.kind?'selected':''}>${esc(k.label)}</option>`).join('')}</select></div>
+    <div class="grow"><label>الساعة</label><select id="sc-hour">${Array.from({length:24},(_,h)=>`<option value="${h}" ${Number(S.hour)===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('')}</select></div>
+    <div class="grow"><label>اليوم (للأسبوعي)</label><select id="sc-weekday">${['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'].map((d,i)=>`<option value="${i}" ${Number(S.weekday)===i?'selected':''}>${d}</option>`).join('')}</select></div>
+    <div class="grow"><label>عدد النسخ المحفوظة</label><input id="sc-keep" type="number" min="1" max="60" value="${esc(S.keep??7)}" dir="ltr"></div></div>
+   <div class="row"><div class="grow"><label>مجلد النسخ في المستودع</label><input id="sc-dir" value="${esc(S.dir||'backups')}" dir="ltr"></div></div>
+   <div class="row"><div class="grow"><label>الأقسام المضمّنة في التلقائي</label><div class="row" id="sc-areas" style="gap:10px">${Object.entries(AREA_LABELS).map(([id,label])=>`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-scarea="${id}" ${(S.areas||[]).includes(id)?'checked':''}> ${esc(label)}</label>`).join('')}</div></div></div>
+   <div class="row"><button class="primary" id="sc-save">💾 حفظ الجدولة</button><button class="secondary" id="sc-run">▶ تشغيل نسخة الآن</button></div>
+   <div class="note">إذا فشل الرفع (شبكة/توكن) يُسجَّل السبب هنا ويُعاد في الموعد التالي تلقائياً.</div>
+  </section>
+  <section class="card hide" id="bk-result-card"><h3>النتيجة</h3><pre class="result" id="bk-result"></pre></section></div>`;
+  const selectedAreas=()=>[...document.querySelectorAll('#bk-areas input[data-area]')].filter(x=>x.checked).map(x=>x.dataset.area);
+  const showResult=t=>{const card=el('bk-result-card');card.classList.remove('hide');el('bk-result').textContent=typeof t==='string'?t:JSON.stringify(t,null,1)};
+  el('bk-download').onclick=e=>action(e.currentTarget,async()=>{const areas=selectedAreas();if(!areas.length)throw Error('اختر قسماً واحداً على الأقل');const r=await api('backup/snapshot',{areas});const blob=new Blob([JSON.stringify(r.snapshot,null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=r.fileName||'settings-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);showResult({جاهز:true,الملف:r.fileName,الحجم:((JSON.stringify(r.snapshot).length/1024).toFixed(1))+'KB',الأقسام:r.areas,العدادات:r.counts,المرفقات:r.snapshot.mediaSummary})});
+  el('bk-upload').onclick=()=>el('bk-file').click();
+  el('bk-file').onchange=e=>action(null,async()=>{const f=e.target.files?.[0];if(!f)return;if(f.size>900*1024)throw Error('الملف أكبر من حد الاستعادة المحلية؛ استعد النسخة من GitHub');const text=await f.text();if(!confirm('استعادة الإعدادات من الملف المحدد؟ لن تُحذف إعدادات حالية عند الدمج.'))return;const r=await api('backup/restore',{snapshot:text,mode:'merge'});showResult(r);e.target.value=''});
+  // [GH-REPOS-UI] تعبئة قائمتَي المستودعات (النسخ + المجدول) مع زر تحديث ورسالة واضحة
+  const repoOpts=(list,selected,label)=>`<option value="">${esc(label||'اختر المستودع')}</option>`+list.map(r=>`<option value="${esc(r.name)}" data-branch="${esc(r.defaultBranch||'')}" ${selected&&selected===r.name?'selected':''}>${esc(r.name)} ${r.private?'🔒':''}</option>`).join('');
+  const fillRepos=async(force)=>{
+    const bk=el('bk-repo'), sc=el('sc-repo'), hint=el('bk-hint');
+    const fail=(msg)=>{ if(bk)bk.innerHTML=`<option value="">${esc(msg)}</option>`; if(sc)sc.innerHTML=`<option value="">${esc(msg)}</option>`; if(hint)hint.textContent='⚠️ '+msg; };
+    if(!o.githubConfigured){ fail('ضع توكن GitHub في bol/github-token.txt مع صلاحية المستودع الخاص'); return; }
+    if(force) backupState.repos=[];
+    if(!backupState.repos.length){
+      if(hint)hint.textContent='جارٍ تحميل المستودعات…';
+      // [BACKUP-REPOS v8.28.0] نفس مسار قسم GitHub العامل أولاً، ثم مسار النسخ الاحتياطي
+      let firstError=null;
+      for(const path of ['repos'+(force?'?refresh=1':'')]){
+        try{ const list=await api(path); const arr=Array.isArray(list)?list:[]; if(arr.length){ backupState.repos=arr; break; } backupState.repos=arr; }
+        catch(err){ firstError=firstError||err; }
+      }
+      if(!backupState.repos.length && firstError){ fail(firstError.message); return; }
+    }
+    const list=backupState.repos;
+    if(!list.length){ fail('لا توجد مستودعات ظاهرة لهذا التوكن'); return; }
+    if(bk){const preferred=list.find(r=>/\/data$/i.test(r.name));bk.innerHTML=repoOpts(list,preferred?.name||'',`اختر المستودع (${list.length})`);if(preferred)el('bk-branch').value=preferred.defaultBranch||'';}
+    if(sc)sc.innerHTML=repoOpts(list,S.repo);
+    if(hint)hint.textContent='✅ '+list.length+' مستودع متاح'+(list.filter(r=>r.private).length?' · منها '+list.filter(r=>r.private).length+' خاص':'');
+  };
+  fillRepos();
+  const _bkRefresh=el('bk-refresh'); if(_bkRefresh)_bkRefresh.onclick=e=>action(e.currentTarget,()=>fillRepos(true));
+  el('bk-repo').onchange=()=>{const b=el('bk-repo').selectedOptions[0]?.dataset.branch||'';el('bk-branch').value=b};
+  const needRepo=()=>{const r=v('bk-repo');if(!r)throw Error('اختر المستودع أولاً');return r};
+  el('bk-push').onclick=e=>action(e.currentTarget,async()=>{const areas=selectedAreas();if(!areas.length)throw Error('اختر قسماً واحداً على الأقل');if(!confirm('رفع نسخة إلى المستودع الخاص؟ لن نكتب فوق ملف موجود.'))return;showResult('جارٍ الرفع…');const r=await api('backup/github/push',{repo:needRepo(),path:v('bk-path'),branch:v('bk-branch'),areas});showResult(r)});
+  el('bk-preview').onclick=e=>action(e.currentTarget,async()=>{showResult('جارٍ قراءة الردود…');const data=await api('backup/github/preview',{repo:needRepo(),path:v('bk-path'),branch:v('bk-branch')});const lines=(data.replies||[]).map((r,i)=>`${i+1}. ${r.phone?'+'+r.phone:'رد عام'} · ${r.type||'رد'} · ${r.trigger||'بلا مفتاح'}${r.text?' ← '+r.text:''}`);showResult('عدد الردود: '+data.total+'\n'+(lines.join('\n')||'لا توجد ردود في هذه النسخة')+(data.truncated?'\nعُرض أول 1000 رد فقط.':''));});
+  el('bk-pull').onclick=e=>action(e.currentTarget,async()=>{if(!confirm('جلب النسخة ودمج الردود؟ قد تُحدّث إعدادات الأقسام الأخرى المستعادة.'))return;showResult('جارٍ الجلب…');const r=await api('backup/github/pull',{repo:needRepo(),path:v('bk-path'),branch:v('bk-branch'),mode:v('bk-mode')});showResult(r)});
+  const scAreas=()=>[...document.querySelectorAll('#sc-areas input[data-scarea]')].filter(x=>x.checked).map(x=>x.dataset.scarea);
+  el('sc-save').onclick=e=>action(e.currentTarget,async()=>{
+   const payload={enabled:el('sc-enabled').checked,repo:v('sc-repo'),branch:v('sc-branch'),kind:v('sc-kind'),hour:Number(v('sc-hour')),weekday:Number(v('sc-weekday')),keep:Number(v('sc-keep')),dir:v('sc-dir'),areas:scAreas()};
+   const saved=await api('backup/schedule',payload);backupState.schedule=saved;backupState.loaded=false;showResult({محفوظ:true,الحالة:saved.description,القادم:saved.nextRunAt?new Date(saved.nextRunAt).toLocaleString('ar'):'—'});await backupPage()});
+  el('sc-run').onclick=e=>action(e.currentTarget,async()=>{if(!v('sc-repo'))throw Error('اختر المستودع واحفظ الجدولة أولاً');if(!confirm('تشغيل نسخة احتياطية الآن ورفعها إلى GitHub؟'))return;showResult('جارٍ الرفع…');const r=await api('backup/schedule/run',{});backupState.loaded=false;showResult(r);await backupPage()});
+  el('bk-list').onclick=e=>action(e.currentTarget,async()=>{const r=await api('backup/github/list?repo='+encodeURIComponent(needRepo())+'&branch='+encodeURIComponent(v('bk-branch'))+'&dir='+encodeURIComponent('backups'));const box=el('bk-files');box.innerHTML=(r.files&&r.files.length)?r.files.map(f=>`<div class="item"><div>${esc(f.name)}</div><div class="note">${(f.size/1024).toFixed(1)}KB</div><button class="secondary" data-pick="${esc(f.path)}">اختيار</button><button class="secondary" data-del="${esc(f.path)}" data-sha="${esc(f.sha||'')}" title="حذف هذه النسخة من GitHub">🗑 حذف</button></div>`).join(''):'<div class="note">لا توجد نسخ محفوظة بعد.</div>';box.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{el('bk-path').value=b.dataset.pick;showResult('تم اختيار: '+b.dataset.pick)});
+  // [v8.90.0] 🗑️ حذف نسخة مرفوعة — بلا رجعة، لذلك تأكيد صريح
+  box.querySelectorAll('[data-del]').forEach(btn=>btn.onclick=()=>action(btn,async()=>{
+    // [BACKUP-DELETE v8.95.0] 🐛 كان `b` غير معرّف داخل callback (اسم مختلف عن
+    // معامل forEach) ⇒ استثناء قبل الطلب، فيبدو زر الحذف «لا يعمل». صار btn.
+    const p=btn.dataset.del;
+    if(!p) throw Error('مسار الملف غير معروف — أعد تحميل القائمة');
+    if(!confirm('⚠️ حذف النسخة نهائياً من GitHub؟\n\n'+p+'\n\nلا يمكن التراجع.'))return;
+    // sha قد يكون فارغاً — السيرفر يجلبه بنفسه الآن
+    const r=await api('backup/github/delete',{repo:needRepo(),path:p,branch:v('bk-branch'),sha:btn.dataset.sha||''});
+    showResult({محذوف:true,المسار:p,المستودع:r&&r.repo});
+    btn.closest('.item')?.remove();
+  }));});
+ }
+window.SettingsUI={render(container){view=container;style();backupState.loaded=false;return backupPage();}};
+})();
