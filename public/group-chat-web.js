@@ -863,7 +863,7 @@
       ? `<button class="hck-rbtn" data-editbtn="${esc(m.id)}" title="تعديل الرسالة">✎</button>`
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
-      <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
+      <div class="hck-headline">${m.fromMe && String(document.documentElement.dataset.chatDesign||'').startsWith('modern') ? '' : profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
       ${text}${translated}${fallbackText}${deletedLine}${mediaBlock(m)}${richBlock(m)}${revoked ? '' : reactionsBlock(m)}
       <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
@@ -884,6 +884,15 @@
   function hiddenCount() {
     return state.messages.filter((m) => isSilentEvent(m)).length;
   }
+  // Date separators are a display-only part of the optional chat design.
+  function chatTimeline(list){
+    if(!String(document.documentElement.dataset.chatDesign||'').startsWith('modern'))return list.map(bubble).join('');
+    const today=new Date(),yesterday=new Date();yesterday.setDate(today.getDate()-1);let previous='';
+    return list.map(message=>{const ts=chatTimestamp(message.ts);if(!ts)return bubble(message);const date=new Date(ts);if(!Number.isFinite(date.getTime()))return bubble(message);const key=date.toDateString();if(key===previous)return bubble(message);previous=key;
+      const label=key===today.toDateString()?'اليوم':key===yesterday.toDateString()?'أمس':date.toLocaleDateString('ar',{year:'numeric',month:'long',day:'numeric'});
+      return '<div class="hck-day">'+esc(label)+'</div>'+bubble(message);
+    }).join('');
+  }
   function render(messages, preserveScroll) {
     const body = el('hck-body');
     if (!body) return;
@@ -899,7 +908,7 @@
     }
     const counter = el('hck-hidden-count');
     if (counter) counter.textContent = String(hiddenCount());
-    body.innerHTML = (state.searchContext ? '<div class="hck-archive-gap">عرض نتيجة قديمة؛ قد لا تكون الرسائل بينها وبين الأحدث محمّلة. <button type="button" id="hck-return-latest">العودة للأحدث</button></div>' : '') + (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + list.map(bubble).join('');
+    body.innerHTML = (state.searchContext ? '<div class="hck-archive-gap">عرض نتيجة قديمة؛ قد لا تكون الرسائل بينها وبين الأحدث محمّلة. <button type="button" id="hck-return-latest">العودة للأحدث</button></div>' : '') + (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + chatTimeline(list);
     el('hck-older')?.addEventListener('click',loadOlder);
     el('hck-return-latest')?.addEventListener('click',()=>{state.searchContext=false;state.messages=state.messages.filter(m=>m.pending);state.archiveHasMore=false;void load(true)});
     avatarObserver?.disconnect();avatarObserver=null;
@@ -2953,6 +2962,8 @@
     state.seen.clear();
     closeReactionSheet();
   }
+
+  window.addEventListener('chat-design-change',()=>{if(el('hck-bg'))render(state.messages,true)});
 
   window.ChatUI = {
     open, close, load, openMemberSheet, openGroupProfile, openChatOptions,

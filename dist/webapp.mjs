@@ -260,6 +260,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.get('/push-icon.png',(_req,res)=>{res.setHeader('Content-Type','image/png');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/apple-icon.png',import.meta.url))));});
   app.get('/theme.js',(_req,res)=>{ servePublicJs(res, 'theme.js'); });
   app.get('/theme.css',(_req,res)=>{ res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/theme.css', import.meta.url)))); });
+  app.get('/chat-design.css',(_req,res)=>{try{res.setHeader('Content-Type','text/css; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/chat-design.css',import.meta.url))))}catch{res.status(404).end()}});
+  app.get('/chat-paper.jpg',(_req,res)=>{try{res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/chat-paper.jpg',import.meta.url))))}catch{res.status(404).end()}});
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
   app.post('/api/sitegen/start',parseJson,guard(async(uid,req)=>siteWeb().start(uid,req.body||{})));
   app.post('/api/sitegen/stop',parseJson,guard(async(uid,req)=>siteWeb().stop(uid,req.body?.code)));
@@ -2485,12 +2487,13 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script src="/fonts.js?v=1"></script>
 <link rel="stylesheet" href="/fonts.css?v=1">
 <link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/chat-design.css?v=1">
 <title>لوحة البوت</title>
 <script>window.__TG_READY__=0;</script>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
-<script defer src="/settings-web.js?v=archive2" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
+<script defer src="/settings-web.js?v=chat-design1" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
@@ -4728,6 +4731,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=sticker-names-readers-1"></script>
+<script defer src="/group-chat-web.js?v=chat-design1"></script>
 </body>
 </html>`;

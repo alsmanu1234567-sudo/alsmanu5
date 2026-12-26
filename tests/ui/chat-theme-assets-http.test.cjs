@@ -1,0 +1,6 @@
+const test=require('node:test'),assert=require('node:assert/strict'),http=require('node:http');
+test('the bot serves the optional chat design and local wallpaper',async()=>{
+ const {registerWebApp}=await import('../../dist/webapp.mjs');const routes=new Map();registerWebApp({get(p,...h){routes.set('GET '+p,h)},post(){},use(){}},{});
+ const server=http.createServer((req,res)=>{res.status=function(n){this.statusCode=n;return this};const handlers=routes.get(req.method+' '+new URL(req.url,'http://x').pathname);if(!handlers){res.statusCode=404;return res.end()}Promise.resolve(handlers[0](req,res,()=>{})).catch(()=>{res.statusCode=500;res.end()})});await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
+ try{let r=await fetch(base+'/chat-design.css?v=1');assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/text\/css/);assert.match(await r.text(),/data-chat-design/);r=await fetch(base+'/chat-paper.jpg');assert.equal(r.status,200);assert.match(r.headers.get('content-type'),/image\/jpeg/);assert.ok((await r.arrayBuffer()).byteLength>10000);r=await fetch(base+'/theme.js');assert.equal(r.status,200);assert.match(await r.text(),/bot_chat_design_v1/)}finally{server.closeAllConnections?.();await new Promise(r=>server.close(r))}
+});

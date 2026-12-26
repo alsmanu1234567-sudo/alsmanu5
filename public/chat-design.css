@@ -1,0 +1,65 @@
+/* Optional chat-only design adapted from the user's supplied archive.
+   The original design is untouched unless the user selects this in settings. */
+html[data-chat-design^="modern"] :is(#hck-bg,.ch-wrap,#ch-sheet,#hck-member,#hck-group,#hck-chatopts,.hck-sticker-editor){
+  --bg:#eff5fc;--paper:#eff5fc;--card:#fff;--card2:#f3f6fa;--line:#e0e8f1;--txt:#16243b;--mut:#60718b;--acc:#1969ed;--accD:#fff;--ok:#08845f;--del:#bd3946;--warn:#9e6413;--texture:.046;--wash:#e8f0ff;--chat-shadow:0 2px 6px #16243b12,0 1px 2px #16243b0a;color-scheme:light;
+}
+html[data-chat-design="modern-dark"] :is(#hck-bg,.ch-wrap,#ch-sheet,#hck-member,#hck-group,#hck-chatopts,.hck-sticker-editor){
+  --bg:#101b2c;--paper:#101b2c;--card:#16243b;--card2:#22334b;--line:#35465d;--txt:#f5f8ff;--mut:#adc0d9;--acc:#1969ed;--accD:#fff;--ok:#54d9aa;--del:#ff9ea7;--warn:#f4c16c;--texture:.055;--wash:#243d62;color-scheme:dark;
+}
+html[data-chat-design^="modern"] #hck-bg{background:var(--paper);color:var(--txt);height:100dvh}
+html[data-chat-design^="modern"] body #hck-bg::before{content:'';display:block;position:absolute;inset:0;background:url('./chat-paper.jpg') center/580px repeat;opacity:var(--texture);filter:none;pointer-events:none;z-index:0}
+html[data-chat-design="modern-dark"] body #hck-bg::before{filter:invert(1)}
+html[data-chat-design^="modern"] body #hck-bg::after{display:none}
+html[data-chat-design^="modern"] #hck-bg .hck-head{padding:12px;min-height:72px;box-sizing:border-box;gap:8px;background:var(--card);border-bottom:1px solid var(--line);backdrop-filter:none}
+html[data-chat-design^="modern"] #hck-bg .hck-av,html[data-chat-design^="modern"] #hck-bg .hck-av img{width:44px;height:44px;border:0;border-radius:50%;background:var(--wash);color:var(--acc);box-shadow:none}
+html[data-chat-design^="modern"] #hck-bg .hck-title b{font-size:18px;line-height:1.4;color:var(--txt);text-shadow:none;letter-spacing:0}
+html[data-chat-design^="modern"] #hck-bg .hck-title small{font-size:13px;color:var(--mut);direction:rtl;text-align:right}
+html[data-chat-design^="modern"] #hck-bg .hck-title small:is(.typing,.is-online){color:var(--ok)}
+html[data-chat-design^="modern"] #hck-bg .hck-head .hck-ico{border:0;border-radius:50%;background:transparent;color:var(--mut);box-shadow:none}
+html[data-chat-design^="modern"] #hck-bg .hck-pill{border:0;background:var(--card2);color:var(--mut)}
+html[data-chat-design^="modern"] #hck-bg .hck-curtain{border:0;box-shadow:none;background:var(--card)}
+html[data-chat-design^="modern"] #hck-bg .hck-tools{background:var(--card);border-color:var(--line)}
+html[data-chat-design^="modern"] #hck-bg .hck-curtain-handle{background:var(--card);color:var(--mut);border-color:var(--line)}
+html[data-chat-design^="modern"] #hck-bg .hck-body{padding:18px 15px;gap:12px;scrollbar-color:var(--line) transparent}
+html[data-chat-design^="modern"] #hck-bg .hck-body>*{flex-shrink:0}
+html[data-chat-design^="modern"] #hck-bg .hck-day{align-self:center;padding:4px 17px;border-radius:16px;font-size:13px;background:var(--card);color:var(--mut);box-shadow:var(--chat-shadow)}
+html[data-chat-design^="modern"] #hck-bg .hck-msg{align-self:flex-end;max-width:min(82%,610px);background:var(--card);border:0;box-shadow:var(--chat-shadow);border-radius:18px 18px 18px 5px;padding:9px 14px 6px;color:var(--txt);min-width:76px}
+html[data-chat-design^="modern"] #hck-bg .hck-msg.me{align-self:flex-start;border:0;border-radius:18px 18px 5px 18px;background:var(--acc);color:var(--accD)}
+html[data-chat-design^="modern"] #hck-bg .hck-msg .hck-txt{font-size:16px;line-height:1.55;color:inherit;overflow-wrap:anywhere}
+html[data-chat-design^="modern"] #hck-bg .hck-msg .hck-headline{align-items:center;gap:6px}
+html[data-chat-design^="modern"] #hck-bg .hck-msg.me .hck-mention{color:inherit;text-decoration:underline}
+html[data-chat-design^="modern"] #hck-bg .hck-who{font-family:inherit;font-size:12px;line-height:1.4;font-weight:700;color:var(--acc);letter-spacing:0}
+html[data-chat-design^="modern"] #hck-bg .hck-meta{direction:ltr;gap:5px;margin-top:4px;font-family:inherit;font-size:12px;font-weight:400;line-height:1.4;color:var(--mut);flex-wrap:wrap}
+html[data-chat-design^="modern"] #hck-bg .me .hck-meta{color:var(--accD)}
+html[data-chat-design^="modern"] #hck-bg .me .hck-meta :is(.hck-ticks,.hck-count,.hck-edited){color:var(--accD);text-shadow:none}
+html[data-chat-design^="modern"] #hck-bg .me .hck-meta :is(.hck-rbtn,.hck-dl){background:#ffffff26;border-color:#ffffff42;color:#fff}
+html[data-chat-design^="modern"] #hck-bg .hck-meta :is(.hck-rbtn,.hck-dl){min-height:30px}
+html[data-chat-design^="modern"] #hck-bg .hck-rep{background:var(--card2);color:var(--mut);border:0;border-radius:10px}
+html[data-chat-design^="modern"] #hck-bg .me .hck-rep{background:#ffffff26;color:#fff}
+html[data-chat-design^="modern"] #hck-bg .hck-media:not(.sticker){max-width:100%;max-height:325px;object-fit:cover;border-radius:14px;border:0}
+html[data-chat-design^="modern"] #hck-bg .hck-foot{border:none;background:transparent;box-shadow:none;padding:0 12px max(14px,env(safe-area-inset-bottom));backdrop-filter:none;z-index:4}
+html[data-chat-design^="modern"] #hck-bg .hck-row{gap:8px;align-items:center;background:var(--card);padding:6px 10px 6px 6px;box-shadow:var(--chat-shadow);border:1px solid var(--line);border-radius:30px}
+html[data-chat-design^="modern"] #hck-bg .hck-row:focus-within{border-color:var(--acc)}
+html[data-chat-design^="modern"] #hck-bg .hck-row .hck-compose-box{border:0;background:none;align-items:center;padding:0;min-height:42px}
+html[data-chat-design^="modern"] #hck-bg .hck-row #hck-in{font-size:16px;line-height:1.4;padding:10px 5px;background:transparent;color:var(--txt);box-shadow:none}
+html[data-chat-design^="modern"] #hck-bg .hck-row .hck-compose-tool{color:var(--mut)}
+html[data-chat-design^="modern"] #hck-bg .hck-row .hck-compose-action{width:44px;height:44px;min-height:44px;min-width:44px;padding:10px;background:var(--acc);color:var(--accD)}
+html[data-chat-design^="modern"] #hck-bg .hck-reply{background:var(--card);color:var(--txt);border-color:var(--acc);border-radius:14px;box-shadow:var(--chat-shadow)}
+html[data-chat-design^="modern"] #hck-bg .hck-attach{max-height:55dvh;overflow:auto}
+/* List styling follows the same design without replacing its existing controls. */
+html[data-chat-design^="modern"] .ch-wrap{padding:16px;border-radius:20px;background:var(--card);color:var(--txt);gap:12px}
+html[data-chat-design^="modern"] .ch-wrap .ch-head{min-height:60px;padding:4px 2px;border:0;border-radius:0;box-shadow:none;background:var(--card)}
+html[data-chat-design^="modern"] .ch-wrap .ch-head .tt b{font-size:21px;color:var(--txt)}
+html[data-chat-design^="modern"] .ch-wrap .ch-emblem{border-radius:50%;border:0;background:var(--wash);color:var(--acc)}
+html[data-chat-design^="modern"] .ch-wrap .ch-account{border:0;background:var(--card2)}
+html[data-chat-design^="modern"] .ch-wrap .ch-find{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:14px}
+html[data-chat-design^="modern"] .ch-wrap .ch-list{gap:0}
+html[data-chat-design^="modern"] .ch-wrap .ch-row{min-height:78px;padding:12px;border:0;border-radius:15px;background:var(--card);box-shadow:none}
+html[data-chat-design^="modern"] .ch-wrap .ch-row:hover{background:var(--card2);transform:none}
+html[data-chat-design^="modern"] .ch-wrap .ch-av{width:51px;height:51px;border:0;border-radius:50%;background:var(--wash);color:var(--acc)}
+html[data-chat-design^="modern"] .ch-wrap .ch-top b{font-size:16px;color:var(--txt)}
+html[data-chat-design^="modern"] .ch-wrap :is(.ch-prev,.ch-num,.ch-time){color:var(--mut);font-size:13px}
+html[data-chat-design^="modern"] .ch-wrap .ch-gear{border:0;border-radius:50%;background:var(--card2);color:var(--mut)}
+html[data-chat-design^="modern"] .ch-wrap .ch-empty{background:var(--card);border-color:var(--line);color:var(--mut)}
+@media(max-width:365px){html[data-chat-design^="modern"] #hck-bg .hck-row{gap:2px;padding-inline:5px}html[data-chat-design^="modern"] #hck-bg .hck-row .hck-compose-tool{width:33px;padding:6px}html[data-chat-design^="modern"] #hck-bg .hck-head .hck-ico{width:36px;height:38px}html[data-chat-design^="modern"] #hck-bg .hck-title b{font-size:16px}}
+@media(min-width:801px){html[data-chat-design^="modern"] #hck-bg .hck-body{padding:24px max(5%,(100% - 980px)/2);gap:14px}html[data-chat-design^="modern"] #hck-bg .hck-foot{padding:0 max(3.5%,(100% - 1040px)/2) 22px}}

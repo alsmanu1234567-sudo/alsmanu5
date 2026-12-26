@@ -44,6 +44,24 @@
     const tabs = document.querySelector('.tabs');
     if (tabs) new MutationObserver(updateSurface).observe(tabs, {attributes:true,attributeFilter:['class'],subtree:true});
   }
+  // The chat design is independent of the site palette and stays on this device.
+  const chatKey='bot_chat_design_v1';
+  const chatCatalog=[
+    {id:'original',label:'الشكل القديم',preview:['#18142e','#433659','#b8a1ff']},
+    {id:'modern',label:'الشكل الجديد · فاتح',preview:['#eff5fc','#ffffff','#1969ed']},
+    {id:'modern-dark',label:'الشكل الجديد · داكن',preview:['#101b2c','#16243b','#1969ed']},
+  ];
+  const normalizeChat=value=>chatCatalog.some(theme=>theme.id===value)?value:'original';
+  const readChat=()=>{try{return normalizeChat(localStorage.getItem(chatKey))}catch{return 'original'}};
+  let chatDesign=readChat();
+  function applyChat(value,persist){
+    chatDesign=normalizeChat(value);document.documentElement.dataset.chatDesign=chatDesign;
+    if(persist)try{localStorage.setItem(chatKey,chatDesign)}catch{}
+    window.dispatchEvent(new CustomEvent('chat-design-change',{detail:{design:chatDesign}}));return chatDesign;
+  }
+  window.ChatDesign={get:()=>chatDesign,set:value=>applyChat(value,true),list:()=>chatCatalog.map(({id,label,preview})=>({id,label,preview:[...preview]}))};
+  window.addEventListener('storage',event=>{if(event.key===chatKey || event.key===null)applyChat(readChat(),false)});
+  applyChat(chatDesign,false);
   window.AppTheme = { get: () => current, set: value => apply(value, true), list: () => catalog.map(({id,label,preview})=>({id,label,preview:[...preview]})) };
   window.addEventListener('storage', event => { if (event.key === key || event.key === null) apply(readSaved(), false); });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchTabs, {once:true}); else watchTabs();
