@@ -33,15 +33,14 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   let sock=null,list=[],fetched=false,error='';
   try{if(typeof resolveGroupSock==='function')sock=await resolveGroupSock(String(uid),number);}catch{}
   if(sock?.groupFetchAllParticipating){
-    try{const found=await sock.groupFetchAllParticipating();list=found?Object.values(found):[];fetched=true;}
+    try{const found=await sock.groupFetchAllParticipating();if(!found || typeof found!=='object' || Array.isArray(found))throw Error('invalid groups');list=Object.entries(found).map(([id,g])=>g&&typeof g==='object'?{...g,id:g.id||id}:null).filter(Boolean);fetched=true;}
     catch{error='تعذّر جلب المجموعات من واتساب؛ المعروض مجموعات محفوظة لهذا الرقم فقط.';}
   } else error='الرقم غير متصل؛ المعروض مجموعات محفوظة لهذا الرقم فقط.';
   if(!fetched && typeof getSavedGroups==='function'){
-    const saved=await getSavedGroups(String(uid),number);
-    if(Array.isArray(saved))list=saved;
+    try{const saved=await getSavedGroups(String(uid),number);if(Array.isArray(saved))list=saved;}catch{error+=' تعذّرت قراءة القائمة المحفوظة.';}
   }
   const pins=new Set(listPins(uid).map(String));
-  const valid=list.filter(g=>/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(String(g.id||g.jid||'')));
+  const valid=list.filter(g=>g && typeof g==='object' && /^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(String(g.id||g.jid||'')));
   const sorted=sortGroups(valid,pins);
   return {groups:sorted.map(g=>({id:String(g.id||g.jid),subject:String(g.subject||g.name||g.title||g.id),size:Number(g.size||g.members||(Array.isArray(g.participants)?g.participants.length:0)||0),pinned:pins.has(String(g.id||g.jid))})),total:sorted.length,online:Boolean(sock),fetched,warning:error,scoped:true,phone:number};
  }

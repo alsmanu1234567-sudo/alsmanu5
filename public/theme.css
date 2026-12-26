@@ -235,3 +235,27 @@ html .ch-dot{background:var(--ok);border-color:var(--card);box-shadow:none}
 html #hck-source-picker>div{background:var(--card)!important;color:var(--txt)!important;border:1px solid var(--line)}
 html #hck-source-picker button{background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--txt)}
 html :is(#hck-bg,.hm-overlay,.ch-wrap,.ch-sheet) :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* Header, navigation and chat composer: semantic colors follow every palette. */
+html[data-theme] .hdr{padding:16px 18px 14px;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 8px 28px #0002}
+html[data-theme] .brandline{min-width:0;gap:10px}
+html[data-theme] .brand-copy{flex:1;min-width:0}
+html[data-theme] .brandicon{flex:none;width:46px;height:46px;border-radius:15px;background:var(--acc);color:var(--accD);box-shadow:0 6px 18px #0002}
+html[data-theme] .brandeyebrow{display:block;color:var(--mut);font-size:11px;font-weight:700;line-height:1.3}
+html[data-theme] .hdr h1{font-size:17px;line-height:1.5;white-space:normal;color:var(--txt)}
+html[data-theme] .header-refresh{flex:none;margin:0;width:42px;height:42px;border-radius:13px;background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+html[data-theme] .hdr .sub{display:block;margin:12px 0 0;padding:9px 12px;border-radius:12px;background:var(--card2);border:1px solid var(--line);color:var(--mut);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+html[data-theme] .tabs{gap:6px;align-items:stretch;padding:6px;margin:12px 18px 14px;background:var(--card);border:1px solid var(--line);border-radius:17px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+html[data-theme] .tab{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:8px 13px;color:var(--mut);background:transparent;border:1px solid transparent;border-radius:12px;font-size:12px;font-weight:700;box-shadow:none}
+html[data-theme] .tab-icon{display:inline-flex;width:18px;height:18px;flex:none}
+html[data-theme] .tab-icon svg{width:100%;height:100%}
+html[data-theme] .tab.act{background:var(--acc);color:var(--accD);border-color:var(--acc);box-shadow:0 4px 12px #0002}
+html[data-theme] :is(.tab,.header-refresh):focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+html .hck-foot{padding:10px 12px max(12px,env(safe-area-inset-bottom));box-shadow:0 -5px 22px #0002}
+html .hck-row{align-items:flex-end;gap:7px}
+html .hck-row .hck-ico{width:42px;min-width:42px;height:44px;border-radius:13px}
+html .hck-in{min-height:44px;max-height:120px;padding:11px 13px;border-radius:14px;line-height:1.45}
+html .hck-send{min-width:58px;min-height:44px;padding:0 13px;border-radius:13px;font-weight:800}
+html .hck-note{margin-top:7px;text-align:start;font:600 11px/1.5 system-ui,sans-serif;background:transparent!important;border:0;padding:0}
+@media(max-width:380px){html[data-theme] .hdr{padding:13px 12px}html[data-theme] .brandicon{width:40px;height:40px}html[data-theme] .hdr h1{font-size:15px}html[data-theme] .pwa-install-btn{padding:8px;font-size:11px}html[data-theme] .tabs{margin-inline:12px;max-width:calc(100% - 24px)}html .hck-foot{padding-inline:8px}html .hck-row{gap:5px}html .hck-row .hck-ico{width:38px;min-width:38px}html .hck-send{min-width:52px;padding-inline:9px}}
+@media(min-width:760px){html[data-theme] .tabs{margin-inline:auto;max-width:min(100% - 48px,1000px);padding:6px}}

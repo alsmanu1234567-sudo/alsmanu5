@@ -2202,7 +2202,7 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
 </head>
 <body>
 <div class="hdr">
-  <div class="brandline"><span class="brandicon">✦</span><div><span class="brandeyebrow">لوحة البوت</span><h1>إدارة واتساب <span class="dot off" id="waDot"></span></h1></div><button class="header-refresh" type="button" onclick="load()" aria-label="تحديث البيانات">↻</button></div>
+  <div class="brandline"><span class="brandicon" aria-hidden="true">✦</span><div class="brand-copy"><span class="brandeyebrow">لوحة البوت</span><h1>إدارة واتساب <span class="dot off" id="waDot"></span></h1></div><button class="header-refresh" type="button" onclick="load()" aria-label="تحديث البيانات">↻</button></div>
   <div class="sub" id="subTitle">جارٍ التحميل…</div>
 </div>
 
@@ -2211,22 +2211,22 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <span class="ic">🔍</span>
 </div>
 
-<div class="tabs">
-  <button class="tab" data-tab="dashboard">🏠 الرئيسية</button>
-  <button class="tab act" data-tab="rules">📋 القواعد</button>
-  <button class="tab" data-tab="channels">📺 القنوات</button>
-  <button class="tab" data-tab="status">📸 الحالات</button>
-  <button class="tab" data-tab="members">👥 مركز الأعضاء</button>
-  <button class="tab" data-tab="groups">👥 المجموعات</button>
-  <button class="tab" data-tab="chats">💬 الشات</button>
-  <button class="tab" data-tab="replies">💬 الردود</button>
-  <button class="tab" data-tab="schedule">⏰ الجدولة</button>
-  <button class="tab" data-tab="ai">✦ الذكاء</button>
-  <button class="tab" data-tab="messages">💬 الرسائل</button>
-  <button class="tab" data-tab="mymsgs">📨 رسائلي</button>
-  <button class="tab" data-tab="autoJoin">🔗 الانضمام التلقائي</button>
-  <button class="tab" data-tab="sessions">🔗 ربط الجلسة</button>
-  <button class="tab" data-tab="settings">⚙️ الإعدادات</button>
+<div class="tabs" role="navigation" aria-label="أقسام لوحة البوت">
+  <button class="tab" data-tab="dashboard" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h14V9M9 20v-6h6v6"/></svg></span><span class="tab-label">الرئيسية</span></button>
+  <button class="tab act" data-tab="rules" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H5v16h14V4h-3M9 3h6v3H9zM8 11h8M8 15h8"/></svg></span><span class="tab-label">القواعد</span></button>
+  <button class="tab" data-tab="channels" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="m9 3 3 3 3-3M9 21h6"/></svg></span><span class="tab-label">القنوات</span></button>
+  <button class="tab" data-tab="status" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-dasharray="7 3"/><path d="M12 8v4l3 2"/></svg></span><span class="tab-label">الحالات</span></button>
+  <button class="tab" data-tab="members" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5"/></svg></span><span class="tab-label">مركز الأعضاء</span></button>
+  <button class="tab" data-tab="groups" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 14a5 5 0 0 1 5 5"/></svg></span><span class="tab-label">المجموعات</span></button>
+  <button class="tab" data-tab="chats" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg></span><span class="tab-label">الشات</span></button>
+  <button class="tab" data-tab="replies" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8H9L5 12l4 4h11"/><path d="M4 4v16"/></svg></span><span class="tab-label">الردود</span></button>
+  <button class="tab" data-tab="schedule" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 3v6M16 3v6M4 11h16M9 16h3"/></svg></span><span class="tab-label">الجدولة</span></button>
+  <button class="tab" data-tab="ai" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 2 7 7 3-7 3-2 7-2-7-7-3 7-3 2-7ZM19 3v4M17 5h4"/></svg></span><span class="tab-label">الذكاء</span></button>
+  <button class="tab" data-tab="messages" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg></span><span class="tab-label">الرسائل</span></button>
+  <button class="tab" data-tab="mymsgs" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H9l-5 4z"/><path d="m9 10 2 2 4-4"/></svg></span><span class="tab-label">رسائلي</span></button>
+  <button class="tab" data-tab="autoJoin" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></span><span class="tab-label">الانضمام التلقائي</span></button>
+  <button class="tab" data-tab="sessions" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10 5h4M11 19h2"/></svg></span><span class="tab-label">ربط الجلسة</span></button>
+  <button class="tab" data-tab="settings" type="button"><span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg></span><span class="tab-label">الإعدادات</span></button>
 </div>
 
 <div class="container">
@@ -2518,7 +2518,7 @@ async function addChannel(jsonStr){
 function selectTab(tab, shouldRender=true){
   if (TAB === "schedule" && tab !== "schedule" && typeof window.ScheduleUI?.leave === "function" && !window.ScheduleUI.leave()) return;
   TAB = ["dashboard", "schedule", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions", "settings"].includes(tab) ? tab : "rules";
-  document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
+  document.querySelectorAll(".tab").forEach(t=>{const active=t.dataset.tab===TAB;t.classList.toggle("act",active);if(active)t.setAttribute("aria-current","page");else t.removeAttribute("aria-current");});
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="chats" ? "ابحث باسم الشخص أو رقمه…" : TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"

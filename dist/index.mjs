@@ -1,3 +1,4 @@
+import {createReactionGroupProviders} from '../services/reaction-group-socket.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import {attachChatIngress} from './lib/chat-ingress.mjs';
 import {ownedNumberForSocket, createWhatsAppNumberResolver, createIngressNumberSelector} from '../services/whatsapp-number-context.mjs';
@@ -335771,6 +335772,8 @@ try {
   const { createScheduleWebService } = await import("../services/schedule-web.mjs");
   const { createAiWebService } = await import("./ai-web.mjs");
   const { createMyMsgsWebService } = await import("./my-msgs-web.mjs");
+  const _reactionForward = await import("./forward.mjs");
+  const _reactionGroups = createReactionGroupProviders({forward:_reactionForward,numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions});
   const { createMessagesWebService } = await import("../services/messages-settings.mjs");
   const { createGroupMemberManager } = await import("../services/group-member-manager.mjs");
   init_my_msgs();
@@ -336026,17 +336029,11 @@ try {
     }}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
       // [NUMBER-INFO v8.67.0] سوكت حيّ لرقم القسم + جهات الاتصال المحفوظة
       resolveSock:(uid,phone)=>{try{const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});const sock=found?.sock||_waSockMod.unwrapSock(found?.value);if(sock)return sock;const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const s2=live(String(uid));if(s2)return s2;}}catch{}return null;},
-      resolveGroupSock:(uid,phone)=>{
-        const direct=_fwModRef?.sockForNumber?.(uid,phone);if(direct)return direct;
-        const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});
-        const sock=found?.sock,expected=String(phone||'').replace(/\D/g,''),actual=String(_mmMod.resolveMyMsgsSocketNumber(getUser(String(uid)),sock)||'').replace(/\D/g,'');
-        return expected&&actual===expected&&!['closed','closing'].includes(_waSockMod.socketState(sock))?sock:null;
-      },
-      getSavedGroups:(uid,phone)=>{const n=String(phone||'').replace(/\D/g,'');return (_fwModRef?.userGroups?.(uid,phone)||[]).filter(g=>n&&String(g.phoneNumber||'').replace(/\D/g,'')===n);},
+      ..._reactionGroups,
       getContacts:(uid)=>{try{return inMemoryDB.contacts?.get?.(String(uid))||getContacts?.(String(uid))||[];}catch{return [];}}}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
-  const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");
+  const { setForwardSessionResolver, setForwardGroupsProvider } = _reactionForward;
   // القيم المخزنة نوعان: السوكت مباشرة (مفتاح userId) أو كائن جلسة يغلّف
   // السوكت داخل .sock (مفاتيح userId_رقم) — يجب فك التغليف والتحقق من الصلاحية
   const _unwrapSock = (v) => {

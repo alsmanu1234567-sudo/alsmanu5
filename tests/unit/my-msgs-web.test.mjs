@@ -42,3 +42,11 @@ test('group picker fetches only the selected owned number and scopes offline fal
  assert.deepEqual(selected,[['a','111111111'],['a','222222222']]);assert.deepEqual(saved,[['a','222222222']]);
  await assert.rejects(()=>svc.groups('a','333333333'),/غير مرتبط/);await assert.rejects(()=>svc.groups('a',''),/غير مرتبط/);
 });
+
+test('picker handles malformed group entries and unavailable saved cache without leaking other numbers',async()=>{
+ const users={a:{whatsappNumbers:[{number:'111111111'}]}};
+ const service=createMyMsgsWebService({getUser:u=>users[u],inMemoryDB:{sessions:new Map()},resolveGroupSock:()=>({groupFetchAllParticipating:async()=>({'123@g.us':{subject:'named'},'bad@g.us':null})})});
+ const fetched=await service.groups('a','111111111');assert.deepEqual(fetched.groups.map(g=>g.id),['123@g.us']);assert.equal(fetched.scoped,true);
+ const broken=createMyMsgsWebService({getUser:u=>users[u],inMemoryDB:{sessions:new Map()},resolveGroupSock:()=>({groupFetchAllParticipating:async()=>null}),getSavedGroups:()=>{throw Error('disk')}});
+ const out=await broken.groups('a','111111111');assert.equal(out.fetched,false);assert.deepEqual(out.groups,[]);assert.match(out.warning,/المحفوظة/);
+});

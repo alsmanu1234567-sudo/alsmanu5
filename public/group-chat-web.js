@@ -1385,7 +1385,7 @@
   }
   function startLongPoll() {
     if (state.lpBusy || !state.jid) return;
-    setNote('🟡 المسار المباشر غير متاح — البث البديل يعمل', 'warn');
+    setNote('🟡 اتصال بديل', 'warn');
     longPollLoop(state.streamGeneration);
   }
   function startWatchdog() {
@@ -1423,7 +1423,7 @@
       if (generation !== state.streamGeneration) return;
       state.reconnectDelay = 900;
       markLive();
-      setNote('🟢 بث مباشر — الرسائل تظهر لحظياً', 'ok');
+      setNote('🟢 متصل مباشرة', 'ok');
       catchUp();
     };
     source.onmessage = (event) => {
@@ -1542,7 +1542,7 @@
       else if (index >= 0) state.messages[index].pending = false;
       state.pending.delete(tempId);
       render(state.messages, true);
-      setNote('🟢 أُرسلت — بانتظار الإيصال', 'ok');
+      setNote('🟢 أُرسلت · بانتظار الإيصال', 'ok');
       setTimeout(() => catchUp(), 900);
     } catch (error) {
       if(error?.code==='CHAT_SCOPE_CHANGED')return;
@@ -1677,11 +1677,11 @@
         <div class="hck-row">
           <button class="hck-ico" id="hck-pic" title="صورة/فيديو/ملف">📎</button>
           <button class="hck-ico" id="hck-mic" title="رسالة صوتية">🎤</button>
-          <textarea class="hck-in" id="hck-in" rows="1" placeholder="// اكتب رسالة… Enter للإرسال"></textarea>
+          <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter للإرسال، وShift مع Enter لسطر جديد"></textarea>
           <button class="hck-send" id="hck-send">إرسال</button>
         </div>
         <input type="file" id="hck-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none">
-        <div class="hck-note" id="hck-note">🟡 يبدأ البث اللحظي عند فتح المحادثة</div>
+        <div class="hck-note" id="hck-note">🟡 جارٍ الاتصال…</div>
       </footer>
     </div>`;
     document.body.appendChild(bg);
