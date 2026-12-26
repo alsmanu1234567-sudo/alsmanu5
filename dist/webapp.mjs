@@ -1880,11 +1880,31 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     res.setHeader('Content-Type','audio/ogg; codecs=opus');res.setHeader('Cache-Control','no-store');res.end(audio);
   }));
 
+  // A previously saved, pre-converted WebP is sent as a WhatsApp sticker,
+  // not as an ordinary image. No client-supplied URL is downloaded here.
+  app.post('/api/wa/chat/send-sticker',(req,res,next)=>{
+    const uid=authUid(req);if(!uid)return res.status(401).json({error:'غير مصرح'});
+    try{if(!isChatJid(canonChatJid(req.query?.jid)))throw Error('المحادثة غير صالحة');chatContext(uid,req.query?.sourceNumberId,true)}catch(e){return res.status(400).json({error:e.message})}
+    let size=0,failed=false;const chunks=[];req.on('data',chunk=>{size+=chunk.length;if(size>900*1024){if(!failed){failed=true;res.status(413).json({error:'الملصق أكبر من المسموح'});}return;}chunks.push(chunk)});req.on('end',()=>{if(!failed){req.body=Buffer.concat(chunks);next()}});req.on('error',()=>{if(!failed){failed=true;res.status(400).json({error:'تعذّر قراءة الملف'})}});
+  },guard(async(uid,req)=>{
+    const jid=canonChatJid(req.query?.jid);if(!isChatJid(jid))throw Error('المحادثة غير صالحة');
+    const ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.query?.sourceNumberId):chatContext(uid,req.query?.sourceNumberId,true);
+    const bytes=req.body;if(!Buffer.isBuffer(bytes)||bytes.length<12||bytes.length>900*1024||bytes.toString('ascii',0,4)!=='RIFF'||bytes.toString('ascii',8,12)!=='WEBP'||bytes.readUInt32LE(4)!==bytes.length-8)throw Error('ملصق WebP غير صالح أو أكبر من المسموح');
+    const replyId=String(req.query?.replyTo||'').trim(),quoted=replyId?CL().getMessage(uid,jid,replyId,{sourceNumberId:ctx.numberId}):null;
+    if(replyId&&!quoted)throw Error('الرسالة المقتبسة غير موجودة ضمن هذا الرقم');
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    const out=await ctx.socket.sendMessage(jid,{sticker:bytes},quoted?.raw?{quoted:quoted.raw}:undefined);const id=out?.key?.id;
+    if(!id)return {sent:true,id:null,warning:'قُبل طلب الإرسال لكن لم يصل معرّف الرسالة'};
+    ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,bytes);
+    CL().recordMessage(uid,jid,{key:{...out.key,remoteJid:jid,fromMe:true},status:1,message:out.message||{stickerMessage:{mimetype:'image/webp',fileLength:bytes.length}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});
+    return {sent:true,id};
+  }));
+
   // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
   // Search provider matches the existing text-image command in My Messages.
   app.post('/api/wa/chat/image-search',parseJson,guard(async(uid,req)=>{
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
-    const result=req.body?.searchId?imageSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newImageSearch(uid,ctx.numberId,jid,req.body?.query);
+    const result=req.body?.searchId?await imageSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newImageSearch(uid,ctx.numberId,jid,req.body?.query);
     if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');return result;
   }));
   app.post('/api/wa/chat/image-search/send',parseJson,guard(async(uid,req)=>{
@@ -4639,6 +4659,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=rich-chat-1"></script>
+<script defer src="/group-chat-web.js?v=sticker-shelf-1"></script>
 </body>
 </html>`;

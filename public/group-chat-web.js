@@ -146,6 +146,7 @@
   .hck-dl:disabled{opacity:.5;cursor:wait}
 
   /* الإدخال */
+  .hck-sticker-launch{display:flex;justify-content:flex-end;margin-top:3px}.hck-sticker-launch button{border:1px solid var(--line,#78675a);border-radius:11px;background:var(--card2,#443b38);color:var(--txt,#fff);padding:5px 10px;font:600 11px system-ui;cursor:pointer}.hck-sticker-shelf,.hck-sticker-popup{position:fixed;inset:0;z-index:10040;background:#0009;display:flex;align-items:flex-end;justify-content:center;direction:rtl}.hck-sticker-shelf>section{box-sizing:border-box;width:min(620px,100%);height:min(43dvh,360px);background:var(--card,#172a22);color:var(--txt,#fff);border:1px solid var(--line,#52705d);border-radius:20px 20px 0 0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;box-shadow:0 -12px 40px #0008}.hck-sticker-shelf-head{display:flex;align-items:center;gap:8px}.hck-sticker-shelf-head b{flex:1}.hck-sticker-shelf button,.hck-sticker-popup button{font:inherit;color:inherit;cursor:pointer}.hck-sticker-shelf-head button,.hck-sticker-popup-actions button{border:1px solid var(--line,#52705d);border-radius:10px;background:var(--card2,#294338);padding:7px 10px}.hck-sticker-shelf small{font-size:10px;color:var(--mut,#b3ccb9)}.hck-sticker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:min-content;gap:7px;overflow:auto;overscroll-behavior:contain;flex:1;min-height:0}.hck-sticker-card{position:relative;min-width:0;aspect-ratio:1;border-radius:12px;background:#ffffff08;border:1px solid #ffffff13}.hck-sticker-use{border:0;background:transparent;width:100%;height:100%;padding:8px}.hck-sticker-use img{width:100%;height:100%;object-fit:contain}.hck-sticker-badge{position:absolute;left:4px;bottom:4px;background:#18382c;color:#b5ffdc;border-radius:8px;padding:2px 5px}.hck-sticker-remove{position:absolute;right:3px;top:3px;border:1px solid #ffffff30;border-radius:50%;width:25px;height:25px;background:#321b21;color:white;line-height:1}.hck-sticker-popup{z-index:10060;align-items:center;padding:12px}.hck-sticker-popup>section{box-sizing:border-box;width:min(380px,100%);max-height:90dvh;overflow:auto;padding:15px;border:1px solid var(--line,#52705d);border-radius:20px;background:var(--card,#172a22);color:var(--txt,#fff);box-shadow:0 12px 40px #0009}.hck-sticker-popup-preview{display:grid;place-items:center;height:130px;margin:8px 0;background:#0002;border-radius:12px}.hck-sticker-popup-preview img{max-width:120px;max-height:120px;object-fit:contain}.hck-sticker-popup p{font-size:12px;color:var(--mut,#b3ccb9)}.hck-sticker-popup label{display:block;margin-top:12px;font-size:12px}.hck-sticker-popup input{display:block;max-width:100%;margin-top:5px}.hck-sticker-popup-actions{display:flex;flex-wrap:wrap;gap:6px}.hck-sticker-popup-actions button:first-child{background:var(--acc,#a9ff7a);color:var(--accD,#102018);font-weight:700}.hck-sticker-popup button:disabled{opacity:.5}
   .hck-sticker-editor{position:fixed;inset:0;z-index:10050;display:grid;place-items:center;padding:12px;background:#09060ada;direction:rtl}.hck-sticker-editor>section{box-sizing:border-box;width:min(460px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:16px;border:1px solid var(--line,#78675a);border-radius:20px;background:var(--card,#251e21);color:var(--txt,#fff);box-shadow:0 18px 60px #0009}.sticker-head{display:flex;align-items:start;justify-content:space-between;gap:8px}.sticker-head b,.sticker-head small{display:block}.sticker-head small,.sticker-help,.sticker-audio-choice small{color:var(--mut,#bbb);font-size:11px}.sticker-head button,.sticker-actions button{border:1px solid var(--line,#78675a);border-radius:12px;background:var(--card2,#443b38);color:var(--txt,#fff);padding:10px 14px;font:inherit;cursor:pointer}.sticker-preview{display:grid;place-items:center;height:175px;margin:10px 0;border-radius:14px;background:#0005;overflow:hidden}.sticker-preview img,.sticker-preview video{max-width:100%;max-height:175px}.sticker-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hck-sticker-editor label{display:block;font-size:12px;font-weight:700;margin:8px 0}.hck-sticker-editor label[hidden],.hck-sticker-editor audio[hidden]{display:none}.hck-sticker-editor input[type=number],.hck-sticker-editor input[type=file]{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid var(--line,#78675a);border-radius:10px;background:var(--card2,#443b38);color:var(--txt,#fff);font:inherit}.hck-sticker-editor audio{width:100%;height:38px}.sticker-error{color:var(--del,#ffacb1);font-size:12px;min-height:18px}.sticker-actions{display:flex;gap:8px}.sticker-actions button{flex:1}.sticker-actions [data-sticker-send]{background:var(--acc,#efd090);border-color:var(--acc,#efd090);color:var(--accD,#20140b);font-weight:800}.sticker-actions button:disabled{opacity:.55;cursor:wait}
   .hck-foot{position:relative;flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
     backdrop-filter:blur(6px)}
@@ -804,7 +805,7 @@
     const who = (!m.fromMe && m.name)
       ? `<div class="hck-who" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="اضغط لفتح بروفايل العضو">◤ ${esc(m.name)}</div>`
       : '';
-    const dl = (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
+    const dl = !revoked && m.type === 'sticker' ? `<button class="hck-dl" data-sticker-download="${esc(m.id)}">⇩ تنزيل</button>` : (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
     const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
     // [EDIT v8.59.1] تعديل رسالتي أنا فقط (واتساب لا يقبل تعديل رسائل الآخرين)
     const editBtn = (m.fromMe && !revoked)
@@ -993,8 +994,9 @@
     }));
     node.querySelectorAll('[data-media][data-kind]').forEach((media) => media.addEventListener('click', (event) => {
       event.stopPropagation();
-      openLightbox(media.getAttribute('src'), media.dataset.kind);
+      if(message.type==='sticker')void openStickerPopup(message);else openLightbox(media.getAttribute('src'), media.dataset.kind);
     }));
+    node.querySelectorAll('[data-sticker-download]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();void downloadSticker(message,button)}));
     node.querySelectorAll('[data-sticker-sound]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();void playStickerSound(message,button)}));
     node.querySelectorAll('[data-dl]').forEach((button) => button.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2008,7 +2010,7 @@
         if(!active()||local!==imageSearchState)return;local.id=out.searchId;
         local.next=Number.isInteger(out.next)&&out.next>offset?out.next:null;add(Array.isArray(out.items)?out.items:[],local);success=true;
         status.textContent=grid.children.length?(local.next!==null?'اسحب للأسفل للمزيد · اضغط صورة لإرسالها':'اضغط صورة لإرسالها'):(local.next!==null?'جارٍ تحميل المزيد…':'لم نجد صوراً؛ جرّب بحثاً آخر');
-      }catch(error){if(active()&&local===imageSearchState)status.textContent='تعذّر البحث: '+error.message}
+      }catch(error){if(active()&&local===imageSearchState){status.textContent='تعذّر البحث: '+error.message+' ';const retry=document.createElement('button');retry.type='button';retry.textContent='إعادة المحاولة';retry.onclick=()=>loadPage(first);status.appendChild(retry)}}
       finally{local.loading=false;if(success&&active()&&local===imageSearchState)scheduleMore()}
     }
     form.onsubmit=e=>{e.preventDefault();const query=input.value.trim();if(!query)return;grid.innerHTML='';imageSearchState={query,id:null,next:null,loading:false,sending:false,seen:new Set()};void loadPage(true)};
@@ -2187,6 +2189,77 @@
     if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return false; }
     return uploadBlob(file, kindOverride || kindOfFile(file), file.name || 'ملف');
   }
+  // Sticker bytes live in IndexedDB on this browser only. A stable content hash
+  // deduplicates repeated messages; a hashed login scopes the local collection.
+  const stickerStore={db:null,urls:[],busy:false,generation:0};
+  const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  async function stickerOwner(){const token=tokenOf();if(!token)throw Error('سجّل الدخول أولاً لفتح ملصقاتك');if(!window.crypto?.subtle)throw Error('حفظ الملصقات يحتاج اتصال HTTPS');return digest(new TextEncoder().encode(token));}
+  function stickerDB(){if(stickerStore.db)return stickerStore.db;stickerStore.db=new Promise((resolve,reject)=>{const req=indexedDB.open('alsmanu-sticker-library',2);req.onupgradeneeded=()=>{const db=req.result,store=db.objectStoreNames.contains('stickers')?req.transaction.objectStore('stickers'):db.createObjectStore('stickers',{keyPath:'id'});if(!store.indexNames.contains('owner'))store.createIndex('owner','owner',{unique:false})};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||Error('تعذر فتح مكتبة الملصقات'));req.onblocked=()=>reject(Error('مكتبة الملصقات مشغولة'));});stickerStore.db.catch(()=>{stickerStore.db=null});return stickerStore.db;}
+  async function stickerTransaction(mode,operation){const db=await stickerDB();return new Promise((resolve,reject)=>{const tx=db.transaction('stickers',mode),store=tx.objectStore('stickers');let req;try{req=operation(store)}catch(e){reject(e);return}tx.oncomplete=()=>resolve(req?.result);tx.onerror=()=>reject(tx.error||Error('تعذر حفظ الملصق على الجهاز'));tx.onabort=()=>reject(tx.error||Error('أُلغيت العملية'));});}
+  const stickerGet=id=>stickerTransaction('readonly',s=>s.get(id));
+  const stickerPut=entry=>stickerTransaction('readwrite',s=>s.put(entry));
+  const stickerDelete=id=>stickerTransaction('readwrite',s=>s.delete(id));
+  async function stickerList(owner){return (await stickerTransaction('readonly',s=>s.index('owner').getAll(owner))).sort((a,b)=>(b.lastUsed||0)-(a.lastUsed||0));}
+  function stickerAudioSeconds(blob){return new Promise(resolve=>{
+    const el=document.createElement('audio'),url=URL.createObjectURL(blob);let done=false;
+    const finish=value=>{if(done)return;done=true;clearTimeout(timer);el.removeAttribute('src');URL.revokeObjectURL(url);resolve(Number.isFinite(value)&&value>0?Math.max(.1,Math.min(15,value)):5)};
+    const timer=setTimeout(()=>finish(5),3500);el.onloadedmetadata=()=>finish(el.duration);el.onerror=()=>finish(5);el.preload='metadata';el.src=url;
+  });}
+  async function stickerData(visual,audio=null){
+    if(!(visual instanceof Blob)||visual.size<12||visual.size>900*1024)throw Error('حجم الملصق غير صالح');
+    const data=new Uint8Array(await visual.arrayBuffer()),tag=(a,b)=>String.fromCharCode(...data.slice(a,b));
+    if(tag(0,4)!=='RIFF'||tag(8,12)!=='WEBP'||new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(4,true)!==data.length-8)throw Error('اختر ملصق WebP صالحاً');
+    let animated=false;for(let pos=12;pos+8<=data.length;){const name=tag(pos,pos+4),size=new DataView(data.buffer,data.byteOffset+pos+4,4).getUint32(0,true);if(name==='ANIM')animated=true;if(size>data.length-pos-8)throw Error('ملف الملصق غير مكتمل');pos+=8+size+(size%2)}
+    if(audio){if(audio.size<16||audio.size>512*1024)throw Error('حجم صوت الملصق غير صالح');const bytes=new Uint8Array(await audio.arrayBuffer());if(String.fromCharCode(...bytes.slice(0,4))!=='OggS'||!new TextDecoder('latin1').decode(bytes).includes('OpusHead'))throw Error('صوت الملصق يجب أن يكون OGG/Opus');}
+    const owner=await stickerOwner();const content=await new Blob([visual,audio||new Blob([])]).arrayBuffer();const id=owner+':'+await digest(content);return {id,owner,visual,audio,animated,lastUsed:Date.now(),duration:audio?await stickerAudioSeconds(audio):0};
+  }
+  function clearStickerUrls(){for(const u of stickerStore.urls)URL.revokeObjectURL(u);stickerStore.urls=[];}
+  function stickerObjectURL(blob){const url=URL.createObjectURL(blob);stickerStore.urls.push(url);return url;}
+  async function readStickerMessage(message){
+    const epoch=state.scopeEpoch,source=state.sourceNumberId;
+    const fetchBlob=async url=>{const r=await fetch(url,{headers:{'x-webapp-token':tokenOf()},cache:'no-store'});if(!r.ok)throw Error('الملصق أو صوته لم يعد متاحاً');const b=await r.blob();if(!b.size)throw Error('الملف فارغ');return b};
+    const visual=await fetchBlob(mediaUrl(message));let audio=null;
+    if(message.hasStickerSound){const q=new URLSearchParams({jid:message.jid||state.jid,id:message.id,sourceNumberId:source});audio=await fetchBlob('/api/wa/chat/sticker-audio?'+q)}
+    if(epoch!==state.scopeEpoch||source!==state.sourceNumberId)throw Error('تغيّرت المحادثة؛ حاول مجدداً');
+    return stickerData(visual,audio);
+  }
+  async function downloadSticker(message,button){
+    if(button?.disabled)return;const epoch=state.scopeEpoch;if(button)button.disabled=true;
+    try{const r=await fetch(mediaUrl(message)+'&dl=1',{headers:{'x-webapp-token':tokenOf()},cache:'no-store'});if(!r.ok)throw Error('الملصق غير متاح');const b=await r.blob();if(epoch!==state.scopeEpoch)return;if(!b.size)throw Error('الملف فارغ');const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='sticker-'+String(message.id).replace(/[^\w-]/g,'').slice(0,40)+'.webp';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);setNote(message.hasStickerSound?'تم طلب تنزيل WebP؛ الصوت لا يُضمَّن في ملف الصورة':'تم طلب تنزيل الملصق في الهاتف','ok');}catch(e){toast(e.message)}finally{if(button)button.disabled=false;}
+  }
+  function closeStickerPopup(){el('hck-sticker-popup')?.remove();}
+  async function openStickerPopup(message){
+    closeStickerPopup();const epoch=state.scopeEpoch,root=document.createElement('div');root.id='hck-sticker-popup';root.className='hck-sticker-popup';root.innerHTML='<section role="dialog" aria-modal="true" aria-label="خيارات الملصق"><b>خيارات الملصق</b><div class="hck-sticker-popup-preview"></div><p role="status">جارٍ تجهيز الملصق…</p><div class="hck-sticker-popup-actions"><button type="button" data-save disabled>جارٍ التحقق…</button><button type="button" data-download>تنزيل في الهاتف</button><button type="button" data-close>إغلاق</button></div></section>';el('hck-bg').appendChild(root);
+    root.onclick=e=>{if(e.target===root)closeStickerPopup()};root.querySelector('[data-close]').onclick=closeStickerPopup;root.querySelector('[data-download]').onclick=()=>downloadSticker(message,root.querySelector('[data-download]'));
+    const img=document.createElement('img');img.src=mediaUrl(message);img.alt='معاينة الملصق';root.querySelector('.hck-sticker-popup-preview').appendChild(img);const status=root.querySelector('p'),save=root.querySelector('[data-save]');
+    try{const entry=await readStickerMessage(message);if(epoch!==state.scopeEpoch||!root.isConnected)return;let exists=Boolean(await stickerGet(entry.id));if(!root.isConnected)return;const update=()=>{save.textContent=exists?'إلغاء الحفظ':'حفظ الملصق';save.disabled=false;status.textContent=entry.audio?'ملصق بصوت · يُحفظ على هذا الجهاز':'ملصق · الصوت غير الظاهر هنا لن يُحفظ';};update();save.onclick=async()=>{save.disabled=true;try{if(exists)await stickerDelete(entry.id);else await stickerPut(entry);exists=!exists;update();toast(exists?'تم حفظ الملصق على الجهاز':'أُلغي حفظ الملصق');}catch(e){status.textContent=e.message;save.disabled=false;}};
+    }catch(e){if(root.isConnected)status.textContent=e.message;}
+  }
+  function closeStickerShelf(){stickerStore.generation++;el('hck-sticker-shelf')?.remove();clearStickerUrls();el('hck-open-stickers')?.setAttribute('aria-expanded','false');}
+  async function sendSavedSticker(item,button){
+    if(stickerStore.busy)return;stickerStore.busy=true;button.disabled=true;const epoch=state.scopeEpoch,source=state.sourceNumberId,replyId=state.reply?.id||'',q=new URLSearchParams({jid:state.jid,sourceNumberId:source,replyTo:replyId});
+    try{let url='/api/wa/chat/send-sticker?'+q,body=item.visual,headers={'x-webapp-token':tokenOf(),'content-type':'image/webp'};
+      if(item.audio){const meta=new TextEncoder().encode(JSON.stringify({visualBytes:item.visual.size,audioBytes:item.audio.size,duration:item.duration||5,animated:item.animated===true})),head=new Uint8Array(4);new DataView(head.buffer).setUint32(0,meta.length);body=new Blob([head,meta,item.visual,item.audio],{type:'application/octet-stream'});url='/api/wa/chat/send-sound-sticker?'+q;headers={'x-webapp-token':tokenOf(),'x-sticker-format':'v3','content-type':'application/octet-stream'};}
+      setNote('جارٍ إرسال الملصق…','warn');const r=await fetch(url,{method:'POST',headers,body}),out=await r.json().catch(()=>({}));if(!r.ok||out.error||!out.sent)throw Error(out.error||'تعذّر إرسال الملصق');
+      // Update recency only after the server accepts the send; do not resurrect
+      // an item the user deleted while the request was in flight.
+      try{const current=await stickerGet(item.id);if(current){current.lastUsed=Date.now();await stickerPut(current)}}catch{ /* send succeeded; never present it as failed */ }
+      if(epoch===state.scopeEpoch&&source===state.sourceNumberId){if(replyId&&state.reply?.id===replyId)setReply(null);setNote(out.warning||'أُرسل الملصق',out.warning?'warn':'ok');closeStickerShelf();setTimeout(()=>catchUp(),700)}
+    }catch(e){if(epoch===state.scopeEpoch){setNote('تعذّر الإرسال: '+e.message,'err');toast(e.message)}}finally{stickerStore.busy=false;if(button.isConnected)button.disabled=false;}
+  }
+  async function renderStickerShelf(){
+    const root=el('hck-sticker-shelf');if(!root)return;const gen=++stickerStore.generation,list=root.querySelector('.hck-sticker-grid'),status=root.querySelector('[role=status]'),epoch=state.scopeEpoch;clearStickerUrls();list.innerHTML='';
+    try{const owner=await stickerOwner(),items=await stickerList(owner);if(!root.isConnected||epoch!==state.scopeEpoch||gen!==stickerStore.generation)return;status.textContent=items.length?'اضغط الملصق لإرساله · مرتبة حسب آخر استخدام':'ما عندك ملصقات محفوظة بعد';
+      for(const item of items){const card=document.createElement('div');card.className='hck-sticker-card';const send=document.createElement('button');send.type='button';send.className='hck-sticker-use';send.setAttribute('aria-label',item.audio?'إرسال ملصق بصوت':'إرسال ملصق');const image=document.createElement('img');image.src=stickerObjectURL(item.visual);image.alt='';send.appendChild(image);if(item.audio){const badge=document.createElement('span');badge.className='hck-sticker-badge';badge.textContent='♫';send.appendChild(badge)}send.onclick=()=>sendSavedSticker(item,send);const del=document.createElement('button');del.type='button';del.className='hck-sticker-remove';del.setAttribute('aria-label','حذف الملصق');del.textContent='×';del.onclick=async()=>{if(!window.confirm('تحذف الملصق المحفوظ من هذا الجهاز؟'))return;try{await stickerDelete(item.id);await renderStickerShelf()}catch(e){toast(e.message)}};card.append(send,del);list.appendChild(card)}
+    }catch(e){if(root.isConnected)status.textContent=e.message;}
+  }
+  function openStickerImport(){
+    closeStickerPopup();const root=document.createElement('div');root.id='hck-sticker-popup';root.className='hck-sticker-popup';root.innerHTML='<section role="dialog" aria-modal="true" aria-label="إضافة ملصق"><b>إضافة ملصق من الجهاز</b><label>ملف WebP<input type="file" data-visual accept="image/webp,.webp"></label><label>صوت OGG/Opus اختياري<input type="file" data-audio accept="audio/ogg,.ogg,.opus"></label><p role="status">الملصقات المتحركة مدعومة حسب المتصفح</p><div class="hck-sticker-popup-actions"><button type="button" data-save>إضافة</button><button type="button" data-close>إغلاق</button></div></section>';el('hck-bg').appendChild(root);root.onclick=e=>{if(e.target===root)closeStickerPopup()};root.querySelector('[data-close]').onclick=closeStickerPopup;root.querySelector('[data-save]').onclick=async()=>{const button=root.querySelector('[data-save]');button.disabled=true;try{const file=root.querySelector('[data-visual]').files[0],audio=root.querySelector('[data-audio]').files[0]||null;if(!file)throw Error('اختر ملف ملصق أولاً');const entry=await stickerData(file,audio);if(await stickerGet(entry.id))throw Error('الملصق محفوظ بالفعل');await stickerPut(entry);closeStickerPopup();await renderStickerShelf();toast('أُضيف الملصق على الجهاز')}catch(e){root.querySelector('[role=status]').textContent=e.message;button.disabled=false;}};
+  }
+  function openStickerShelf(){
+    if(el('hck-sticker-shelf')){closeStickerShelf();return}el('hck-in')?.blur();const root=document.createElement('div');root.id='hck-sticker-shelf';root.className='hck-sticker-shelf';root.innerHTML='<section role="dialog" aria-modal="true" aria-label="الملصقات المحفوظة"><div class="hck-sticker-shelf-head"><b>✦ ملصقاتي</b><button type="button" data-add>＋ إضافة</button><button type="button" data-close aria-label="إغلاق">✕</button></div><small role="status">جارٍ التحميل…</small><div class="hck-sticker-grid"></div></section>';el('hck-bg').appendChild(root);el('hck-open-stickers')?.setAttribute('aria-expanded','true');root.onclick=e=>{if(e.target===root)closeStickerShelf()};root.querySelector('[data-close]').onclick=closeStickerShelf;root.querySelector('[data-add]').onclick=openStickerImport;root.addEventListener('keydown',e=>{if(e.key==='Escape')closeStickerShelf()});void renderStickerShelf();
+  }
+
   let stickerDraft=null;
   function closeStickerEditor(){
     const d=stickerDraft;if(!d)return;stickerDraft=null;d.controller?.abort();
@@ -2556,6 +2629,7 @@
           <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
           <button class="hck-send" id="hck-send">إرسال</button>
         </div>
+        <div class="hck-sticker-launch"><button type="button" id="hck-open-stickers" aria-expanded="false" aria-label="فتح الملصقات المحفوظة">◈ ملصقاتي</button></div>
         <input type="file" id="hck-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none">
         <div class="hck-note" id="hck-note">🟡 جارٍ الاتصال…</div>
       </footer>
@@ -2585,6 +2659,7 @@
     el('hck-test').onclick = () => selftest(true);
     el('hck-replycancel').onclick = () => setReply(null);
     el('hck-send').onclick = send;
+    el('hck-open-stickers').onclick = openStickerShelf;
     let attachmentKind='document';
     el('hck-pic').onclick = () => {const menu=el('hck-attach');menu.hidden=!menu.hidden;el('hck-pic').setAttribute('aria-expanded',String(!menu.hidden));};
     el('hck-open-image-search').onclick=()=>{el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');openImageSearch()};
@@ -2685,7 +2760,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    clearMessageAvatars();el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
+    clearMessageAvatars();el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2726,7 +2801,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    clearTimeout(imageCommandTimer);closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();
+    clearTimeout(imageCommandTimer);closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
