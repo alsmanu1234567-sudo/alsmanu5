@@ -431,6 +431,7 @@
 
   // One player lives outside the message DOM so live updates never interrupt it.
   const voice = { audio: null, key: '', rate: 1, muted: false, loading: false, error: '', pendingRatio: null };
+  const voiceDownloads = new Map();
   const voiceKey = (m) => JSON.stringify([state.sourceNumberId, state.jid, String(m.id)]);
   const voiceTime = (value) => {
     const n = Math.floor(Number(value)); if (!Number.isFinite(n) || n < 0) return '--:--';
@@ -449,7 +450,7 @@
       <div class="hck-voice-top"><span class="hck-voice-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm-6-4a6 6 0 0 0 12 0M12 17v3m-3 0h6"/></svg></span><span class="hck-voice-name">${m.type === 'ptt' ? 'رسالة صوتية' : 'مقطع صوتي'}<small>صوت</small></span><button class="hck-voice-mute" type="button" aria-label="كتم الصوت" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12-1c1.5 1 2.3 2.2 2.3 4s-.8 3-2.3 4"/></svg></button><button class="hck-voice-speed" type="button" aria-label="سرعة التشغيل">1×</button></div>
       <div class="hck-voice-controls"><button class="hck-voice-play" type="button" aria-label="تشغيل الرسالة الصوتية"><svg class="hck-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.3v13.4L19 12z"/></svg><svg class="hck-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
        <div class="hck-voice-content"><div class="hck-voice-wave"><div class="hck-voice-bars" aria-hidden="true">${bars}</div><input class="hck-voice-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="موضع تشغيل الصوت"></div><div class="hck-voice-times"><span class="hck-voice-elapsed">0:00</span><span class="hck-voice-duration">${duration}</span></div></div>
-      </div><div class="hck-voice-status" role="status">اضغط للتشغيل</div></div>`;
+      </div><div class="hck-voice-bottom"><div class="hck-voice-status" role="status">اضغط للتشغيل</div><button type="button" class="hck-voice-download" aria-label="تنزيل الصوت إلى الجهاز" title="تنزيل الصوت إلى جهازك"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 18v2h14v-2"/></svg><span>تنزيل</span></button></div></div>`;
   }
   function syncVoice() {
     const body = el('hck-body'); if (!body) return;
@@ -463,7 +464,10 @@
       let elapsed = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
       if (audio && voice.pendingRatio != null && duration) elapsed = duration * voice.pendingRatio;
       const ratio = active && voice.pendingRatio != null ? voice.pendingRatio : duration > 0 ? Math.max(0, Math.min(1, elapsed / duration)) : 0;
-      card.classList.toggle('is-playing', playing); card.classList.toggle('is-loading', Boolean(active && voice.loading)); card.classList.toggle('has-error', Boolean(active && voice.error));
+      const download = voiceDownloads.get(voiceKey(message));
+      card.classList.toggle('is-playing', playing); card.classList.toggle('is-loading', Boolean(active && voice.loading)); card.classList.toggle('has-error', Boolean((active && voice.error) || download?.state === 'error'));
+      const downloadButton = card.querySelector('.hck-voice-download'); downloadButton.disabled = download?.state === 'loading';
+      downloadButton.setAttribute('aria-label', download?.state === 'loading' ? 'جارٍ تنزيل الصوت' : 'تنزيل الصوت إلى الجهاز');
       const button = card.querySelector('.hck-voice-play');
       button.setAttribute('aria-label', playing ? 'إيقاف مؤقت للرسالة الصوتية' : 'تشغيل الرسالة الصوتية');
       card.querySelector('.hck-voice-elapsed').textContent = voiceTime(elapsed);
@@ -473,7 +477,7 @@
       card.querySelectorAll('.hck-voice-bars i').forEach((bar, index, bars) => bar.classList.toggle('played', index / bars.length < ratio));
       const speed = card.querySelector('.hck-voice-speed'); speed.textContent = `${voice.rate}×`; speed.setAttribute('aria-label', `سرعة التشغيل ${voice.rate} مرة`);
       const mute = card.querySelector('.hck-voice-mute'); mute.setAttribute('aria-pressed', String(voice.muted)); mute.setAttribute('aria-label', voice.muted ? 'إلغاء كتم الصوت' : 'كتم الصوت');
-      const status = card.querySelector('.hck-voice-status'), label = active && voice.error ? voice.error : active && voice.loading ? 'جارٍ تحميل الصوت…' : playing ? 'قيد التشغيل' : active && elapsed > 0 ? 'متوقف مؤقتاً' : 'اضغط للتشغيل';
+      const status = card.querySelector('.hck-voice-status'), label = download?.label || (active && voice.error ? voice.error : active && voice.loading ? 'جارٍ تحميل الصوت…' : playing ? 'قيد التشغيل' : active && elapsed > 0 ? 'متوقف مؤقتاً' : 'اضغط للتشغيل');
       if (status.textContent !== label) status.textContent = label;
     });
   }
@@ -512,12 +516,49 @@
     try { await audio.play(); if (voice.key === key) { voice.loading = false; syncVoice(); } }
     catch (error) { if (voice.key === key && error?.name !== 'AbortError') { voice.loading = false; voice.error = 'تعذّر تشغيل الصوت أو جلبه'; syncVoice(); } }
   }
+  function voiceDownloadName(message, type) {
+    const mimetype = String(type || '').split(';')[0].trim().toLowerCase();
+    const extensions = { 'audio/ogg':'.ogg', 'audio/opus':'.opus', 'audio/mpeg':'.mp3', 'audio/mp4':'.m4a', 'audio/aac':'.aac', 'audio/wav':'.wav', 'audio/x-wav':'.wav', 'audio/webm':'.webm', 'audio/amr':'.amr', 'audio/3gpp':'.3gp' };
+    const fallback = String(message.mimetype || '').split(';')[0].trim().toLowerCase();
+    const ext = extensions[mimetype] || extensions[fallback] || '.audio';
+    const id = String(message.id || 'message').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || 'message';
+    return `voice-${id}${ext}`;
+  }
+  async function downloadVoice(message) {
+    const key = voiceKey(message), epoch = state.scopeEpoch;
+    if (voiceDownloads.get(key)?.state === 'loading') return;
+    const item = { state:'loading', label:'جارٍ تنزيل الصوت…', controller:new AbortController() };
+    voiceDownloads.set(key, item); syncVoice();
+    try {
+      const response = await fetch(mediaUrl(message) + '&dl=1', { cache:'no-store', signal:item.controller.signal });
+      if (!response.ok) {
+        let reason = ''; try { reason = String((await response.json())?.error || '').slice(0, 140); } catch {}
+        throw Error(reason || 'الملف غير متاح الآن');
+      }
+      const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+      if (/^(text\/html|application\/json)\b/.test(contentType)) throw Error('الاستجابة ليست ملفاً صوتياً');
+      const blob = await response.blob();
+      if (!blob.size) throw Error('الملف فارغ');
+      if (item.controller.signal.aborted || epoch !== state.scopeEpoch || voiceDownloads.get(key) !== item) return;
+      const url = URL.createObjectURL(blob), anchor = document.createElement('a');
+      anchor.href = url; anchor.download = voiceDownloadName(message, contentType || blob.type); anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      try { anchor.click(); } finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+      item.state = 'done'; item.label = 'تم طلب تنزيل الصوت';
+      setTimeout(() => { if (voiceDownloads.get(key) === item) { voiceDownloads.delete(key); syncVoice(); } }, 4000);
+    } catch (error) {
+      if (item.controller.signal.aborted || epoch !== state.scopeEpoch || voiceDownloads.get(key) !== item) return;
+      item.state = 'error'; item.label = 'تعذّر التنزيل: ' + String(error?.message || 'حاول مرة أخرى').slice(0, 140);
+      setTimeout(() => { if (voiceDownloads.get(key) === item) { voiceDownloads.delete(key); syncVoice(); } }, 7000);
+    } finally { if (voiceDownloads.get(key) === item) syncVoice(); }
+  }
   function wireVoice(node, message) {
     const card = node.querySelector('.hck-voice'); if (!card) return;
     card.addEventListener('pointerdown', event => event.stopPropagation());
     card.addEventListener('click', event => event.stopPropagation());
     card.addEventListener('contextmenu', event => event.stopPropagation());
     card.querySelector('.hck-voice-play').addEventListener('click', () => { void toggleVoice(message); });
+    card.querySelector('.hck-voice-download').addEventListener('click', () => { void downloadVoice(message); });
     card.querySelector('.hck-voice-mute').addEventListener('click', () => {
       voice.muted = !voice.muted; if (voice.audio) voice.audio.muted = voice.muted; syncVoice();
     });
@@ -534,6 +575,8 @@
     });
   }
   function stopVoice() {
+    for (const item of voiceDownloads.values()) item.controller?.abort();
+    voiceDownloads.clear();
     voice.key = ''; voice.loading = false; voice.error = ''; voice.pendingRatio = null;
     if (voice.audio) { try { voice.audio.pause(); voice.audio.removeAttribute('src'); voice.audio.load(); } catch {} }
   }

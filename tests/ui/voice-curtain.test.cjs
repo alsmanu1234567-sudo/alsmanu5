@@ -1,16 +1,18 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
 const tick=()=>new Promise(r=>setTimeout(r,30));
-test('voice playback survives redraw, controls stay scoped, and curtain follows a drag not a tap',async()=>{
- const dom=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://site.example/',runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window,calls=[];w.EventSource=function(){this.readyState=1;this.close=()=>{}};
+test('voice playback and device download stay scoped, and curtain follows a drag not a tap',async()=>{
+ const dom=new JSDOM('<!doctype html><html><body></body></html>',{url:'https://site.example/',runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window,calls=[],downloads=[];let failDownload=false,slowDownload=false,finishSlow=null;w.EventSource=function(){this.readyState=1;this.close=()=>{}};w.URL.createObjectURL=()=> 'blob:mock-voice';w.URL.revokeObjectURL=()=>{};
  const proto=w.HTMLMediaElement.prototype;Object.defineProperties(proto,{paused:{configurable:true,get(){return this._paused!==false}},ended:{configurable:true,get(){return false}},duration:{configurable:true,get(){return 4}},currentTime:{configurable:true,get(){return this._position||0},set(v){this._position=v;this.dispatchEvent(new w.Event('timeupdate'))}}});
- const audio=[];const create=w.document.createElement.bind(w.document);w.document.createElement=function(tag,...rest){const e=create(tag,...rest);if(String(tag).toLowerCase()==='audio')audio.push(e);return e};
+ const audio=[];const create=w.document.createElement.bind(w.document);w.document.createElement=function(tag,...rest){const e=create(tag,...rest);if(String(tag).toLowerCase()==='audio')audio.push(e);if(String(tag).toLowerCase()==='a')e.click=()=>downloads.push({href:e.href,name:e.download});return e};
  proto.play=function(){this._paused=false;this.dispatchEvent(new w.Event('play'));this.dispatchEvent(new w.Event('playing'));return Promise.resolve()};proto.pause=function(){this._paused=true;this.dispatchEvent(new w.Event('pause'))};proto.load=function(){};
  const messages=['one','two'].map((id,i)=>({id,jid:'123@s.whatsapp.net',type:'ptt',hasMedia:true,seconds:4,mimetype:'audio/ogg',fromMe:i===0,ts:Date.now()+i}));
- w.fetch=async(url,opts={})=>{const u=String(url);calls.push(u);if(u.includes('/wait?'))throw Error('mock');return {ok:true,json:async()=>u.includes('/messages?')?{messages,group:{connected:true},cursor:0}:{ok:true,messages:[],numbers:[]}}};
+ w.fetch=async(url,opts={})=>{const u=String(url);calls.push(u);if(u.includes('/wait?'))throw Error('mock');if(u.includes('/media?')){if(slowDownload)await new Promise(r=>finishSlow=r);if(failDownload)return {ok:false,json:async()=>({error:'الوسيط غير متاح'})};return {ok:true,headers:{get:()=> 'audio/ogg; codecs=opus'},blob:async()=>new w.Blob(['audio'],{type:'audio/ogg'})}}return {ok:true,json:async()=>u.includes('/messages?')?{messages,group:{connected:true},cursor:0}:{ok:true,messages:[],numbers:[]}}};
  try{
   w.eval(fs.readFileSync(path.join(__dirname,'../../public/group-chat-web.js'),'utf8'));w.ChatUI.open({jid:'123@s.whatsapp.net',sourceNumberId:'num_a'});await tick();const d=w.document;
   assert.equal(d.querySelectorAll('.hck-voice').length,2);assert.equal(d.querySelectorAll('audio[controls]').length,0);assert.equal(audio.length,0);
   d.querySelector('.hck-voice-play').click();await tick();assert.equal(audio.length,1);assert.equal(audio[0].paused,false);assert.match(audio[0].src,/sourceNumberId=num_a/);assert.match(audio[0].src,/id=one/);
+  d.querySelector('.hck-voice-download').click();await tick();assert.equal(downloads.length,1);assert.equal(downloads[0].name,'voice-one.ogg');assert.ok(calls.some(x=>x.includes('/media?')&&x.includes('sourceNumberId=num_a')&&x.includes('dl=1')));assert.equal(audio[0].paused,false);
+  failDownload=true;d.querySelectorAll('.hck-voice-download')[1].click();await tick();assert.match(d.querySelectorAll('.hck-voice-status')[1].textContent,/تعذّر التنزيل/);assert.equal(d.querySelectorAll('.hck-voice-download')[1].disabled,false);failDownload=false;
   audio[0].currentTime=1;w.ChatUI.setFilter('');assert.equal(audio.length,1);assert.equal(audio[0].paused,false);assert.equal(d.querySelector('.hck-voice').classList.contains('is-playing'),true);
   const seek=d.querySelector('.hck-voice-seek');seek.value='500';seek.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(audio[0].currentTime,2);
   d.querySelector('.hck-voice-speed').click();assert.equal(audio[0].playbackRate,1.5);d.querySelector('.hck-voice-mute').click();assert.equal(audio[0].muted,true);d.querySelector('.hck-voice-mute').click();assert.equal(audio[0].muted,false);assert.equal(d.querySelector('#hck-reply').classList.contains('on'),false);
@@ -21,6 +23,6 @@ test('voice playback survives redraw, controls stay scoped, and curtain follows 
   pointer('pointerdown',100);pointer('pointermove',120);assert.equal(clip.style.height,'20px');pointer('pointermove',160);pointer('pointerup',160);assert.equal(handle.getAttribute('aria-expanded'),'true');assert.equal(clip.getAttribute('aria-hidden'),'false');
   pointer('pointerdown',160);pointer('pointermove',100);pointer('pointerup',100);assert.equal(handle.getAttribute('aria-expanded'),'false');
   handle.dispatchEvent(new w.MouseEvent('click',{bubbles:true,detail:0}));assert.equal(handle.getAttribute('aria-expanded'),'true');
-  w.ChatUI.close();assert.equal(audio[0].paused,true);
+  slowDownload=true;d.querySelectorAll('.hck-voice-download')[1].click();await tick();assert.ok(finishSlow);w.ChatUI.close();finishSlow();await tick();assert.equal(downloads.length,1,'a download from a closed scope must not start');assert.equal(audio[0].paused,true);
  }finally{w.ChatUI.close();w.close()}
 });
