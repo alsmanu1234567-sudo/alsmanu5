@@ -27,7 +27,7 @@
   const val = (id) => el(id)?.value || '';
 
   async function api(path, body) {
-    const scoped=path.startsWith('/api/wa/chats');
+    const scoped=path.startsWith('/api/wa/chats') || path.startsWith('/api/wa/chat/member/truecaller');
     const epoch=state.scopeEpoch,sourceNumberId=state.sourceNumberId;
     if(scoped && !sourceNumberId)throw Error('اختر رقم واتساب لهذا القسم أولاً');
     if(scoped) {
@@ -350,7 +350,7 @@
     setTimeout(() => { try { el('ch-phone')?.focus?.(); } catch { } }, 60);
   }
 
-  async function openSettings(jid,sourceOverride) {
+  async function openSettings(jid,sourceOverride,options={}) {
     if(sourceOverride && sourceOverride!==state.sourceNumberId) {
       const result=await api('/api/wa/chat/numbers');state.numbers=result.numbers || [];
       if(!state.numbers.some(n=>n.id===sourceOverride))throw Error('الرقم غير متاح لحسابك');
@@ -373,6 +373,7 @@
         <button class="ch-btn acid" id="ch-open-chat">💬 فتح المحادثة</button>
         <button class="ch-btn" id="ch-download-pic">⬇ تنزيل البروفايل</button>
         <button class="ch-btn" id="ch-clear-name">✕ مسح الاسم المخصّص</button>
+        ${options.messageId ? '<button class="ch-btn" id="ch-truecaller">🔎 اسم تروكولر</button>' : ''}
         <button class="ch-btn danger" id="ch-hide">🗑 إخفاء من القائمة</button>
       </div>
       <div class="ch-msg" id="ch-set-msg"></div>`);
@@ -387,6 +388,7 @@
     } catch { }
     if(epoch!==state.scopeEpoch)return;
 
+    el('ch-truecaller')?.addEventListener('click',async()=>{const button=el('ch-truecaller');if(button)button.disabled=true;msg('جارٍ البحث في تروكولر…');try{const out=await api('/api/wa/chat/member/truecaller',{jid,id:options.messageId});if(epoch===state.scopeEpoch)msg(out.found?'اسم تروكولر: '+out.name:'لم يجد تروكولر اسماً لهذا الرقم')}catch(error){if(epoch===state.scopeEpoch)msg('⚠️ '+error.message)}finally{if(button)button.disabled=false}});
     el('ch-open-chat')?.addEventListener('click', () => { closeSheet(); openChat(jid); });
     el('ch-save-name')?.addEventListener('click', async () => {
       const name = val('ch-edit-name').trim();

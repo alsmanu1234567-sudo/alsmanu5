@@ -4066,7 +4066,7 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
     if (opts.expectedSocket && (sock !== opts.expectedSocket || typeof opts.validateSelected !== 'function' || opts.validateSelected() !== sock)) {
       throw new Error('اتصال الرقم المحدد تغيّر أو انقطع');
     }
-    const sent = await sock.sendMessage(groupId, { text }, opts.quoted ? { quoted: opts.quoted } : undefined);
+    const sent = await sock.sendMessage(groupId, { text, ...(opts.mentions?.length ? {mentions:opts.mentions} : {}) }, opts.quoted ? { quoted: opts.quoted } : undefined);
     return { sent: true, groupId, groupName: group.name || groupId, phoneNumber: actualPhone, key: sent?.key || null, sock };
   } catch (error) {
     // لا نحجز المستخدم خارج الدردشة بعد فشل عابر في الشبكة.

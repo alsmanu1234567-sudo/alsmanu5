@@ -428,9 +428,9 @@ export function logoutTruecaller(uid) {
 }
 
 // ── ③ البحث عن اسم ───────────────────────────────────────────────────────────
-export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso = "" } = {}) {
+export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso = "", strictSession = false } = {}) {
   // [v8.75.0] نستخدم الجلسة الفعّالة: بالمعرّف، أو أحدث جلسة صالحة إن اختلف المعرّف
-  const _resolved = resolveTruecallerSession(uid);
+  const _resolved = strictSession ? {state:readState(uid),resolvedFrom:String(uid),fallback:false} : resolveTruecallerSession(uid);
   const st = _resolved.state;
   if (!st.token) return { ok: false, linked: false, reason: "not-linked", message: "حساب تروكولر غير مربوط" };
   const digits = normalizeDigits(rawDigits).replace(/\D/g, "");
@@ -461,11 +461,8 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
       company: webJson.companyName || null,
       numberType: webJson.phones?.[0]?.numberType || null,
     };
-    // [v8.75.0] الكاش يُبنى على الرقم فقط (لا على المعرّف) حتى ينتفع كل المستخدمين،
-    // ولا يخزّن أبداً نتيجة «لا اسم» — فقط الأسماء الحقيقية.
-    const cacheKey = `name|${digits}`;
+    // Record successful search statistics in the same scoped session.
     try {
-      cache.set(cacheKey, { at: Date.now(), entry });
       st.searches = (st.searches || 0) + 1;
       st.lastSearch = { at: Date.now(), digits, found: Boolean(entry.name) };
       writeState(uid, st);
@@ -507,7 +504,7 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   const json = res.json || {};
   // [NUMBER-INFO v8.72.0] توكن الموقع لا يُخوّل البحث التطبيقي ⇒ نجرّب بحث الموقع
   // تلقائياً قبل إعلان الفشل، حتى يحصل المستخدم على نتيجة حقيقية بدل رسالة خطأ.
-  if (res.status === 401 || json.status === 40101 || json.status === 40102 || json.status === 40110) {
+  if (!strictSession && (res.status === 401 || json.status === 40101 || json.status === 40102 || json.status === 40110)) {
     const web = await truecallerWebLookup(`+${digits}`, { fetchImpl }).catch(() => null);
     if (web?.found) {
       return { ok: true, linked: true, via: "web-fallback", found: true, name: web.name, source: web.source, phone: `+${digits}`, cached: false, raw: { webTried: web.tried } };

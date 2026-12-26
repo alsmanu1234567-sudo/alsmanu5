@@ -41,7 +41,7 @@
     // [CHAT-INTERACT v8.59.0] تفاعلات + بروفايل المجموعة + الصور
     reactionTarget: null, quickNode: null, groupProfile: null, avatarKey: '', seen: new Set(),
     // [EMPTY-BUBBLE v8.94.1] إخفاء أحداث واتساب غير المرئية افتراضياً
-    showSilent: false, savedReplies: null, savedRepliesLoading: false, savedRepliesRequest: 0,
+    showSilent: false, savedReplies: null, savedRepliesLoading: false, savedRepliesRequest: 0, mentionMembers:null, mentionLoading:false, mentionSelected:[],
   };
 
   /* ────────────────────────── الثيم ────────────────────────── */
@@ -96,6 +96,16 @@
     border:1px solid #ff203836;border-right:3px solid var(--blood);border-radius:4px 14px 14px 14px;
     background:linear-gradient(165deg,rgba(38,6,14,.9),rgba(9,5,9,.93));
     box-shadow:0 8px 22px #00000066,inset 0 1px 0 #ff20381f;user-select:none;touch-action:pan-y;transition:transform .12s,border-color .12s}
+  .hck-img-overlay{position:fixed;inset:0;z-index:10020;background:#000b;display:flex;align-items:flex-end;justify-content:center;animation:imgfade .2s ease}
+  .hck-img-overlay[hidden]{display:none}.hck-img-panel{width:min(700px,100%);height:min(78dvh,700px);background:#111b19;color:#edf7ef;border:1px solid #4f6a58;border-radius:24px 24px 0 0;display:flex;flex-direction:column;padding:16px;gap:12px;box-shadow:0 -16px 60px #0009;animation:imgup .25s ease}
+  .hck-img-head,.hck-img-form{display:flex;align-items:center;gap:8px}.hck-img-head b{flex:1;font-size:18px}.hck-img-panel button,.hck-img-panel input{font:inherit;border:1px solid #526f5c;border-radius:12px;padding:10px;color:inherit;background:#1e3026}.hck-img-panel button{cursor:pointer}.hck-img-form input{flex:1;min-width:0}.hck-img-results{overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start;flex:1}.hck-img-results button{padding:0;overflow:hidden;aspect-ratio:1;border-radius:9px;background:#283a2e}.hck-img-results img{width:100%;height:100%;object-fit:cover}.hck-img-status{font-size:13px;min-height:18px;color:#b3ccb9}@keyframes imgup{from{transform:translateY(40px);opacity:.3}to{transform:translateY(0);opacity:1}}@keyframes imgfade{from{opacity:0}to{opacity:1}}@media(prefers-reduced-motion:reduce){.hck-img-panel,.hck-img-overlay{animation:none}}
+  .hck-mention{color:var(--acc,#89e6b1);font-weight:800;unicode-bidi:isolate}
+  .hck-mention-list{max-height:180px;overflow:auto;margin-bottom:8px;padding:7px;border:1px solid var(--line,#466459);border-radius:14px;background:var(--card,#172e27);color:var(--txt,#fff)}
+  .hck-mention-list[hidden]{display:none}.hck-mention-list small{display:block;padding:5px;color:var(--mut,#bcd5c8)}
+  .hck-mention-list button{display:flex;width:100%;border:0;border-radius:9px;background:transparent;color:inherit;padding:10px;text-align:right;font:inherit;cursor:pointer}.hck-mention-list button:hover,.hck-mention-list button:focus-visible{background:var(--card2,#284539)}
+  .hck-pf img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+  .hck-pf.has-avatar{padding:0;overflow:hidden}
+  .hck-msg.swiping{transition:none;will-change:transform}
   .hck-msg:hover{border-color:#ff2038aa}
   .hck-msg.me{align-self:flex-end;border-right-color:#8bff3d55;border-right-width:1px;border-left:3px solid var(--acid);
     border-radius:14px 4px 14px 14px;background:linear-gradient(165deg,rgba(6,22,8,.92),rgba(6,5,8,.94))}
@@ -698,7 +708,32 @@
     return `<div class="hck-reactrow">${chips}</div>`;
   }
 
-  // دائرة بروفايل صاحب الرسالة (بدل الاسم الميت)
+  // Profile images are transient, scoped to the open chat, and loaded only when visible.
+  let avatarGeneration=0,avatarCache=new Map(),avatarQueue=[],avatarActive=0,avatarObserver=null;
+  function clearMessageAvatars(){
+    avatarGeneration++;avatarObserver?.disconnect();avatarObserver=null;avatarQueue=[];
+    for(const row of avatarCache.values())if(row.url)try{URL.revokeObjectURL(row.url)}catch{}
+    avatarCache.clear();
+  }
+  function pumpMessageAvatars(){
+    while(avatarActive<4 && avatarQueue.length){
+      const task=avatarQueue.shift();if(task.gen!==avatarGeneration)continue;avatarActive++;
+      (async()=>{let url='';try{
+        const response=await fetch(task.path,{headers:{'x-webapp-token':tokenOf()}});if(!response.ok)throw Error('no picture');
+        const blob=await response.blob();if(!blob.size||blob.size>4*1024*1024||!String(blob.type||'').startsWith('image/'))throw Error('invalid picture');
+        if(task.gen!==avatarGeneration)return;url=URL.createObjectURL(blob);task.row.url=url;
+        for(const node of task.row.nodes)if(node.isConnected){node.innerHTML='<img alt="">';node.classList.add('has-avatar');node.firstElementChild.src=url;}
+      }catch{}finally{task.row.nodes.clear();avatarActive--;pumpMessageAvatars()}})();
+    }
+  }
+  function bindMessageAvatar(node,message){
+    if(!node||message.fromMe)return;
+    const who=String(state.kind==='group'?(message.participant||message.senderKey||''):state.jid).replace(/:(?:device|\d+)@/,'@');
+    if(!/^[0-9]{1,30}@(s\.whatsapp\.net|lid)$/i.test(who))return;
+    let row=avatarCache.get(who);if(row?.url){node.innerHTML='<img alt="">';node.classList.add('has-avatar');node.firstElementChild.src=row.url;return;}
+    if(!row){row={nodes:new Set(),url:''};avatarCache.set(who,row);avatarQueue.push({gen:avatarGeneration,path:typingPicture(who),row});}
+    row.nodes.add(node);pumpMessageAvatars();
+  }
   function profileCircle(m) {
     const who = m.participant || m.senderKey || (m.fromMe ? state.jid : '');
     if (!who && !m.name) return '';
@@ -706,6 +741,15 @@
     return `<div class="hck-pf" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="${esc(label || 'البروفايل')}">${esc((label || '☠').trim().slice(0, 1) || '☠')}</div>`;
   }
 
+  function mentionName(id){
+    const member=state.mentionMembers?.find(x=>x.id===id);if(member?.name)return member.name;
+    const row=state.messages.find(x=>(x.participant||x.senderKey)===id&&x.name);if(row?.name)return row.name;
+    return id.endsWith('@s.whatsapp.net')?'+'+id.split('@')[0]:'عضو';
+  }
+  function renderMentionText(text,mentions){
+    const ids=Array.isArray(mentions)?mentions:[],byNumber=new Map(ids.map(id=>[String(id).split('@')[0],String(id)]));
+    const raw=String(text||'');let out='',last=0;for(const match of raw.matchAll(/@(\d{1,30})(?!\d)/g)){const id=byNumber.get(match[1]);if(!id)continue;out+=esc(raw.slice(last,match.index))+'<span class="hck-mention">@'+esc(mentionName(id))+'</span>';last=match.index+match[0].length;}return out+esc(raw.slice(last));
+  }
   function bubble(m) {
     const mine = m.fromMe ? ' me' : '';
     const revoked = Boolean(m.revoked);
@@ -730,7 +774,7 @@
     // الفقاعة: الترجمة إن وُجدت، وإلا النص الأصلي — ولا حالة فراغ
     const text = hasTranslation
       ? ''
-      : (m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original);
+      : (m.text ? `<div class="hck-txt">${renderMentionText(m.text,m.mentions)}</div>${original}` : original);
     const translated = translatedOf;
     // احتياط أخير: رسالة نصية بلا أي نص معروض ⇒ نعرض النص الخام بدل فقاعة فارغة
     const fallbackText = (!hasTranslation && !m.text && !original && m.replyPreview)
@@ -789,9 +833,11 @@
     body.innerHTML = (state.searchContext ? '<div class="hck-archive-gap">عرض نتيجة قديمة؛ قد لا تكون الرسائل بينها وبين الأحدث محمّلة. <button type="button" id="hck-return-latest">العودة للأحدث</button></div>' : '') + (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + list.map(bubble).join('');
     el('hck-older')?.addEventListener('click',loadOlder);
     el('hck-return-latest')?.addEventListener('click',()=>{state.searchContext=false;state.messages=state.messages.filter(m=>m.pending);state.archiveHasMore=false;void load(true)});
+    avatarObserver?.disconnect();avatarObserver=null;
+    if(typeof IntersectionObserver==='function')avatarObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){avatarObserver?.unobserve(entry.target);const message=state.messages.find(m=>String(m.id)===entry.target.dataset.pf);if(message)bindMessageAvatar(entry.target,message)}},{root:body,rootMargin:'120px'});
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
-      if (message) wireMessage(node, message);
+      if (message) {wireMessage(node, message);const avatar=node.querySelector('.hck-pf');if(avatar){if(avatarObserver)avatarObserver.observe(avatar);else bindMessageAvatar(avatar,message)}}
     });
     syncVoice();
     const bottom = !preserveScroll || beforeBottom;
@@ -895,10 +941,10 @@
   function wireMessage(node, message) {
     longPress(node, message);
     wireVoice(node, message);
+    node.addEventListener('click',event=>{if(node.dataset.skip){event.preventDefault();event.stopImmediatePropagation()}},true);
     node.onclick = (event) => {
+      // Reply is selected by a right swipe, not by an accidental tap.
       if (node.dataset.skip) return;
-      if (event.target.closest?.('.hck-voice') || event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]') || event.target.closest?.('[data-reactbtn]') || event.target.closest?.('[data-pf]') || event.target.closest?.('.hck-react')) return;
-      setReply({ id: message.id, preview: node.dataset.preview, type: message.type });
     };
     // [EDIT v8.59.1] تعديل رسالتي: نكتب النص الجديد ويبقى القديم ظاهراً تحته
     node.querySelectorAll('[data-editbtn]').forEach((button) => button.addEventListener('click', (event) => {
@@ -940,31 +986,33 @@
   }
 
   function longPress(node, message) {
-    let timer = null, fired = false, startX = 0, startY = 0, pointerId = null;
-    const open = () => { fired = true; try { openMemberSheet(message); } catch { } };
-    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
-    const start = (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      cancel(); fired = false; pointerId = event.pointerId;
-      startX = event.clientX || 0; startY = event.clientY || 0;
-      timer = setTimeout(open, 440);
+    let timer=null,fired=false,startX=0,startY=0,pointerId=null,swipe=false,moved=false;
+    const open=()=>{fired=true;try{openMemberSheet(message)}catch{}};
+    const cancel=()=>{if(timer){clearTimeout(timer);timer=null}};
+    const reset=()=>{node.style.transform='';node.classList.remove('swiping')};
+    const start=event=>{
+      if(event.pointerType==='mouse'&&event.button!==0)return;
+      if(event.target.closest?.('button,a,input,video,audio,[data-pf],.hck-voice,.hck-react'))return;
+      cancel();reset();fired=false;swipe=false;moved=false;pointerId=event.pointerId;startX=event.clientX||0;startY=event.clientY||0;timer=setTimeout(open,440);
     };
-    const move = (event) => {
-      if (pointerId !== null && event.pointerId !== pointerId) return;
-      if (Math.hypot((event.clientX || 0) - startX, (event.clientY || 0) - startY) > 12) cancel();
+    const move=event=>{
+      if(pointerId===null||event.pointerId!==pointerId||fired)return;
+      const dx=(event.clientX||0)-startX,dy=(event.clientY||0)-startY;
+      if(Math.hypot(dx,dy)>12){cancel();moved=true}
+      if(dx>12&&dx>Math.abs(dy)*1.3){swipe=true;node.classList.add('swiping');node.style.transform=`translateX(${Math.min(70,dx)}px)`}
+      else if(swipe){swipe=false;reset()}
     };
-    const end = (event) => {
-      if (pointerId !== null && event.pointerId !== pointerId) return;
-      const wasLong = fired;
-      cancel();
-      if (wasLong) { node.dataset.skip = '1'; setTimeout(() => { delete node.dataset.skip; }, 400); try { event.preventDefault(); } catch { } }
+    const end=event=>{
+      if(pointerId===null||event.pointerId!==pointerId)return;
+      const dx=(event.clientX||0)-startX,dy=(event.clientY||0)-startY;
+      const shouldReply=swipe&&!fired&&dx>=48&&dx>Math.abs(dy)*1.3;cancel();reset();pointerId=null;
+      if(shouldReply){setReply({id:message.id,preview:node.dataset.preview,type:message.type});try{navigator.vibrate?.(15)}catch{}}
+      if(shouldReply||fired||moved){node.dataset.skip='1';setTimeout(()=>{delete node.dataset.skip},400);try{event.preventDefault()}catch{}}
     };
-    node.addEventListener('pointerdown', start);
-    node.addEventListener('pointermove', move, { passive: true });
-    node.addEventListener('pointerup', end);
-    node.addEventListener('pointercancel', cancel);
-    node.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') cancel(); });
-    node.addEventListener('contextmenu', (event) => { event.preventDefault(); cancel(); fired = true; openMemberSheet(message); });
+    node.addEventListener('pointerdown',start);node.addEventListener('pointermove',move,{passive:true});node.addEventListener('pointerup',end);
+    node.addEventListener('pointercancel',()=>{cancel();reset();pointerId=null});
+    node.addEventListener('pointerleave',event=>{if(event.pointerType==='mouse'){cancel();reset();pointerId=null}});
+    node.addEventListener('contextmenu',event=>{event.preventDefault();cancel();reset();fired=true;openMemberSheet(message)});
   }
 
   function openLightbox(src, kind) {
@@ -1461,7 +1509,7 @@
 
   async function openMemberSheet(message) {
     if(state.kind==='direct'){
-      if(window.ChatsUI?.openSettings)Promise.resolve(window.ChatsUI.openSettings(state.jid,state.sourceNumberId)).catch(e=>toast(e.message||'تعذر فتح الإعدادات'));
+      if(window.ChatsUI?.openSettings)Promise.resolve(window.ChatsUI.openSettings(state.jid,state.sourceNumberId,{messageId:!message?.fromMe?message?.id:null})).catch(e=>toast(e.message||'تعذر فتح الإعدادات'));
       else toast('واجهة إعدادات الشخص غير متاحة');return;
     }
     if(!message)return;
@@ -1474,7 +1522,7 @@
     let bg=el('hck-member');if(!bg){bg=document.createElement('div');bg.id='hck-member';document.body.appendChild(bg)}
     bg.className='open hm-contact-overlay';bg.style.display='block';document.body.classList.add('hck-sheet-open');
     const path=typingPicture(id);
-    bg.innerHTML=`<div class="hm-contact-shell"><section class="hm-contact-card" role="dialog" aria-modal="true" aria-labelledby="hm-contact-title"><div class="hm-contact-head"><h3 id="hm-contact-title">⚙ إعدادات الشخص</h3><button type="button" class="hm-x" id="hm-contact-close" aria-label="إغلاق">✕</button></div><div class="hm-contact-person"><div class="hm-contact-face"><span aria-hidden="true">${CHAT_AVATAR_ICON}</span><img src="${esc(path)}" alt=""></div><div><strong id="hm-contact-name">${esc(display)}</strong><small id="hm-contact-number">${esc(id.endsWith('@lid')?'الرقم غير متاح':'+'+id.split('@')[0])}</small><small id="hm-contact-about">جارٍ تحميل الملف…</small></div></div><label class="hm-contact-label" for="hm-contact-input">الاسم الذي تريده (يتقدّم على اسم واتساب)</label><input id="hm-contact-input" class="hm-contact-input" maxlength="60" placeholder="${esc(display)}"><div class="hm-contact-actions"><button type="button" class="primary" id="hm-contact-save">💾 حفظ الاسم</button><button type="button" id="hm-contact-open">💬 فتح المحادثة</button><button type="button" id="hm-contact-download">⬇ تنزيل البروفايل</button><button type="button" id="hm-contact-clear">✕ مسح الاسم المخصّص</button><button type="button" id="hm-contact-details">⚙ إجراءات المجموعة</button><button type="button" class="danger" id="hm-contact-hide">🗑 إخفاء من قائمة المحادثات</button></div><div id="hm-contact-status" class="hm-contact-status" role="status"></div></section></div>`;
+    bg.innerHTML=`<div class="hm-contact-shell"><section class="hm-contact-card" role="dialog" aria-modal="true" aria-labelledby="hm-contact-title"><div class="hm-contact-head"><h3 id="hm-contact-title">⚙ إعدادات الشخص</h3><button type="button" class="hm-x" id="hm-contact-close" aria-label="إغلاق">✕</button></div><div class="hm-contact-person"><div class="hm-contact-face"><span aria-hidden="true">${CHAT_AVATAR_ICON}</span><img src="${esc(path)}" alt=""></div><div><strong id="hm-contact-name">${esc(display)}</strong><small id="hm-contact-number">${esc(id.endsWith('@lid')?'الرقم غير متاح':'+'+id.split('@')[0])}</small><small id="hm-contact-about">جارٍ تحميل الملف…</small></div></div><label class="hm-contact-label" for="hm-contact-input">الاسم الذي تريده (يتقدّم على اسم واتساب)</label><input id="hm-contact-input" class="hm-contact-input" maxlength="60" placeholder="${esc(display)}"><div class="hm-contact-actions"><button type="button" class="primary" id="hm-contact-save">💾 حفظ الاسم</button><button type="button" id="hm-contact-open">💬 فتح المحادثة</button><button type="button" id="hm-contact-download">⬇ تنزيل البروفايل</button><button type="button" id="hm-contact-clear">✕ مسح الاسم المخصّص</button><button type="button" id="hm-contact-truecaller">🔎 اسم تروكولر</button><button type="button" id="hm-contact-details">⚙ إجراءات المجموعة</button><button type="button" class="danger" id="hm-contact-hide">🗑 إخفاء من قائمة المحادثات</button></div><div id="hm-contact-status" class="hm-contact-status" role="status"></div></section></div>`;
     let nameChanged=false;el('hm-contact-input').addEventListener('input',()=>{nameChanged=true});
     const status=text=>{if(active()&&el('hm-contact-status'))el('hm-contact-status').textContent=text};
     bg.querySelector('img')?.addEventListener('error',e=>e.currentTarget.remove());
@@ -1482,6 +1530,7 @@
     bg.onclick=e=>{if(e.target===bg||e.target.classList.contains('hm-contact-shell'))closeMemberSheet()};
     el('hm-contact-open').onclick=()=>{if(!active())return;closeMemberSheet();open({jid:id,name:el('hm-contact-name')?.textContent||display,sourceNumberId:source})};
     el('hm-contact-details').onclick=()=>{if(active())openMemberDetails(message)};
+    el('hm-contact-truecaller').onclick=async e=>{const button=e.currentTarget;button.disabled=true;status('جارٍ البحث في تروكولر…');try{const result=await api('/api/wa/chat/member/truecaller',{jid:state.jid,id:message.id});if(active())status(result.found?'اسم تروكولر: '+result.name:'لم يجد تروكولر اسماً لهذا الرقم')}catch(error){status('⚠️ '+error.message)}finally{button.disabled=false}};
     const changeName=async(name,button)=>{nameChanged=true;button.disabled=true;try{const out=await api('/api/wa/chats/name',{jid:id,name});if(!active())return;el('hm-contact-input').value=name;el('hm-contact-name').textContent=name||display;status((name?'✅ حُفظ الاسم':'✅ مسح الاسم المخصّص')+(out.archiveWarning?' · ⚠️ '+out.archiveWarning:''));window.ChatsUI?.refresh?.(false)}catch(e){status('❌ '+e.message)}finally{button.disabled=false}};
     el('hm-contact-save').onclick=e=>{const name=el('hm-contact-input').value.trim();void changeName(name,e.currentTarget)};
     el('hm-contact-clear').onclick=e=>{void changeName('',e.currentTarget)};
@@ -1777,6 +1826,7 @@
         transcript:item.transcript||old.transcript,
         // التفاعلات و«حُذفت» تبقى حتى لو جاء السجل بلا هذه الحقول
         reactions: (Array.isArray(item.reactions) && item.reactions.length) ? item.reactions : (old.reactions || []),
+        mentions: (Array.isArray(item.mentions) && item.mentions.length) ? item.mentions : (old.mentions || []),
         revoked: Boolean(item.revoked ?? old.revoked),
         edited: Boolean(item.edited ?? old.edited),
         originalText: item.originalText ?? old.originalText ?? null,
@@ -1883,6 +1933,57 @@
     el('hck-in')?.focus?.();
   }
 
+  let imageSearchGeneration=0,imageSearchState=null;
+  function closeImageSearch(){imageSearchGeneration++;imageSearchState=null;const overlay=el('hck-image-overlay');if(overlay)overlay.remove();}
+  function openImageSearch(){
+    closeImageSearch();const generation=imageSearchGeneration,epoch=state.scopeEpoch,overlay=document.createElement('div');overlay.id='hck-image-overlay';overlay.className='hck-img-overlay';
+    overlay.innerHTML=`<section class="hck-img-panel" role="dialog" aria-modal="true" aria-label="بحث الصور"><div class="hck-img-head"><b>✦ ابحث عن صورة</b><button type="button" id="hck-img-close" aria-label="إغلاق">✕</button></div><form class="hck-img-form"><input id="hck-img-query" type="search" maxlength="150" placeholder="اكتب ما تبحث عنه…" autocomplete="off"><button type="submit">بحث</button></form><div class="hck-img-status" role="status">نتائج البحث من خدمة الصور في رسائلي</div><div class="hck-img-results"></div></section>`;
+    el('hck-bg').appendChild(overlay);const form=overlay.querySelector('form'),input=overlay.querySelector('input'),grid=overlay.querySelector('.hck-img-results'),status=overlay.querySelector('.hck-img-status');
+    const active=()=>generation===imageSearchGeneration&&epoch===state.scopeEpoch&&overlay.isConnected;
+    overlay.querySelector('#hck-img-close').onclick=closeImageSearch;overlay.addEventListener('click',e=>{if(e.target===overlay)closeImageSearch()});
+    overlay.addEventListener('keydown',e=>{if(e.key==='Escape')closeImageSearch()});
+    const add=items=>{for(const item of items){let url;try{url=new URL(item.url);if(!['https:','http:'].includes(url.protocol))continue}catch{continue}const button=document.createElement('button'),img=document.createElement('img');button.type='button';button.setAttribute('aria-label','إرسال الصورة');img.loading='lazy';img.referrerPolicy='no-referrer';img.alt='';img.src=url.href;button.appendChild(img);grid.appendChild(button);button.onclick=async()=>{if(!active()||imageSearchState?.sending)return;imageSearchState.sending=true;button.disabled=true;status.textContent='جارٍ إرسال الصورة…';try{await api('/api/wa/chat/image-search/send',{jid:state.jid,searchId:imageSearchState.id,index:item.index});if(active()){closeImageSearch();setNote('🟢 أُرسلت الصورة','ok');setTimeout(()=>catchUp(),900)}}catch(error){if(active()){status.textContent='تعذّر الإرسال: '+error.message;button.disabled=false;imageSearchState.sending=false}}};}};
+    async function loadPage(first){if(!active()||imageSearchState?.loading)return;const local=imageSearchState;local.loading=true;status.textContent='جارٍ البحث عن الصور…';try{const out=await api('/api/wa/chat/image-search',first?{jid:state.jid,query:local.query}:{jid:state.jid,searchId:local.id,offset:local.next});if(!active()||local!==imageSearchState)return;local.id=out.searchId;local.next=out.next;add(out.items||[]);status.textContent=grid.children.length?(local.next!==null?'اسحب للأسفل للمزيد · اضغط صورة لإرسالها':'اضغط صورة لإرسالها'):'لم نجد صوراً؛ جرّب بحثاً آخر';}catch(error){if(active()&&local===imageSearchState)status.textContent='تعذّر البحث: '+error.message}finally{local.loading=false}}
+    form.onsubmit=e=>{e.preventDefault();const query=input.value.trim();if(!query)return;grid.innerHTML='';imageSearchState={query,id:null,next:null,loading:false,sending:false};void loadPage(true)};
+    grid.addEventListener('scroll',()=>{if(imageSearchState?.next!==null&&imageSearchState?.id&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-180)void loadPage(false)});
+    input.focus();
+  }
+
+  function mentionQuery(){
+    if(state.kind!=='group')return null;const input=el('hck-in');if(!input)return null;
+    const value=input.value,end=input.selectionStart??value.length,before=value.slice(0,end),m=before.match(/(?:^|\s)@([^\s@]{0,60})$/u);
+    if(!m)return null;return {value,end,start:end-m[1].length-1,query:m[1].toLocaleLowerCase()};
+  }
+  function renderMentions(){
+    const box=el('hck-mentions'),query=mentionQuery();if(!box)return;box.hidden=!query;if(!query){box.innerHTML='';return}
+    if(state.mentionLoading){box.innerHTML='<small>جارٍ تحميل أعضاء المجموعة…</small>';return}
+    if(!state.mentionMembers){box.innerHTML='<small>تعذّر تحميل الأعضاء؛ اكتب @ مجدداً للمحاولة.</small>';return}
+    const matches=state.mentionMembers.filter(m=>m.name.toLocaleLowerCase().includes(query.query)||m.id.split('@')[0].includes(query.query)).slice(0,40);
+    box.innerHTML=matches.length?'<small>اختر الشخص للذكر</small>'+matches.map((m,i)=>`<button type="button" data-mention-index="${i}">${esc(m.name)}</button>`).join(''):'<small>لا يوجد عضو مطابق</small>';
+    box.querySelectorAll('[data-mention-index]').forEach(button=>button.addEventListener('click',()=>{
+      const m=matches[Number(button.dataset.mentionIndex)],q=mentionQuery(),input=el('hck-in');if(!m||!q||!input)return;
+      let token='@'+m.name.replace(/[@\r\n]/g,' ').trim().slice(0,60);if(token==='@')token='@عضو';
+      let suffix=2,base=token;while(state.mentionSelected.some(x=>x.id!==m.id&&x.token===token))token=base+' ['+(suffix++)+']';
+      state.mentionSelected=state.mentionSelected.filter(x=>x.id!==m.id);state.mentionSelected.push({id:m.id,token});
+      input.value=q.value.slice(0,q.start)+token+' '+q.value.slice(q.end);const cursor=q.start+token.length+1;input.focus();input.setSelectionRange(cursor,cursor);box.hidden=true;
+    }));
+  }
+  async function updateMentions(){
+    const input=el('hck-in');if(input)state.mentionSelected=state.mentionSelected.filter(x=>input.value.includes(x.token));
+    if(!mentionQuery()){renderMentions();return}if(state.mentionMembers||state.mentionLoading){renderMentions();return}
+    const epoch=state.scopeEpoch;state.mentionLoading=true;renderMentions();
+    try{const out=await api('/api/wa/chat/group/profile',{jid:state.jid});if(epoch!==state.scopeEpoch)return;
+      state.mentionMembers=(Array.isArray(out.members)?out.members:[]).filter(m=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/i.test(String(m.id||''))).map(m=>{
+        const recent=state.messages.find(x=>(x.participant||x.senderKey)===m.id&&x.name),name=String(m.name||recent?.name||(m.number?'+'+m.number:'عضو')).replace(/[@\r\n]/g,' ').trim();return {id:String(m.id),name:name||'عضو'};
+      });
+    }catch(error){if(epoch===state.scopeEpoch)state.mentionMembers=null}finally{if(epoch===state.scopeEpoch){state.mentionLoading=false;renderMentions()}}
+  }
+  function prepareMentions(text){
+    let wire=text;const ids=[];
+    for(const item of [...state.mentionSelected].sort((a,b)=>b.token.length-a.token.length)){if(!wire.includes(item.token))continue;wire=wire.split(item.token).join('@'+item.id.split('@')[0]);ids.push(item.id)}
+    return {wire,ids:[...new Set(ids)]};
+  }
+
   function savedQuery() {
     const input=el('hck-in');if(!input)return null;
     const value=input.value, end=input.selectionStart ?? value.length;
@@ -1934,8 +2035,9 @@
     if (state.sending || !state.jid) return;
     const epoch=state.scopeEpoch;
     const input = el('hck-in');
-    const text = (input?.value || '').trim();
-    if (!text) return;
+    const original = (input?.value || '').trim();
+    if (!original) return;
+    const selected=state.mentionSelected.slice(),prepared=prepareMentions(original),text=prepared.wire,mentions=prepared.ids;
     try { notifyTyping(false); } catch { }   // [TYPING v8.63.0] توقّف عن «يكتب» عند الإرسال
     state.sending = true;
     const button = el('hck-send');
@@ -1945,11 +2047,11 @@
     state.messages.push(temp);
     state.pending.set(tempId, temp);
     render(state.messages, true);
-    if (input) input.value = '';
+    if (input) input.value = '';state.mentionSelected=[];if(el('hck-mentions'))el('hck-mentions').hidden=true;
     const replyId = state.reply?.id || null;
     setReply(null);
     try {
-      const out = await api('/api/wa/chat/send', { jid: state.jid, phoneNumber: state.phoneNumber, text, replyTo: replyId });
+      const out = await api('/api/wa/chat/send', { jid: state.jid, phoneNumber: state.phoneNumber, text, replyTo: replyId, ...(mentions.length?{mentions}:{}) });
       const index = state.messages.findIndex((m) => m.id === tempId);
       if (out.message) { if (index >= 0) state.messages.splice(index, 1); state.messages=mergeLists(state.messages,[out.message]); }
       else if (index >= 0) state.messages[index].pending = false;
@@ -1962,6 +2064,7 @@
       const index = state.messages.findIndex((m) => m.id === tempId);
       if (index >= 0) state.messages.splice(index, 1);
       state.pending.delete(tempId);
+      if(input && !input.value){input.value=original;state.mentionSelected=selected;}
       render(state.messages, true);
       toast('تعذّر الإرسال: ' + error.message);
       setNote('❌ ' + error.message, 'err');
@@ -2369,6 +2472,7 @@
       <div class="hck-typing-tray" id="hck-typing-tray" role="status" aria-live="polite" hidden></div>
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
+        <section class="hck-mention-list" id="hck-mentions" hidden role="listbox" aria-label="اختر شخصاً للذكر"></section>
         <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
         <div class="hck-attach" id="hck-attach" hidden role="group" aria-label="اختيار المرفقات">
           <button type="button" data-attach="image"><span>▧</span><b>صورة</b></button>
@@ -2440,10 +2544,11 @@
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
-      updateSavedReplies();
+      const field=el('hck-in'),cursor=field.selectionStart??field.value.length;if(field.value.slice(Math.max(0,cursor-2),cursor)==='««'){field.value=field.value.slice(0,cursor-2)+field.value.slice(cursor);field.setSelectionRange(cursor-2,cursor-2);openImageSearch();}
+      updateSavedReplies();void updateMentions();
     });
-    el('hck-in').addEventListener('click', renderSavedReplies);
-    el('hck-in').addEventListener('keyup', renderSavedReplies);
+    el('hck-in').addEventListener('click', ()=>{renderSavedReplies();renderMentions()});
+    el('hck-in').addEventListener('keyup', ()=>{renderSavedReplies();renderMentions()});
     el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
@@ -2505,7 +2610,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    clearMessageAvatars();el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2514,7 +2619,7 @@
     state.name = String(name || jid);
     state.sourceNumberId=String(sourceNumberId);
     state.phoneNumber = ''; // only the server-verified source may populate this
-    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.searchContext=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
+    closeImageSearch();state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.searchContext=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
@@ -2546,7 +2651,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    discardVoiceDraft();closeStickerEditor();
+    closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
@@ -2558,7 +2663,7 @@
     state.rec = null;
     state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;
     state.jid = '';state.sourceNumberId='';
-    state.kind = 'group';
+    state.kind = 'group';state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];
     state.messages = [];
     state.pending.clear();
     state.avatarKey = '';

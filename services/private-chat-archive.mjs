@@ -12,7 +12,7 @@ const supported=jid=>direct(jid)||group(jid);
 const num=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(s);
 const allowedMedia=['imageMessage','videoMessage','audioMessage','documentMessage','stickerMessage'];
 const mediaFields=['url','directPath','mediaKey','fileSha256','fileEncSha256','mimetype','fileLength','seconds','mediaKeyTimestamp','fileName','ptt'];
-const publicFields=['id','jid','senderKey','ts','timestampSource','messageOrder','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','transcript','transcriptAt','replyTo','replyPreview','ack','sourceNumberId'];
+const publicFields=['id','jid','senderKey','ts','timestampSource','messageOrder','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','transcript','transcriptAt','replyTo','replyPreview','mentions','ack','sourceNumberId'];
 const serialBytes=(k,v)=>Buffer.isBuffer(v)||v instanceof Uint8Array?{type:'Buffer',data:Array.from(v)}:v;
 const reviveBytes=(k,v)=>v && v.type==='Buffer' && Array.isArray(v.data) && v.data.length<=128 ? Buffer.from(v.data) : v;
 const json=value=>JSON.stringify(value,serialBytes);

@@ -1,3 +1,6 @@
+import {newImageSearch,imageSearchPage,imageSearchDownload} from '../services/chat-image-search.mjs';
+import {validateGroupMentions} from '../services/chat-mentions.mjs';
+import {chatTruecallerLookup} from '../services/chat-truecaller.mjs';
 import {chatTimestamp,compareChatMessages} from '../services/chat-message-order.mjs';
 import {resolveKnownLidPhones,coalesceEmptyAliases} from '../services/chat-identity.mjs';
 import {createChatPresence} from '../services/chat-presence.mjs';
@@ -1506,6 +1509,21 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     try { return globalThis.__GROUP_GUARD__ || groupGuard || null; } catch { return null; }
   };
 
+  // Explicit lookup of the sender of a message already in this scoped chat.
+  app.post('/api/wa/chat/member/truecaller',parseJson,guard(async(uid,req)=>{
+    const jid=canonChatJid(req.body?.jid),id=String(req.body?.id||'');
+    if(!isChatJid(jid)||!id||id.length>256)throw Error('المحادثة أو الرسالة غير صالحة');
+    const ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    let entry=CL().getMessage(uid,jid,id,{sourceNumberId:ctx.numberId});
+    if(!entry && privateChatArchive && archiveOwner(uid,req)){
+      const archive=await privateChatArchive.read(ctx.numberId,jid);
+      entry=archive.records?.find(row=>String(row?.message?.id)===id)?.message || null;
+    }
+    const result=await chatTruecallerLookup({uid,jid,message:entry,socket:ctx.socket});
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');
+    return result;
+  }));
+
   app.get("/api/wa/chat/member", guard(async (uid, req) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
@@ -1762,6 +1780,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if (!text) throw new Error("اكتب رسالة أولاً");
     // [CHATS v8.58.0] محادثة فردية: مسار إرسال مستقل ثم تسجيل فوري في السجل
     if (chatKind(jid) === "direct") {
+      if(req.body?.mentions?.length)throw Error('الذكر متاح في المحادثة الجماعية');
       const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId;
       const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, {sourceNumberId}) : null;
       if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
@@ -1777,12 +1796,14 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
     const quotedEntry=replyTo?CL().getMessage(uid,jid,replyTo,scope):null;
     if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
+    const mentions=await validateGroupMentions(context.socket,jid,req.body?.mentions,text);
+    if(chatContext(uid,sourceNumberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     const out=await webSendGroupMessage(uid,jid,text,context.phone,{
-      quoted:quotedEntry?.raw || null,chat:true,expectedSocket:context.socket,
+      quoted:quotedEntry?.raw || null,mentions,chat:true,expectedSocket:context.socket,
       validateSelected:()=>chatContext(uid,sourceNumberId,true).socket,
     });
     CL().recordMessage(uid,jid,{key:out?.key || {id:`local-${Date.now()}`,remoteJid:jid,fromMe:true},
-      message:{conversation:text},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},
+      message:mentions.length?{extendedTextMessage:{text,contextInfo:{mentionedJid:mentions}}}:{conversation:text},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},
       {sock:context.socket,groupName:out.groupName || null,sourceNumberId});
     const saved=out?.key?.id?CL().getMessage(uid,jid,out.key.id,scope):null;
     const pubSaved=saved?Object.fromEntries(Object.entries(saved).filter(([k])=>k!=='raw')):null;
@@ -1860,6 +1881,22 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   }));
 
   // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
+  // Search provider matches the existing text-image command in My Messages.
+  app.post('/api/wa/chat/image-search',parseJson,guard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const result=req.body?.searchId?imageSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newImageSearch(uid,ctx.numberId,jid,req.body?.query);
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');return result;
+  }));
+  app.post('/api/wa/chat/image-search/send',parseJson,guard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const buffer=await imageSearchDownload(uid,ctx.numberId,jid,req.body?.searchId,req.body?.index);
+    if(chatKind(jid)==='group'){const selected=await chatGroupSocket(uid,jid,ctx.numberId);if(selected.socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');}
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');
+    const out=await ctx.socket.sendMessage(jid,{image:buffer});const id=out?.key?.id||null;
+    if(id){try{ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,buffer);CL().recordMessage(uid,jid,{key:out.key,status:1,message:{imageMessage:{fileLength:buffer.length}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});}catch{}}
+    return {sent:true,id};
+  }));
+
   app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const kind = String(req.query?.kind || "image").toLowerCase();

@@ -231,7 +231,7 @@ function contextInfoOf(message) {
     if (!node || typeof node !== "object" || depth > 10 || seen.has(node)) return null;
     seen.add(node);
     for (const value of [node.contextInfo, node.messageContextInfo]) {
-      if (value && typeof value === "object" && (value.quotedMessage || value.quotedMessageId || value.stanzaId)) return value;
+      if (value && typeof value === "object" && (value.quotedMessage || value.quotedMessageId || value.stanzaId || Array.isArray(value.mentionedJid))) return value;
     }
     for (const [key, value] of Object.entries(node)) {
       if (key === "contextInfo" || key === "messageContextInfo" || key === "quotedMessage") continue;
@@ -444,6 +444,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     originalText: null,
     translated: null,
     translatedAt: null,
+    mentions: [...new Set((Array.isArray(ctx?.mentionedJid)?ctx.mentionedJid:[]).map(x=>String(x||'').toLowerCase().replace(/:\d+@/,'@').replace(/@c\.us$/,'@s.whatsapp.net')).filter(x=>/^\d{1,30}@(lid|s\.whatsapp\.net)$/.test(x)))].slice(0,100),
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
