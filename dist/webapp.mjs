@@ -173,7 +173,12 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.post('/api/settings/chat-archive/enabled',parseJson,archiveGuard(async(_uid,req)=>{
     if(typeof req.body?.enabled!=='boolean')throw Error('اختر تفعيل الأرشيف أو إيقافه');
     const result=await privateChatArchive.setEnabled(req.body.enabled);
-    if(req.body.enabled)privateChatArchive.runSync().catch(()=>{});
+    if(req.body.enabled){
+      let contactsSaved=0,contactErrors=0;
+      if(typeof privateChatArchive.captureContact==='function')for(const n of chatNumberResolver.list(_uid))for(const c of Contacts.listContacts(_uid,{sourceNumberId:n.id}))try{if(privateChatArchive.captureContact(n.id,canonChatJid(c.jid),c))contactsSaved++}catch{contactErrors++}
+      privateChatArchive.runSync().catch(()=>{});
+      return {...result,contactsSaved,contactErrors};
+    }
     return result;
   }));
   app.post('/api/settings/chat-archive/sync',parseJson,archiveGuard(()=>privateChatArchive.runSync()));
@@ -1979,30 +1984,35 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
 
   const directJidNumber = (jid) => Contacts.isLidJid(jid) ? null : Contacts.numberFromJid(jid);
   const directDisplay = (jid) => directJidNumber(jid) ? '+'+directJidNumber(jid) : String(jid);
+  const archiveContact=(uid,req,source,jid,contact)=>{
+    if(!privateChatArchive || !archiveOwner(uid,req) || typeof privateChatArchive.captureContact!=='function')return '';
+    try{privateChatArchive.captureContact(source,jid,contact);return ''}catch{return 'تعذر حفظ جهة الاتصال في الأرشيف المحلي'}
+  };
   app.get("/api/wa/chats", guard(async (uid, req) => {
     const context=chatContext(uid,req.query?.sourceNumberId,false),sourceNumberId=context.numberId,scope={sourceNumberId};
-    const store=CL(), chats=store.listChats(uid,scope), book=Contacts.listContacts(uid,scope);
-    const bookMap=new Map(book.map(entry=>[entry.jid,entry])),seen=new Set(),rows=[];
-    for (const chat of chats) {
-      const jid=canonChatJid(chat?.jid);
-      if (!Contacts.isChatJid(jid)) continue;
-      seen.add(jid);
-      const contact=bookMap.get(jid);
-      if(contact?.hidden)continue;
-      const last=store.listMessages(uid,jid,1,scope)[0] || null;
-      rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
-        name:contact?.name || last?.name || directDisplay(jid),customName:contact?.name || null,
-        pushName:last?.name || null,manual:Boolean(contact?.manual),preview:last?String(last.text || last.type || ''):'',
-        fromMe:Boolean(last?.fromMe),lastTs:Number(last?.ts || chat?.lastTs || 0),count:Number(chat?.count || 0),hasLiveSocket:context.connected});
+    const store=CL(),chats=store.listChats(uid,scope),book=Contacts.listContacts(uid,scope);
+    let archived=[],archiveWarning='';
+    if(privateChatArchive && archiveOwner(uid,req) && typeof privateChatArchive.list==='function'){
+      for(const contact of book){const error=archiveContact(uid,req,sourceNumberId,canonChatJid(contact.jid),contact);if(error)archiveWarning=error;}
+      try{const result=await privateChatArchive.list(sourceNumberId);archived=result.chats||[];archiveWarning=[archiveWarning,result.warning].filter(Boolean).join(' · ')}
+      catch{archiveWarning='تعذر استعادة قائمة الأرشيف؛ حاول مجدداً لاحقاً'}
+      chatContext(uid,sourceNumberId,false);
     }
-    for (const contact of book) {
-      const jid=canonChatJid(contact?.jid);
-      if(seen.has(jid) || contact?.hidden || !Contacts.isChatJid(jid))continue;
-      rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),name:contact.name || directDisplay(jid),
-        customName:contact.name || null,pushName:null,manual:Boolean(contact.manual),preview:'',fromMe:false,lastTs:0,count:0,hasLiveSocket:context.connected});
+    const map=new Map();
+    for(const contact of book){const jid=canonChatJid(contact?.jid);if(Contacts.isChatJid(jid))map.set(jid,{jid,contact});}
+    for(const row of archived){const jid=canonChatJid(row?.jid);if(!Contacts.isChatJid(jid))continue;const x=map.get(jid)||{jid};x.archived=row;
+      const c=row.contact;if(c && (!x.contact || Number(c.updatedAt||0)>Number(x.contact.updatedAt||0)))x.contact=c;map.set(jid,x);}
+    for(const chat of chats){const jid=canonChatJid(chat?.jid);if(!Contacts.isChatJid(jid))continue;const x=map.get(jid)||{jid};x.chat=chat;x.last=store.listMessages(uid,jid,1,scope)[0]||null;map.set(jid,x);}
+    const rows=[];for(const {jid,contact,archived:archive,chat,last:recent} of map.values()){
+      if(contact?.hidden)continue;
+      const previous=archive?.last||null,last=previous&&(!recent||Number(previous.ts||0)>Number(recent.ts||0))?previous:recent;
+      rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
+        name:contact?.name || last?.name || directDisplay(jid),customName:contact?.name || null,pushName:last?.name || null,
+        manual:Boolean(contact?.manual),preview:last?String(last.text || last.type || ''):'',fromMe:Boolean(last?.fromMe),
+        lastTs:Number(last?.ts || chat?.lastTs || 0),count:Math.max(Number(chat?.count||0),Number(archive?.count||0)),hasLiveSocket:context.connected});
     }
     rows.sort((a,b)=>b.lastTs-a.lastTs);
-    return {ok:true,sourceNumberId,chats:rows,total:rows.length};
+    return {ok:true,sourceNumberId,chats:rows,total:rows.length,archiveWarning};
   }));
 
   app.post("/api/wa/chats/add", parseJson, guard(async (uid, req) => {
@@ -2021,11 +2031,19 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     // Recheck ownership after async onWhatsApp; no use of an unrelated socket.
     chatContext(uid,sourceNumberId,false);
     const contact=Contacts.upsertContact(uid,jid,{name,manual:true,hidden:false},scope);
-    return {ok:true,verified,sourceNumberId,message:verified?'تمت الإضافة ✅':'أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة',
+    const archiveWarning=archiveContact(uid,req,sourceNumberId,jid,contact);
+    return {ok:true,verified,sourceNumberId,archiveWarning,message:verified?'تمت الإضافة ✅':'أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة',
       chat:{jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
         name:contact.name || directDisplay(jid),customName:contact.name || null,pushName:null,manual:true,
         preview:'',fromMe:false,lastTs:Date.now(),count:0,hasLiveSocket:context.connected}};
   }));
+  const restoreContactForEdit=async(uid,req,sourceNumberId,jid)=>{
+    const scope={sourceNumberId};if(Contacts.getContact(uid,jid,scope) || !privateChatArchive || !archiveOwner(uid,req) || typeof privateChatArchive.list!=='function')return;
+    const result=await privateChatArchive.list(sourceNumberId);chatContext(uid,sourceNumberId,false);
+    const contact=(result.chats||[]).find(x=>x.jid===jid)?.contact;
+    if(!contact && result.warning)throw Error('تعذر قراءة الأرشيف قبل تعديل جهة الاتصال؛ حاول مجدداً');
+    if(contact)Contacts.upsertContact(uid,jid,{name:contact.name,manual:contact.manual,hidden:contact.hidden,addedAt:contact.addedAt},scope);
+  };
   app.post("/api/wa/chats/name", parseJson, guard(async (uid, req) => {
     const jid=canonChatJid(req.body?.jid);
     if(!Contacts.isChatJid(jid))throw new Error('معرّف المحادثة غير صالح');
@@ -2033,15 +2051,18 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const name=String(req.body?.name || '').trim();
     if(name.length>60)throw new Error('الاسم أطول من 60 حرفاً');
     const contact=Contacts.setName(uid,jid,name,{sourceNumberId});
-    return {ok:true,jid,sourceNumberId,name:contact.name || null,number:directJidNumber(jid)};
+    const archiveWarning=archiveContact(uid,req,sourceNumberId,jid,contact);
+    return {ok:true,jid,sourceNumberId,archiveWarning,name:contact.name || null,number:directJidNumber(jid)};
   }));
   app.post("/api/wa/chats/hide", parseJson, guard(async (uid, req) => {
     const jid=canonChatJid(req.body?.jid);
     if(!Contacts.isChatJid(jid))throw new Error('معرّف المحادثة غير صالح');
     const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
     const hidden=req.body?.hidden !== false;
-    Contacts.hideChat(uid,jid,hidden,{sourceNumberId});
-    return {ok:true,jid,sourceNumberId,hidden};
+    await restoreContactForEdit(uid,req,sourceNumberId,jid);
+    const contact=Contacts.hideChat(uid,jid,hidden,{sourceNumberId});
+    const archiveWarning=archiveContact(uid,req,sourceNumberId,jid,contact);
+    return {ok:true,jid,sourceNumberId,hidden,archiveWarning};
   }));
   app.get("/api/wa/chats/profile", guard(async (uid, req) => {
     const jid=canonChatJid(req.query?.jid);
@@ -4517,7 +4538,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
-<script defer src="/chats-web.js?v=chatlive2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/chats-web.js?v=archiverestore1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
 <script defer src="/group-chat-web.js?v=editor15"></script>
 </body>
 </html>`;

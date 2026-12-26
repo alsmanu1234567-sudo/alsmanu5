@@ -1,6 +1,6 @@
 // Optional, owner-only private-chat metadata archive. No token or media file is
 // written here. The GitHub adapter remains in the bot process.
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -15,6 +15,14 @@ const reviveBytes=(k,v)=>v && v.type==='Buffer' && Array.isArray(v.data) && v.da
 const json=value=>JSON.stringify(value,serialBytes);
 const parse=value=>JSON.parse(value,reviveBytes);
 
+function safeContact(c){
+  if(!c || typeof c!=='object')return null;
+  const name=typeof c.name==='string'?c.name.trim().slice(0,60):null;
+  const timestamp=k=>Number.isFinite(Number(c[k]))&&Number(c[k])>=0&&Number(c[k])<=Date.now()+300000?Number(c[k]):0;
+  return {name:name||null,manual:c.manual===true,hidden:c.hidden===true,addedAt:timestamp('addedAt'),updatedAt:timestamp('updatedAt')};
+}
+function newerContact(a,b){if(!a)return b||null;if(!b)return a;return (Number(b.updatedAt)||0)>=(Number(a.updatedAt)||0)?b:a;}
+function summaryMessage(m){return {id:String(m.id||'').slice(0,256),ts:Number(m.ts)||0,name:typeof m.name==='string'?m.name.slice(0,120):null,text:typeof m.text==='string'?m.text.slice(0,300):'',type:typeof m.type==='string'?m.type.slice(0,40):'',fromMe:m.fromMe===true};}
 function publicMessage(entry,jid,sourceNumberId) {
   const m={}; for(const key of publicFields) if(entry[key]!==undefined)m[key]=entry[key];
   m.id=String(entry.id||'').slice(0,256);m.jid=jid;m.sourceNumberId=sourceNumberId;
@@ -55,7 +63,7 @@ function mediaReference(log,raw,jid,id) {
 }
 function safeError(e){return String(e?.message||'تعذر الاتصال أو الحفظ').replace(/github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+/g,'[محجوب]').slice(0,240)}
 
-export function createPrivateChatArchive({root,owner,log,numberResolver,github,intervalMs=90000}={}) {
+export function createPrivateChatArchive({root,owner,log,numberResolver,github,contacts,intervalMs=90000}={}) {
   if(!root||!/^\d{1,20}$/.test(String(owner))||!log||!numberResolver||!github?.fetch)throw TypeError('archive dependencies required');
   owner=String(owner);mkdirSync(root,{recursive:true,mode:0o700});
   const cfgFile=join(root,'config.json'), files=join(root,'chats');mkdirSync(files,{recursive:true,mode:0o700});
@@ -63,8 +71,8 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
   for(const dir of [root,files])for(const name of readdirSync(dir))if(/^(?:config|[a-f0-9]{64})\.json\.tmp-[a-f0-9]{12}$/.test(name))try{unlinkSync(join(dir,name))}catch{}
   let state={enabled:false,repo:'',lastError:'',captureError:'',lastSuccess:null};
   if(existsSync(cfgFile)) {try {const x=parse(readFileSync(cfgFile,'utf8'));if(!x||typeof x!=='object')throw Error();state={...state,...x,enabled:x.enabled===true};}catch{throw Error('ملف إعداد أرشيف الشات تالف؛ لم تُفعّل الأرشفة');}}
-  const ownerDir=hash(owner);let running=Promise.resolve(),cacheGeneration=0;const remoteCache=new Map();
-  function invalidateCache(){cacheGeneration++;remoteCache.clear()}
+  const ownerDir=hash(owner);let running=Promise.resolve(),cacheGeneration=0;const remoteCache=new Map(), discoveryCache=new Map(), remoteSummaries=new Map(), localSummaries=new Map(), contactSnapshots=new Map();
+  function invalidateCache(){cacheGeneration++;remoteCache.clear();discoveryCache.clear()}
   function atomic(file,obj){const tmp=file+'.tmp-'+randomBytes(6).toString('hex');try{writeFileSync(tmp,json(obj),{mode:0o600,flag:'wx'});renameSync(tmp,file)}finally{try{unlinkSync(tmp)}catch{}}}
   function saveConfig(){atomic(cfgFile,state)}
   const localPath=(source,jid)=>join(files,hash(source+'\0'+jid)+'.json');
@@ -81,7 +89,19 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
     const media=mediaReference(log,saved?.raw,jid,message.id)|| (idx>=0?data.records[idx].media:null);
     const record={message,media};
     if(idx>=0)data.records[idx]=record;else data.records.push(record);
-    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);return true;
+    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);return true;
+  }
+  // A manually added contact can have no messages; persist it separately in the same scoped archive file.
+  function captureContact(source,jid,contact){
+    if(!state.enabled||!num(source)||!direct(jid))return false;
+    const clean=safeContact(contact);if(!clean)return false;
+    const file=localPath(source,jid),signature=JSON.stringify(clean);if(contactSnapshots.get(file)===signature&&existsSync(file))return false;
+    const data=load(file)||{version:1,owner,source,jid,revision:0,dirty:false,records:[]};
+    if(data.source!==source||data.jid!==jid)throw Error('تعارض في نطاق الأرشيف');
+    if(data.contact && JSON.stringify(safeContact(data.contact))===signature){contactSnapshots.set(file,signature);return false;}
+    // Never let an older local snapshot replace a newer archived contact.
+    if(data.contact && (Number(data.contact.updatedAt)||0)>(Number(clean.updatedAt)||0))return false;
+    data.contact=clean;data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);contactSnapshots.set(file,signature);return true;
   }
   const onEntry=payload=>{if(String(payload?.uid)!==owner)return;try{capture(payload.sourceNumberId,String(payload.jid||''),payload.entry)}catch(e){state.captureError='فشل تسجيل رسالة محلياً: '+safeError(e);try{saveConfig()}catch{}}};
   log.chatEvents.on('entry',onEntry);
@@ -103,14 +123,14 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
   async function remoteRead(repo,source,jid){
     const path=cloudPath(source,jid);let f;
     try{f=await github.fetch(`/repos/${repo}/contents/${path}`)}catch(e){if(/not found|404/i.test(String(e?.message||'')))return {sha:'',records:[]};throw e}
-    if(f?.type!=='file'||f.encoding!=='base64'||typeof f.content!=='string'||Number(f.size)>950000)throw Error('ملف الأرشيف في GitHub غير صالح أو كبير');
+    if(f?.type!=='file'||f.encoding!=='base64'||typeof f.content!=='string'||f.content.length>1300000||Number(f.size)>950000)throw Error('ملف الأرشيف في GitHub غير صالح أو كبير');
     let data;try{data=parse(Buffer.from(f.content.replace(/\s+/g,''),'base64').toString('utf8'))}catch{throw Error('تعذر قراءة ملف الأرشيف في GitHub')}
     if(data?.version!==1||data.owner!==owner||data.source!==source||data.jid!==jid||!Array.isArray(data.records))throw Error('نطاق الأرشيف في GitHub لا يطابق المحادثة');
     const records=[];for(const row of data.records){
       const m=row?.message;if(!m||typeof m.id!=='string'||!m.id||m.id.length>256||m.jid!==jid||m.sourceNumberId!==source)throw Error('رسالة في الأرشيف لا تطابق نطاق المحادثة');
       records.push({message:publicMessage(m,jid,source),media:safeArchiveMedia(row.media,jid,m.id)});
     }
-    return {sha:String(f.sha||''),records};
+    return {sha:String(f.sha||''),records,contact:safeContact(data.contact)};
   }
   const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id);map.set(id,{...r,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>((Number(a.message.ts)||0)-(Number(b.message.ts)||0))||String(a.message.id).localeCompare(String(b.message.id)))};
   async function syncNow(){
@@ -121,7 +141,8 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
       try {
         const data=load(file);if(!data.dirty)continue;
         const remote=await remoteRead(repo,data.source,data.jid), records=merge(remote.records,data.records);
-        const bodyText=json({version:1,owner,source:data.source,jid:data.jid,records});
+        const contact=newerContact(remote.contact,safeContact(data.contact));
+        const bodyText=json({version:1,owner,source:data.source,jid:data.jid,records,...(contact?{contact}:{})});
         if(Buffer.byteLength(bodyText)>900000)throw Error('ملف محادثة أكبر من حد GitHub؛ البيانات المحلية باقية ولم تُرفع');
         const body={message:'Update private chat metadata',content:Buffer.from(bodyText).toString('base64')};if(remote.sha)body.sha=remote.sha;
         // Re-check before each upload; a repository may have been made public.
@@ -135,7 +156,14 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
     state.lastError='';state.lastSuccess=new Date().toISOString();saveConfig();return {synced:count,pending:pending()};
   }
   function pending(){let n=0;for(const file of localFiles())try{if(load(file)?.dirty)n++}catch{n++}return n}
-  async function runSync(){return serialized(async()=>{try{return await syncNow()}catch(e){state.lastError=safeError(e);saveConfig();throw e}})}
+  function captureKnownContacts(){
+    if(!state.enabled||!contacts?.listContacts)return 0;
+    let count=0;for(const n of numberResolver.list(owner)){if(!num(n?.id))continue;for(const c of contacts.listContacts(owner,{sourceNumberId:n.id}))if(captureContact(n.id,String(c.jid||''),c))count++;}return count;
+  }
+  async function runSync(){return serialized(async()=>{
+    try{captureKnownContacts();if(String(state.captureError||'').startsWith('تعذر أرشفة بعض الجهات:')){state.captureError='';saveConfig()}}catch(e){state.captureError='تعذر أرشفة بعض الجهات: '+safeError(e);try{saveConfig()}catch{}}
+    try{return await syncNow()}catch(e){state.lastError=safeError(e);saveConfig();throw e}
+  })}
   async function setEnabled(enabled){return serialized(async()=>{
     if(!enabled){state.enabled=false;saveConfig();return status()}
     await privateRepo(true);
@@ -163,9 +191,61 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
       const remote=await cache.promise;return {records:merge(remote.records,local),warning:''};
     } catch(e){return {records:local,warning:'تعذر جلب سجل GitHub: '+safeError(e)}}
   }
-  async function clearLocal(){return serialized(async()=>{let count=0;for(const f of localFiles()){unlinkSync(f);count++}for(const name of readdirSync(files))if(/^[a-f0-9]{64}\.json\.tmp-[a-f0-9]{12}$/.test(name))unlinkSync(join(files,name));return {removed:count}})}
+  // Legacy GitHub archives have opaque file names and no index. Discover each
+  // file once, validate its owner/scope/hash and keep only summaries in memory.
+  async function list(source){
+    if(!num(source))return {chats:[],warning:'معرّف الرقم غير صالح'};
+    let localErrors=0;const gatherLocal=()=>{const map=new Map(),files=localFiles(),present=new Set(files);for(const key of localSummaries.keys())if(!present.has(key))localSummaries.delete(key);for(const file of files)try{
+      const stat=statSync(file),signature=String(stat.mtimeMs)+':'+stat.size;let entry=localSummaries.get(file);
+      if(!entry||entry.signature!==signature){const d=load(file);let last=null;for(const row of d.records){const m=row?.message;if(m&&m.jid===d.jid&&m.sourceNumberId===d.source&&(!last||(Number(m.ts)||0)>(Number(last.ts)||0)))last=summaryMessage(m)}entry={signature,source:d.source,jid:d.jid,last,count:d.records.length,contact:safeContact(d.contact)};localSummaries.set(file,entry);}
+      if(entry.source===source)map.set(entry.jid,entry);
+    }catch{localErrors++}return map};
+    const local=gatherLocal();let warning='',cloud=[];
+    if(state.repo){
+      try{
+        let cached=discoveryCache.get(source),now=Date.now();
+        if(!cached||cached.expires<=now){
+          const generation=cacheGeneration;
+          const promise=(async()=>{
+            const repo=await privateRepo(false),meta=await github.fetch('/repos/'+repo),branch=encodeURIComponent(String(meta.default_branch||'main'));
+            const tree=await github.fetch(`/repos/${repo}/git/trees/${branch}?recursive=1`);
+            if(tree?.truncated||!Array.isArray(tree?.tree))throw Error('قائمة ملفات GitHub ناقصة');
+            const prefix=`owners/${ownerDir}/`,items=tree.tree.filter(x=>x.type==='blob'&&typeof x.path==='string'&&x.path.startsWith(prefix)&&/^[a-f0-9]{64}\.json$/.test(x.path.slice(prefix.length)));
+            if(items.length>1000)throw Error('الأرشيف أكبر من حد الفحص؛ لم تُعرض جميع المحادثات');
+            let cursor=0,failed=0;const results=[];
+            await Promise.all(Array.from({length:Math.min(3,items.length)},async()=>{while(cursor<items.length){const item=items[cursor++];try{
+              const key=repo+'/'+item.path,revision=String(item.sha||'');let summary=remoteSummaries.get(key);
+              if(!revision||!summary||summary.revision!==revision){
+                const f=await github.fetch(`/repos/${repo}/contents/${item.path}`);
+                if(f?.type!=='file'||f.encoding!=='base64'||typeof f.content!=='string'||f.content.length>1300000||Number(f.size)>950000)throw Error('invalid');
+                const data=parse(Buffer.from(f.content.replace(/\s+/g,''),'base64').toString('utf8'));
+                if(data?.version!==1||data.owner!==owner||!num(data.source)||!direct(data.jid)||!Array.isArray(data.records)||cloudPath(data.source,data.jid)!==item.path)throw Error('invalid');
+                let latest=null,count=0;for(const row of data.records){const m=row?.message;if(!m||typeof m.id!=='string'||!m.id||m.id.length>256||m.jid!==data.jid||m.sourceNumberId!==data.source)throw Error('invalid');count++;if(!latest||(Number(m.ts)||0)>(Number(latest.ts)||0))latest=summaryMessage(m);}
+                summary={revision,source:data.source,jid:data.jid,last:latest,count,contact:safeContact(data.contact)};
+                if(revision){remoteSummaries.delete(key);remoteSummaries.set(key,summary);while(remoteSummaries.size>1000)remoteSummaries.delete(remoteSummaries.keys().next().value);}
+              }
+              if(summary.source===source)results.push({jid:summary.jid,last:summary.last,count:summary.count,contact:summary.contact});
+            }catch{failed++}}}));
+            return {results,failed};
+          })();
+          cached={promise,expires:now+60000};discoveryCache.set(source,cached);
+          promise.catch(()=>{if(discoveryCache.get(source)===cached)discoveryCache.delete(source)});
+          promise.then(()=>{if(generation!==cacheGeneration&&discoveryCache.get(source)===cached)discoveryCache.delete(source)},()=>{});
+        }
+        const result=await cached.promise;cloud=result.results;if(result.failed)warning=`تعذر استعادة ${result.failed} ملف من الأرشيف؛ أعد المحاولة لاحقاً`;
+      }catch(e){warning='تعذر جلب قائمة أرشيف GitHub: '+safeError(e)}
+    }
+    const map=new Map(cloud.map(c=>[c.jid,c]));
+    for(const [jid,d] of local){const newest=d.last;
+      const old=map.get(jid),last=old?.last&&(!newest||(Number(old.last.ts)||0)>(Number(newest.ts)||0))?old.last:newest;
+      map.set(jid,{jid,last,count:Math.max(d.count,old?.count||0),contact:newerContact(old?.contact,d.contact)});
+    }
+    if(localErrors)warning=[warning,`تعذر قراءة ${localErrors} ملف محلي من الأرشيف`].filter(Boolean).join(' · ');
+    return {chats:[...map.values()],warning};
+  }
+  async function clearLocal(){return serialized(async()=>{invalidateCache();localSummaries.clear();contactSnapshots.clear();let count=0;for(const f of localFiles()){unlinkSync(f);count++}for(const name of readdirSync(files))if(/^[a-f0-9]{64}\.json\.tmp-[a-f0-9]{12}$/.test(name))unlinkSync(join(files,name));return {removed:count}})}
   async function clearRemote(){return serialized(async()=>{
-    state.enabled=false;saveConfig();invalidateCache();const repo=await privateRepo(false);
+    state.enabled=false;saveConfig();invalidateCache();remoteSummaries.clear();contactSnapshots.clear();const repo=await privateRepo(false);
     const meta=await github.fetch('/repos/'+repo),branch=encodeURIComponent(String(meta.default_branch||'main'));
     const tree=await github.fetch(`/repos/${repo}/git/trees/${branch}?recursive=1`);
     if(tree?.truncated||!Array.isArray(tree?.tree))throw Error('قائمة GitHub ناقصة؛ لم يُحذف شيء');
@@ -177,5 +257,5 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,i
     state.lastError='';saveConfig();invalidateCache();return {removed,enabled:false};
   })}
   const timer=setInterval(()=>{if(state.enabled)runSync().catch(()=>{})},intervalMs);timer.unref?.();
-  return {status,setEnabled,read,runSync,clearLocal,clearRemote,close(){clearInterval(timer);log.chatEvents.off('entry',onEntry)}};
+  return {status,setEnabled,read,list,captureContact,runSync,clearLocal,clearRemote,close(){clearInterval(timer);log.chatEvents.off('entry',onEntry);invalidateCache();remoteSummaries.clear();localSummaries.clear();contactSnapshots.clear()}};
 }

@@ -335815,7 +335815,8 @@ try {
   try {
     const {createPrivateChatArchive}=await import('../services/private-chat-archive.mjs');
     const {ownerUid:archiveOwner}=await import('./webapp-auth.mjs');
-    privateChatArchive=createPrivateChatArchive({root:__botRootJoin(BOT_DATA_DIR,'private-chat-archive'),owner:archiveOwner(),log:globalThis.__CHATLOG__,numberResolver:_replyNumberResolver,
+    const archiveContacts=await import('./lib/contacts.mjs');
+    privateChatArchive=createPrivateChatArchive({root:__botRootJoin(BOT_DATA_DIR,'private-chat-archive'),owner:archiveOwner(),log:globalThis.__CHATLOG__,numberResolver:_replyNumberResolver,contacts:archiveContacts,
       github:{fetch:(...args)=>{init_github();globalThis.__ghLoadToken?.();return ghFetch(...args)}}});
   } catch(error) {logger.warn({error:String(error?.message||error)},'[CHAT-ARCHIVE] unavailable');}
   let privatePushNotifications=null;

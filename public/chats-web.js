@@ -11,7 +11,7 @@
     catch { return window.TOKEN || ''; }
   };
   let root = null;
-  let state = { chats: [], numbers: [], sourceNumberId: '', scopeEpoch: 0, filter: '', busy: false, message: '', refreshing: false, lastRefresh: 0 };
+  let state = { chats: [], numbers: [], sourceNumberId: '', scopeEpoch: 0, filter: '', busy: false, message: '', archiveWarning: '', refreshing: false, lastRefresh: 0 };
 
   // [CHATS v8.59.1] سبب «أضغط إضافة ولا يصير شي»: نافذة الإضافة/الإعدادات تُلحق
   // بـdocument.body لا بجذر التبويب، وكان el() يبحث داخل الجذر فقط ⇒ كل عناصر
@@ -252,6 +252,7 @@
       </div>
       <label class="ch-account"><span>رقم واتساب لهذا القسم</span><select id="ch-source" class="ch-find" dir="ltr"><option value="">اختر رقمك</option>${state.numbers.map(n=>`<option value="${esc(n.id)}" ${state.sourceNumberId===n.id?'selected':''}>${esc(n.label || n.number)} · ${n.connected?'متصل':'غير متصل'}</option>`).join('')}</select></label>
       <div class="ch-tools"><input class="ch-find" id="ch-find" type="search" placeholder="// ابحث باسم أو رقم أو نص رسالة…" value="${esc(state.filter)}"></div>
+      <div id="ch-archive-warning" class="ch-msg" role="status" ${state.archiveWarning?'':'hidden'}>${esc(state.archiveWarning)}</div>
       <div class="ch-list" id="ch-list">${listHTML()}</div>
       ${state.message ? `<div class="ch-msg">${esc(state.message)}</div>` : ''}
     </div>`;
@@ -261,6 +262,7 @@
   function repaintList() {
     const summary = root?.querySelector('.ch-head .tt small');
     if (summary) summary.textContent = `${state.chats.length} محادثة · رسائلك`;
+    const notice=el('ch-archive-warning');if(notice){notice.textContent=state.archiveWarning||'';notice.hidden=!state.archiveWarning;}
     const box = el('ch-list');
     if (box) box.innerHTML = listHTML();
     wire();
@@ -270,10 +272,10 @@
     const source=el('ch-source');
     if(source)source.onchange=async event=>{
       const id=String(event.target.value || '');
-      stopListLive();state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';closeSheet();repaintList();
+      stopListLive();state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';state.archiveWarning=id?'جارٍ البحث عن المحادثات والأرشيف…':'';closeSheet();repaintList();
       if(!id)return;
-      try { const out=await api('/api/wa/chats');state.chats=out.chats || [];repaintList(); }
-      catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED' && id===state.sourceNumberId)toast(error.message);}
+      try { const out=await api('/api/wa/chats');state.chats=out.chats || [];state.archiveWarning=out.archiveWarning||'';repaintList(); }
+      catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED' && id===state.sourceNumberId){state.archiveWarning='تعذر جلب المحادثات: '+error.message;repaintList();toast(error.message);}}
       finally{if(id===state.sourceNumberId)startListLive();}
     };
     const add=el('ch-add');if(add)add.onclick=()=>{if(!state.sourceNumberId){toast('اختر رقمك للشات أولاً');return;}openAddSheet();};
@@ -335,7 +337,7 @@
       msg('⏳ نتأكد من الرقم على واتساب ثم نضيفه…');
       try {
         const out = await api('/api/wa/chats/add', { phone, name: val('ch-name') || '' });
-        state.chats = [out.chat, ...state.chats.filter((c) => c.jid !== out.chat.jid)];
+        state.chats = [out.chat, ...state.chats.filter((c) => c.jid !== out.chat.jid)];if(out.archiveWarning)state.archiveWarning=out.archiveWarning;
         closeSheet();
         repaintList();
         // [CHATS v8.59.1] نُظهر نتيجة التحقق: مضاف ومؤكَّد، أو مضاف بلا تأكيد
@@ -360,7 +362,7 @@
       const result=await api('/api/wa/chat/numbers');state.numbers=result.numbers || [];
       if(!state.numbers.some(n=>n.id===sourceOverride))throw Error('الرقم غير متاح لحسابك');
       state.scopeEpoch+=1;state.sourceNumberId=sourceOverride;state.chats=[];
-      const list=await api('/api/wa/chats');state.chats=list.chats || [];if(root)paint(root);
+      const list=await api('/api/wa/chats');state.chats=list.chats || [];state.archiveWarning=list.archiveWarning||'';if(root)paint(root);
     }
     if(!state.sourceNumberId)throw Error('اختر رقمك للشات أولاً');
     const epoch=state.scopeEpoch;
@@ -451,7 +453,7 @@
         state.numbers=numberResult.numbers || [];
         if(!state.numbers.some(n=>n.id===state.sourceNumberId)){state.scopeEpoch+=1;state.sourceNumberId='';}
         state.chats=[];
-        if(state.sourceNumberId){const out=await api('/api/wa/chats');state.chats=out.chats || [];}
+        if(state.sourceNumberId){const out=await api('/api/wa/chats');state.chats=out.chats || [];state.archiveWarning=out.archiveWarning||'';}
         paint(view);
         window.ChatsUI.startAutoRefresh();
       } catch (error) {
@@ -470,7 +472,7 @@
       state.refreshing = true;
       return api('/api/wa/chats')
         .then((out) => {
-          state.chats = out.chats || [];
+          state.chats = out.chats || [];state.archiveWarning=out.archiveWarning||'';
           if (root) repaintList();
         })
         .catch(() => { })
