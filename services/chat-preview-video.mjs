@@ -1,0 +1,11 @@
+import {lookup} from 'node:dns/promises';
+import {request} from 'node:https';
+import {publicAddress,pinnedLookup} from './image-tools.mjs';
+let active=0;
+export function validPreviewVideoURL(value){try{const u=new URL(String(value||''));if(u.protocol!=='https:'||u.hostname!=='cdne-mobile.youjizz.com'||u.port||u.username||u.password||u.hash||u.href.length>2048||!/^\/videos\/(?:[a-f0-9]\/){5}[a-f0-9]{20,80}-clip\.mp4$/i.test(u.pathname))return null;const names=[...u.searchParams.keys()];if(names.some(x=>!['validfrom','validto','rate','hash'].includes(x))||names.length>4)return null;return u.href}catch{return null}}
+export async function downloadPreviewVideo(value,{resolver=lookup,transport=request,limit=16*1024*1024,timeout=18000}={}){
+ const url=validPreviewVideoURL(value);if(!url)throw Error('رابط المقطع غير صالح');if(active>=3)throw Error('تنزيل المقاطع مشغول؛ حاول مجدداً');active++;
+ try{const host=new URL(url).hostname,ips=await resolver(host,{all:true});if(!ips.length||ips.some(x=>!publicAddress(x.address)))throw Error('عنوان المقطع غير متاح');return await new Promise((resolve,reject)=>{let req,done=false,parts=[],size=0;const finish=(error,data)=>{if(done)return;done=true;clearTimeout(timer);if(error){req?.destroy();reject(error)}else resolve(data)};const timer=setTimeout(()=>finish(Error('انتهت مهلة تنزيل المقطع')),timeout);
+  try{req=transport(url,{headers:{'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',Accept:'video/mp4'},lookup:pinnedLookup(ips[0])},res=>{if(res.statusCode!==200){res.resume();finish(Error('المقطع انتهت صلاحيته أو تعذر تنزيله'));return}if(Number(res.headers['content-length'])>limit){res.resume();finish(Error('المقطع أكبر من 16 ميجابايت'));return}res.on('data',chunk=>{size+=chunk.length;if(size>limit){res.destroy();finish(Error('المقطع أكبر من 16 ميجابايت'))}else parts.push(chunk)});res.on('error',()=>finish(Error('تعذر تنزيل المقطع')));res.on('end',()=>{let b=Buffer.concat(parts);if(b.length<128||b.subarray(4,8).toString()!=='ftyp')return finish(Error('المقطع ليس فيديو MP4 صالحاً'));finish(null,b)})});req.on('error',()=>finish(Error('تعذر تنزيل المقطع')));req.end()}catch{finish(Error('تعذر تنزيل المقطع'))}
+ });}finally{active--}
+}

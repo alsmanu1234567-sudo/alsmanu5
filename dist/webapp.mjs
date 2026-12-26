@@ -1,3 +1,4 @@
+import {downloadPreviewVideo} from '../services/chat-preview-video.mjs';
 import {gifToWhatsappVideo} from '../services/chat-gif-video.mjs';
 import {newAdultSearch,adultSearchPage,adultSearchImage} from '../services/chat-adult-image-search.mjs';
 import {newImageSearch,imageSearchPage,imageSearchDownload} from '../services/chat-image-search.mjs';
@@ -1130,6 +1131,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     res.setHeader("Cache-Control", "no-store");
     res.end(readFileSync(fileURLToPath(new URL("../public/auto-join-web.js", import.meta.url))));
   });
+  app.get('/whatsapp-send.mp3',(_req,res)=>{res.setHeader('Content-Type','audio/mpeg');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/whatsapp-send.mp3',import.meta.url))));});
   app.get("/group-chat-web.js", (_req, res) => {
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
@@ -1927,6 +1929,17 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const data=await adultSearchImage(uid,ctx.numberId,jid,req.query?.searchId,req.query?.index,{preview:true});
     const mime=data.subarray(0,3).equals(Buffer.from([255,216,255]))?'image/jpeg':data.subarray(0,4).toString()==='RIFF'?'image/webp':data.subarray(0,4).toString()==='GIF8'?'image/gif':'image/png';
     res.setHeader('Content-Type',mime);res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.end(data);
+  }));
+  // Browser searches and plays the site's public previews. Only the selected,
+  // allowlisted MP4 is fetched here after the user confirms sending it.
+  app.post('/api/wa/chat/send-short-preview',parseJson,adultImageGuard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const media=await downloadPreviewVideo(req.body?.url);
+    if(chatKind(jid)==='group'&&(await chatGroupSocket(uid,jid,ctx.numberId)).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    const out=await ctx.socket.sendMessage(jid,{video:media,mimetype:'video/mp4'}),id=out?.key?.id||null;
+    if(id){try{ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,media);CL().recordMessage(uid,jid,{key:out.key,status:1,message:{videoMessage:{mimetype:'video/mp4',fileLength:media.length}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId})}catch{}}
+    return {sent:true,id};
   }));
   app.post('/api/wa/chat/adult-image-send',parseJson,adultImageGuard(async(uid,req)=>{
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
@@ -4693,6 +4706,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=image-search-extra-4"></script>
+<script defer src="/group-chat-web.js?v=image-search-extra-5"></script>
 </body>
 </html>`;
