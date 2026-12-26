@@ -422,11 +422,120 @@
   }
   function mediaBlock(m) {
     if (!m.hasMedia && !m.thumb && m.type !== 'document') return '';
+    if (isAudio(m)) return voiceMarkup(m);
     const src = mediaUrl(m);
-    if (isAudio(m)) return `<audio controls preload="none" class="hck-media audio" src="${esc(src)}"></audio>`;
     if (isImage(m)) return `<img class="hck-media" data-media="1" data-kind="img" loading="lazy" src="${esc(src)}" alt="صورة" onerror="this.style.opacity=.35">`;
     if (isVideo(m)) return `<video controls preload="metadata" class="hck-media" data-media="1" data-kind="video" src="${esc(src)}"></video>`;
     return `<div class="hck-file"><span>📄</span><div class="fi"><b>${esc(m.fileName || 'ملف مرفق')}</b><span>${esc(m.mimetype || 'ملف')}</span></div><button class="hck-dl" data-dl="${esc(m.id)}">تيليجرام</button></div>`;
+  }
+
+  // One player lives outside the message DOM so live updates never interrupt it.
+  const voice = { audio: null, key: '', rate: 1, muted: false, loading: false, error: '', pendingRatio: null };
+  const voiceKey = (m) => JSON.stringify([state.sourceNumberId, state.jid, String(m.id)]);
+  const voiceTime = (value) => {
+    const n = Math.floor(Number(value)); if (!Number.isFinite(n) || n < 0) return '--:--';
+    return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+  };
+  function voiceMarkup(m) {
+    let seed = 17; for (const ch of String(m.id || '')) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const bars = Array.from({length: 33}, (_, i) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const contour = 0.6 + 0.4 * Math.sin(Math.PI * (i + 1) / 34);
+      const height = Math.round((7 + (seed % 24)) * contour);
+      return `<i style="height:${height}px"></i>`;
+    }).join('');
+    const duration = Number(m.seconds) > 0 ? voiceTime(m.seconds) : '--:--';
+    return `<div class="hck-voice" data-voice-id="${esc(m.id)}" role="group" aria-label="مشغّل رسالة صوتية">
+      <div class="hck-voice-top"><span class="hck-voice-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm-6-4a6 6 0 0 0 12 0M12 17v3m-3 0h6"/></svg></span><span class="hck-voice-name">${m.type === 'ptt' ? 'رسالة صوتية' : 'مقطع صوتي'}<small>صوت</small></span><button class="hck-voice-mute" type="button" aria-label="كتم الصوت" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12-1c1.5 1 2.3 2.2 2.3 4s-.8 3-2.3 4"/></svg></button><button class="hck-voice-speed" type="button" aria-label="سرعة التشغيل">1×</button></div>
+      <div class="hck-voice-controls"><button class="hck-voice-play" type="button" aria-label="تشغيل الرسالة الصوتية"><svg class="hck-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.3v13.4L19 12z"/></svg><svg class="hck-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
+       <div class="hck-voice-content"><div class="hck-voice-wave"><div class="hck-voice-bars" aria-hidden="true">${bars}</div><input class="hck-voice-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="موضع تشغيل الصوت"></div><div class="hck-voice-times"><span class="hck-voice-elapsed">0:00</span><span class="hck-voice-duration">${duration}</span></div></div>
+      </div><div class="hck-voice-status" role="status">اضغط للتشغيل</div></div>`;
+  }
+  function syncVoice() {
+    const body = el('hck-body'); if (!body) return;
+    body.querySelectorAll('.hck-voice').forEach((card) => {
+      const message = state.messages.find((m) => String(m.id) === card.dataset.voiceId);
+      if (!message) return;
+      const active = voice.key === voiceKey(message) && voice.audio;
+      const audio = active ? voice.audio : null;
+      const playing = Boolean(audio && !audio.paused && !audio.ended && !voice.error);
+      const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (Number(message.seconds) > 0 ? Number(message.seconds) : 0);
+      let elapsed = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      if (audio && voice.pendingRatio != null && duration) elapsed = duration * voice.pendingRatio;
+      const ratio = active && voice.pendingRatio != null ? voice.pendingRatio : duration > 0 ? Math.max(0, Math.min(1, elapsed / duration)) : 0;
+      card.classList.toggle('is-playing', playing); card.classList.toggle('is-loading', Boolean(active && voice.loading)); card.classList.toggle('has-error', Boolean(active && voice.error));
+      const button = card.querySelector('.hck-voice-play');
+      button.setAttribute('aria-label', playing ? 'إيقاف مؤقت للرسالة الصوتية' : 'تشغيل الرسالة الصوتية');
+      card.querySelector('.hck-voice-elapsed').textContent = voiceTime(elapsed);
+      card.querySelector('.hck-voice-duration').textContent = duration ? voiceTime(duration) : '--:--';
+      const range = card.querySelector('.hck-voice-seek'); range.value = String(Math.round(ratio * 1000));
+      range.setAttribute('aria-valuetext', `${voiceTime(elapsed)} من ${duration ? voiceTime(duration) : 'مدة غير معروفة'}`);
+      card.querySelectorAll('.hck-voice-bars i').forEach((bar, index, bars) => bar.classList.toggle('played', index / bars.length < ratio));
+      const speed = card.querySelector('.hck-voice-speed'); speed.textContent = `${voice.rate}×`; speed.setAttribute('aria-label', `سرعة التشغيل ${voice.rate} مرة`);
+      const mute = card.querySelector('.hck-voice-mute'); mute.setAttribute('aria-pressed', String(voice.muted)); mute.setAttribute('aria-label', voice.muted ? 'إلغاء كتم الصوت' : 'كتم الصوت');
+      const status = card.querySelector('.hck-voice-status'), label = active && voice.error ? voice.error : active && voice.loading ? 'جارٍ تحميل الصوت…' : playing ? 'قيد التشغيل' : active && elapsed > 0 ? 'متوقف مؤقتاً' : 'اضغط للتشغيل';
+      if (status.textContent !== label) status.textContent = label;
+    });
+  }
+  function voiceElement() {
+    if (voice.audio) return voice.audio;
+    const audio = document.createElement('audio'); audio.preload = 'none';
+    audio.addEventListener('loadedmetadata', () => {
+      voice.loading = false;
+      if (voice.pendingRatio != null && Number.isFinite(audio.duration) && audio.duration > 0) {
+        try { audio.currentTime = audio.duration * voice.pendingRatio; } catch {} voice.pendingRatio = null;
+      }
+      syncVoice();
+    });
+    ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'seeked'].forEach(name => audio.addEventListener(name, syncVoice));
+    audio.addEventListener('waiting', () => { if (voice.key) { voice.loading = true; syncVoice(); } });
+    audio.addEventListener('playing', () => { voice.loading = false; voice.error = ''; syncVoice(); });
+    audio.addEventListener('canplay', () => { voice.loading = false; syncVoice(); });
+    audio.addEventListener('error', () => { if (voice.key) { voice.loading = false; voice.pendingRatio = null; voice.error = 'تعذّر تشغيل الصوت أو جلبه'; try { audio.pause(); } catch {} syncVoice(); } });
+    voice.audio = audio; return audio;
+  }
+  function selectVoice(message) {
+    const audio = voiceElement(), key = voiceKey(message);
+    if (voice.key !== key) {
+      voice.key = ''; audio.pause(); voice.error = ''; voice.loading = false; voice.pendingRatio = null;
+      voice.key = key; audio.src = mediaUrl(message); audio.playbackRate = voice.rate; audio.muted = voice.muted;
+    }
+    return audio;
+  }
+  async function toggleVoice(message) {
+    const key = voiceKey(message), wasActive = voice.key === key && voice.audio;
+    const audio = selectVoice(message);
+    if (wasActive && !audio.paused && !audio.ended && !voice.error) { audio.pause(); voice.loading = false; syncVoice(); return; }
+    const retry = wasActive && Boolean(voice.error);
+    voice.error = ''; voice.loading = true; syncVoice();
+    if (retry) { try { audio.load(); } catch {} }
+    try { await audio.play(); if (voice.key === key) { voice.loading = false; syncVoice(); } }
+    catch (error) { if (voice.key === key && error?.name !== 'AbortError') { voice.loading = false; voice.error = 'تعذّر تشغيل الصوت أو جلبه'; syncVoice(); } }
+  }
+  function wireVoice(node, message) {
+    const card = node.querySelector('.hck-voice'); if (!card) return;
+    card.addEventListener('pointerdown', event => event.stopPropagation());
+    card.addEventListener('click', event => event.stopPropagation());
+    card.addEventListener('contextmenu', event => event.stopPropagation());
+    card.querySelector('.hck-voice-play').addEventListener('click', () => { void toggleVoice(message); });
+    card.querySelector('.hck-voice-mute').addEventListener('click', () => {
+      voice.muted = !voice.muted; if (voice.audio) voice.audio.muted = voice.muted; syncVoice();
+    });
+    card.querySelector('.hck-voice-speed').addEventListener('click', () => {
+      const speeds = [1, 1.5, 2]; voice.rate = speeds[(speeds.indexOf(voice.rate) + 1) % speeds.length];
+      if (voice.audio) voice.audio.playbackRate = voice.rate; syncVoice();
+    });
+    card.querySelector('.hck-voice-seek').addEventListener('input', event => {
+      const audio = selectVoice(message), ratio = Math.max(0, Math.min(1, Number(event.target.value) / 1000));
+      voice.error = '';
+      if (Number.isFinite(audio.duration) && audio.duration > 0) { voice.pendingRatio = null; try { audio.currentTime = audio.duration * ratio; } catch {} }
+      else { const needsLoad = !voice.loading; voice.pendingRatio = ratio; voice.loading = true; if (needsLoad) { try { audio.load(); } catch {} } }
+      syncVoice();
+    });
+  }
+  function stopVoice() {
+    voice.key = ''; voice.loading = false; voice.error = ''; voice.pendingRatio = null;
+    if (voice.audio) { try { voice.audio.pause(); voice.audio.removeAttribute('src'); voice.audio.load(); } catch {} }
   }
 
   // [CHAT-INTERACT v8.59.0] تجميع التفاعلات: كل شخص تفاعل واحد، ونعرض الرمز + العدد
@@ -460,7 +569,7 @@
     const mine = m.fromMe ? ' me' : '';
     const revoked = Boolean(m.revoked);
     const edited = Boolean(m.edited);
-    const kind = (m.type && m.type !== 'text') ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
+    const kind = (m.type && m.type !== 'text' && !isAudio(m)) ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
     const reply = m.replyTo ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
     // [EDIT v8.59.1] النص الجديد فوق، والنص القديم تحته في نفس الرسالة
     const original = edited && m.originalText && m.originalText !== m.text
@@ -541,6 +650,7 @@
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
     });
+    syncVoice();
     const bottom = !preserveScroll || beforeBottom;
     if (bottom) {
       const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
@@ -629,9 +739,10 @@
 
   function wireMessage(node, message) {
     longPress(node, message);
+    wireVoice(node, message);
     node.onclick = (event) => {
       if (node.dataset.skip) return;
-      if (event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]') || event.target.closest?.('[data-reactbtn]') || event.target.closest?.('[data-pf]') || event.target.closest?.('.hck-react')) return;
+      if (event.target.closest?.('.hck-voice') || event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]') || event.target.closest?.('[data-reactbtn]') || event.target.closest?.('[data-pf]') || event.target.closest?.('.hck-react')) return;
       setReply({ id: message.id, preview: node.dataset.preview, type: message.type });
     };
     // [EDIT v8.59.1] تعديل رسالتي: نكتب النص الجديد ويبقى القديم ظاهراً تحته
@@ -1718,6 +1829,57 @@
     return result;
   }
 
+
+  // Pointer capture + touch-action:none lets the drawer track the finger in real time.
+  function setCurtain(open, immediate = false) {
+    const curtain = el('hck-curtain'), clip = el('hck-curtain-clip'), handle = el('hck-curtain-handle');
+    if (!curtain || !clip || !handle) return;
+    if (immediate) curtain.classList.add('no-motion');
+    curtain.dataset.open = open ? 'true' : 'false';
+    clip.style.height = open ? `${clip.scrollHeight}px` : '0px';
+    clip.inert = !open; clip.setAttribute('aria-hidden', String(!open));
+    handle.setAttribute('aria-expanded', String(open));
+    const hint = handle.querySelector('small'); if (hint) hint.textContent = open ? 'اسحب للأعلى لإخفاء الأدوات' : 'اسحب للأسفل لعرض الأدوات';
+    if (immediate) requestAnimationFrame(() => curtain.classList.remove('no-motion'));
+  }
+  function wireCurtain() {
+    const curtain = el('hck-curtain'), clip = el('hck-curtain-clip'), handle = el('hck-curtain-handle');
+    let drag = null;
+    const height = () => clip.scrollHeight;
+    handle.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      const open = curtain.dataset.open === 'true';
+      drag = { id:event.pointerId, y:event.clientY, at:performance.now(), open, height:open ? height() : 0, delta:0 };
+      curtain.classList.add('dragging');
+      try { handle.setPointerCapture(event.pointerId); } catch {}
+    });
+    handle.addEventListener('pointermove', event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      drag.delta = event.clientY - drag.y;
+      clip.style.height = `${Math.max(0, Math.min(height(), drag.height + drag.delta))}px`;
+    });
+    const finish = (event, cancelled) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const d = drag; drag = null; curtain.classList.remove('dragging');
+      const range = height(), distance = d.delta, velocity = Math.abs(distance) / Math.max(1, performance.now() - d.at);
+      let open = d.open;
+      if (!cancelled && Math.abs(distance) >= 9) {
+        open = Math.abs(distance) >= 18 && velocity > 0.45 ? distance > 0 : (d.height + distance) > range * 0.42;
+      }
+      setCurtain(open);
+      try { handle.releasePointerCapture(event.pointerId); } catch {}
+    };
+    handle.addEventListener('pointerup', event => finish(event, false));
+    handle.addEventListener('pointercancel', event => finish(event, true));
+    handle.addEventListener('lostpointercapture', event => finish(event, true));
+    // Tap is deliberately not a toggle. Keyboard and assistive-technology activation remain available.
+    handle.addEventListener('click', event => { event.preventDefault(); if (event.detail === 0) setCurtain(curtain.dataset.open !== 'true'); });
+    handle.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setCurtain(event.key === 'ArrowDown'); }
+    });
+    setCurtain(false, true);
+  }
+
   /* ───────────────────────────── الهيكل ───────────────────────────── */
   function build() {
     if (el('hck-bg')) return;
@@ -1731,16 +1893,16 @@
         <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
         <button class="hck-ico" id="hck-close" title="إغلاق" aria-label="إغلاق">✕</button>
       </header>
-      <details class="hck-curtain" id="hck-curtain">
-        <summary class="hck-curtain-handle" aria-label="أدوات المحادثة"><span></span><small>أدوات المحادثة</small></summary>
-        <div class="hck-tools">
+      <section class="hck-curtain" id="hck-curtain" data-open="false">
+        <div class="hck-curtain-clip" id="hck-curtain-clip" aria-hidden="true" inert><div class="hck-tools">
           <button class="hck-ico" id="hck-chatopts-btn" title="خيارات المحادثة" aria-label="خيارات المحادثة">⋯</button>
           <button class="hck-ico" id="hck-settings" title="إعدادات الشخص" aria-label="إعدادات الشخص" style="display:none">⚙</button>
           <button class="hck-ico" id="hck-test" title="فحص" aria-label="فحص">🩺</button>
           <button class="hck-ico" id="hck-reload" title="تحديث" aria-label="تحديث">↻</button>
           <button class="hck-ico" id="hck-showhidden" title="عرض/إخفاء أحداث واتساب غير المرئية" aria-label="عرض الأحداث المخفية">👁 <span id="hck-hidden-count">0</span></button>
-        </div>
-      </details>
+        </div></div>
+        <button type="button" class="hck-curtain-handle" id="hck-curtain-handle" aria-controls="hck-curtain-clip" aria-expanded="false" aria-label="أدوات المحادثة: اسحب للأسفل أو استخدم لوحة المفاتيح"><span></span><small>اسحب للأسفل لعرض الأدوات</small><b aria-hidden="true">⌄</b></button>
+      </section>
       <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
@@ -1785,10 +1947,7 @@
       if (file) uploadFile(file);
     };
     el('hck-mic').onclick = () => recordVoice(el('hck-mic'));
-    // The handle supports a normal tap/keyboard toggle as well as a vertical swipe.
-    const curtain=el('hck-curtain'),handle=curtain?.querySelector('summary');let startY=null;
-    handle?.addEventListener('touchstart',event=>{startY=event.touches[0]?.clientY??null},{passive:true});
-    handle?.addEventListener('touchend',event=>{if(startY===null)return;const end=event.changedTouches[0]?.clientY??startY,delta=end-startY;startY=null;if(Math.abs(delta)>25){event.preventDefault();curtain.open=delta>0;}},{passive:false});
+    wireCurtain();
     // [EMPTY-BUBBLE v8.94.1] مفتاح إظهار الأحداث المخفية
     el('hck-showhidden') && (el('hck-showhidden').onclick = () => {
       state.showSilent = state.showSilent !== true;
@@ -1867,7 +2026,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    stopVoice();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -1894,7 +2053,7 @@
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
     state.filter='';
-    const curtain=el('hck-curtain');if(curtain)curtain.open=false;
+    setCurtain(false, true);
     el('hck-bg')?.classList?.add?.('open');
     setState('جارٍ الاتصال', '');
     setNote('🟡 جارٍ تحميل السجل…');
@@ -1908,6 +2067,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
+    stopVoice();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
     closeStream(true);
