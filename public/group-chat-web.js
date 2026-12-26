@@ -2537,14 +2537,15 @@
       el('hck-showhidden').classList.toggle('on', state.showSilent);
       render(state.messages, true);
     });
-    el('hck-in').addEventListener('input', () => {
+    el('hck-in').addEventListener('input', event => {
       const node = el('hck-in');
       if (!node) return;
       node.style.height = 'auto';
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
-      const field=el('hck-in'),cursor=field.selectionStart??field.value.length;if(field.value.slice(Math.max(0,cursor-2),cursor)==='««'){field.value=field.value.slice(0,cursor-2)+field.value.slice(cursor);field.setSelectionRange(cursor-2,cursor-2);openImageSearch();}
+      const field=el('hck-in'),cursor=field.selectionStart??field.value.length,command='/صور',start=cursor-command.length;
+      if(!event.isComposing && start>=0 && field.value.slice(start,cursor)===command && (start===0 || /\s/.test(field.value[start-1]))){field.value=field.value.slice(0,start)+field.value.slice(cursor);field.setSelectionRange(start,start);openImageSearch();}
       updateSavedReplies();void updateMentions();
     });
     el('hck-in').addEventListener('click', ()=>{renderSavedReplies();renderMentions()});
