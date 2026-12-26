@@ -363,3 +363,26 @@ test('repeated single-file connection errors keep the editor and allow manual re
   submit(w,d);await tick();await tick();assert.equal(h.saved.length,1);assert.equal(h.uploads.length,4);assert.equal(new Set(h.uploads.map(u=>u.headers['x-reply-upload-id'])).size,1);
  }finally{h.close()}
 });
+
+test('reply type picker covers every existing type, searches, filters and preserves selected data',async()=>{
+ const h=await harness(),{w,d}=h;
+ try{
+  h.open(rule('text','hello'));await tick();const select=d.querySelector('#arType');assert.ok(select.hidden);assert.match(d.querySelector('#arTypeTrigger').textContent,/نص/);
+  d.querySelector('#arContent').value='لا تمسح النص';d.querySelector('#arTypeTrigger').click();
+  let modal=d.querySelector('.ar-type-overlay');assert.ok(modal);assert.equal(modal.querySelector('[role="dialog"]').getAttribute('aria-modal'),'true');
+  const options=[...select.options].map(x=>x.value),cards=[...modal.querySelectorAll('[data-reply-type]')].map(x=>x.dataset.replyType);
+  assert.deepEqual(cards.slice().sort(),options.slice().sort());assert.equal(new Set(cards).size,options.length);
+  modal.querySelector('[data-reply-type="text"]').click();assert.equal(d.querySelector('#arContent').value,'لا تمسح النص');assert.equal(d.querySelector('.ar-type-overlay'),null);
+  d.querySelector('#arTypeTrigger').click();modal=d.querySelector('.ar-type-overlay');modal.querySelector('[data-type-filter="buttons"]').click();assert.equal(modal.querySelectorAll('[data-reply-type]').length,6);
+  const search=modal.querySelector('input[type="search"]');search.value='روابط';search.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(modal.querySelectorAll('[data-reply-type]').length,1);
+  modal.querySelector('[data-reply-type="button_url"]').click();assert.equal(select.value,'button_url');assert.match(d.querySelector('#arTypeTrigger').textContent,/روابط/);assert.ok(d.querySelector('#arButtonBody'));
+  d.querySelector('#arTypeTrigger').click();modal=d.querySelector('.ar-type-overlay');assert.equal(modal.querySelector('[data-reply-type="button_url"]').getAttribute('aria-pressed'),'true');
+  d.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(d.querySelector('.ar-type-overlay'),null);assert.equal(d.activeElement.id,'arTypeTrigger');
+  d.querySelector('#arTypeTrigger').click();modal=d.querySelector('.ar-type-overlay');modal.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));assert.equal(d.querySelector('.ar-type-overlay'),null);
+ }finally{h.close()}
+});
+
+test('type picker changes persisted reply type without changing underlying value',async()=>{
+ const h=await harness(),{w,d}=h;
+ try{h.open(rule('text','hello'));await tick();d.querySelector('#arTypeTrigger').click();d.querySelector('[data-reply-type="poll"]').click();d.querySelector('#arPollName').value='سؤال';const opts=d.querySelectorAll('.pl-opt');opts[0].value='أ';opts[1].value='ب';submit(w,d);await tick();assert.equal(h.saved.length,1);assert.equal(h.saved[0].replyType,'poll');}finally{h.close()}
+});

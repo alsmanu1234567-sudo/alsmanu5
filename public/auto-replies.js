@@ -1,5 +1,41 @@
 (() => {
   const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'🔘 رد بأزرار سريعة',button_list:'📋 قائمة خيارات',button_url:'🔗 أزرار روابط',carousel:'🎠 بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP',code:'مربّع كود',html:'📄 واجهة HTML حرة',poll:'📊 تصويت',contact:'👤 جهة اتصال',location:'📍 موقع',event:'📅 حدث',product:'🛍️ منتج',album:'🖼️ ألبوم صور',group_invite:'👥 دعوة مجموعة',ptv:'🎥 فيديو دائري',share_phone:'📤 مشاركة رقمي',request_phone:'📥 طلب رقم',gif:'🎞️ صورة متحركة GIF',voice_note:'🎤 رسالة صوتية',view_once:'👁️ عرض مرة واحدة',audio_once:'🔊 صوتية مؤقتة',video_msg:'🎬 رسالة فيديو',poll_result:'📈 نتيجة تصويت'};
+  // Group the existing types only for presentation; stored replyType values never change.
+  const replyTypeGroups=[
+    {id:'text',name:'نصوص وذكاء',icon:'✦',keys:['text','ai','reaction','rotating','morphing','code','html']},
+    {id:'buttons',name:'تفاعلية',icon:'◉',keys:['button_quick','button_list','button_url','carousel','poll','poll_result']},
+    {id:'media',name:'وسائط',icon:'▧',keys:['image','video','audio','document','sticker','album','ptv','gif','voice_note','view_once','audio_once','video_msg']},
+    {id:'games',name:'ألعاب',icon:'✧',keys:['xo','xo_ultra','xo_multi','ludo']},
+    {id:'other',name:'المزيد',icon:'⌁',keys:['contact','location','event','product','group_invite','share_phone','request_phone']},
+  ];
+  const replyTypeIcons={text:'💬',ai:'✦',reaction:'😊',rotating:'🔄',morphing:'✎',code:'⌨',html:'▤',button_quick:'◉',button_list:'☰',button_url:'↗',carousel:'▦',poll:'▥',poll_result:'▤',image:'▧',video:'▶',audio:'♫',document:'▤',sticker:'✿',album:'▦',ptv:'◉',gif:'▶',voice_note:'♫',view_once:'◉',audio_once:'♫',video_msg:'▶',xo:'✕',xo_ultra:'✕',xo_multi:'✕',ludo:'✧',contact:'♙',location:'⌖',event:'▦',product:'◇',group_invite:'♧',share_phone:'↗',request_phone:'↙'};
+  const replyTypeGroup=key=>replyTypeGroups.find(g=>g.keys.includes(key));
+  const cleanTypeLabel=key=>String(types[key]||key||'نص').replace(/^[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\s]+/u,'').trim();
+  const normalizeTypeSearch=s=>String(s||'').toLowerCase().normalize('NFKD').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').trim();
+  let typePicker=null;
+  function closeTypePicker(restore=true){
+    if(!typePicker)return;const {overlay,trigger,onKey}=typePicker;typePicker=null;
+    document.removeEventListener('keydown',onKey);overlay.remove();if(restore&&trigger?.isConnected)trigger.focus();
+  }
+  function updateTypeButton(){const select=$('arType'),button=$('arTypeTrigger');if(!select||!button)return;const key=select.value,group=replyTypeGroup(key);button.querySelector('.ar-type-trigger-icon').textContent=replyTypeIcons[key]||'✦';button.querySelector('.ar-type-trigger-name').textContent=cleanTypeLabel(key);button.querySelector('.ar-type-trigger-category').textContent=group?.name||'نوع الرد';}
+  function typeControl(value){return `<div class="ar-type-field"><span class="ar-type-label" id="arTypeLabel">نوع الرد</span><select hidden id="arType" tabindex="-1" aria-hidden="true">${Object.entries(types).map(([key,label])=>option(key,label,value)).join('')}</select><button id="arTypeTrigger" type="button" class="ar-type-trigger" aria-haspopup="dialog" aria-labelledby="arTypeLabel arTypeTriggerName"><span class="ar-type-trigger-icon" aria-hidden="true">✦</span><span class="ar-type-trigger-info"><small class="ar-type-trigger-category">نوع الرد</small><strong class="ar-type-trigger-name" id="arTypeTriggerName">${e(cleanTypeLabel(value))}</strong></span><span class="ar-type-trigger-action">تغيير <b aria-hidden="true">⌄</b></span></button></div>`;}
+  function openTypePicker(){
+    closeTypePicker(false);const select=$('arType'),trigger=$('arTypeTrigger');if(!select||!trigger)return;
+    const overlay=document.createElement('div');overlay.className='ar-type-overlay';overlay.innerHTML=`<div class="ar-type-dialog" role="dialog" aria-modal="true" aria-labelledby="arTypeDialogTitle" dir="rtl"><div class="ar-type-grip" aria-hidden="true"></div><header class="ar-type-head"><div><span class="ar-type-eyebrow">مكتبة الردود</span><h2 id="arTypeDialogTitle">اختر نوع الرد</h2><p>اختر الطريقة المناسبة للرد على رسائلك</p></div><button type="button" class="ar-type-close" aria-label="إغلاق اختيار النوع">×</button></header><div class="ar-type-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="ابحث عن نوع الرد…" aria-label="ابحث عن نوع الرد" autocomplete="off"></div><div class="ar-type-tabs" role="group" aria-label="تصنيفات أنواع الردود"></div><div class="ar-type-list" aria-live="polite"></div><div class="ar-type-footer">يمكنك تغيير النوع لاحقاً من المحرر</div></div>`;
+    document.body.appendChild(overlay);let active='all';const search=overlay.querySelector('input'),tabs=overlay.querySelector('.ar-type-tabs'),list=overlay.querySelector('.ar-type-list');
+    const renderPicker=()=>{
+      const query=normalizeTypeSearch(search.value),categories=[{id:'all',name:'الكل'},...replyTypeGroups];
+      tabs.innerHTML=categories.map(g=>`<button type="button" data-type-filter="${e(g.id)}" class="${active===g.id?'is-active':''}" aria-pressed="${active===g.id}">${e(g.name)}</button>`).join('');
+      const sections=replyTypeGroups.filter(g=>active==='all'||g.id===active).map(g=>{
+        const keys=g.keys.filter(k=>types[k]&&(!query||normalizeTypeSearch(types[k]+' '+g.name+' '+k).includes(query)));if(!keys.length)return '';
+        return `<section class="ar-type-group"><div class="ar-type-group-head"><span>${e(g.name)}</span><small>${keys.length} أنواع</small></div><div class="ar-type-grid">${keys.map(k=>`<button type="button" class="ar-type-option ${select.value===k?'is-selected':''}" data-reply-type="${e(k)}" aria-pressed="${select.value===k}"><span class="ar-type-option-icon" aria-hidden="true">${e(replyTypeIcons[k]||g.icon)}</span><span class="ar-type-option-copy"><strong>${e(cleanTypeLabel(k))}</strong><small>${e(g.name)}</small></span><span class="ar-type-check" aria-hidden="true">${select.value===k?'✓':'›'}</span></button>`).join('')}</div></section>`;
+      }).join('');list.innerHTML=sections||'<div class="ar-type-empty">لا توجد أنواع مطابقة <small>جرّب كلمة أو تصنيفاً آخر</small></div>';
+    };
+    const onKey=ev=>{if(ev.key==='Escape'){ev.preventDefault();closeTypePicker();return;}if(ev.key==='Tab'){const nodes=[...overlay.querySelectorAll('button,input')].filter(x=>!x.disabled&&x.offsetParent!==null);if(!nodes.length)return;const first=nodes[0],last=nodes[nodes.length-1];if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus()}else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus()}}};
+    typePicker={overlay,trigger,onKey};document.addEventListener('keydown',onKey);
+    overlay.addEventListener('click',ev=>{if(ev.target===overlay||ev.target.closest('.ar-type-close')){closeTypePicker();return;}const filter=ev.target.closest('[data-type-filter]');if(filter){active=filter.dataset.typeFilter;renderPicker();overlay.querySelector(`[data-type-filter="${active}"]`)?.focus();return;}const item=ev.target.closest('[data-reply-type]');if(item){const next=item.dataset.replyType;if(next!==select.value){select.value=next;select.dispatchEvent(new Event('change',{bubbles:true}));}closeTypePicker();}});
+    search.addEventListener('input',renderPicker);renderPicker();overlay.querySelector('.ar-type-close').focus();
+  }
   const media=['image','video','audio','document','sticker'];
   // Static Pages and the bot have different origins; non-fetch media/XHR need an explicit URL.
   const mediaUrl = url => typeof window.BOT_API_URL === 'function' ? window.BOT_API_URL(url) : url;
@@ -154,8 +190,8 @@
   const editorImageUrls=new Set();
   function editorImageUrl(file){const url=URL.createObjectURL(file);editorImageUrls.add(url);return url}
   function releaseEditorImages(){for(const url of editorImageUrls)URL.revokeObjectURL(url);editorImageUrls.clear()}
-  function openSheet(html){closeReplyPreview();releaseAlbumPreviews();releaseSingleMediaPreview();releaseProductPreview();releaseEditorImages();const sh=$('sheet');sh.innerHTML='<div class="grip"></div>'+html;$('sheetBg').classList.add('open');sh.classList.add('open');sh.scrollTop=0;return sh;}
-  function close(){closeReplyPreview();releaseAlbumPreviews();releaseSingleMediaPreview();releaseProductPreview();releaseEditorImages();closeSheet()}
+  function openSheet(html){closeTypePicker(false);closeReplyPreview();releaseAlbumPreviews();releaseSingleMediaPreview();releaseProductPreview();releaseEditorImages();const sh=$('sheet');sh.innerHTML='<div class="grip"></div>'+html;$('sheetBg').classList.add('open');sh.classList.add('open');sh.scrollTop=0;return sh;}
+  function close(){closeTypePicker(false);closeReplyPreview();releaseAlbumPreviews();releaseSingleMediaPreview();releaseProductPreview();releaseEditorImages();closeSheet()}
   async function openTyping(){
     try{const cfg=await api('/api/replies/typing');openSheet(`<div class="ar-sheet-top"><h2>⌨️ مؤشر يكتب في واتساب</h2><button class="ar-close" id="arClose">×</button></div><p class="ar-note">يظهر مؤشر واتساب الحقيقي قبل الردود التلقائية لكل أرقام الحساب، وليس رسالة نصية. عند تفعيل التأخير العشوائي يُضاف أيضاً.</p><form id="typingForm"><label class="ar-check"><input type="checkbox" id="typingEnabled" ${cfg.enabled?'checked':''}> تفعيل المؤشر</label>${input('typingPre','الانتظار قبل ظهوره (ثانية)',cfg.preDelaySeconds,'number','min="0" max="30" step="0.1"')}${input('typingDuration','مدة ظهور يكتب (ثانية)',cfg.typingSeconds,'number','min="0.1" max="30" step="0.1"')}<button class="btn btn-p" type="submit">حفظ</button></form>`);click('arClose',close);$('typingForm').onsubmit=async ev=>{ev.preventDefault();try{await api('/api/replies/typing',{enabled:$('typingEnabled').checked,preDelaySeconds:Number($('typingPre').value),typingSeconds:Number($('typingDuration').value)});toast('✅ تم حفظ مؤشر الكتابة');close()}catch(err){toast('❌ '+err.message)}}}catch(err){toast('❌ '+err.message)}
   }
@@ -1297,7 +1333,7 @@
     openSheet(`<div class="ar-sheet-top"><div><span class="ar-kicker">الردود التلقائية</span><h2>${editing.id?'تعديل الرد':'✨ رد جديد'}</h2></div><button class="ar-close" id="arClose">×</button></div>
       ${editing.id?'':'<button type="button" class="ar-template-launcher" id="arTemplateOpen"><span>⚡</span><b>فتح القوالب الجاهزة</b><small>قوائم، أزرار، ذكاء، ألعاب، وسائط وأكثر</small><strong>›</strong></button>'}
       <form id="arForm"><section class="ar-form-section"><h3>١ · متى يعمل؟</h3>${input('arTrigger','الكلمة أو العبارة',editing.trigger)}${input('arName','🏷️ اسم الرد (يظهر هنا ويُستعمل في !sp)',editing.name||'','text','maxlength="60" placeholder="مثال: ترحيب — ثم اكتب: !sp ترحيب 5"')}${input('arFolder','المجلد (اختياري)',editing.folder||'')}<div id="arConflict" class="ar-conflict" hidden aria-live="polite"></div>${select('arMatch','طريقة التطابق',[['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ'],['regex','تعبير منتظم']],editing.triggerType||'exact')}<label class="ar-check"><input type="checkbox" id="arCase" ${editing.caseSensitive?'checked':''}> حساس لحالة الأحرف</label></section>
-      <section class="ar-form-section"><h3>٢ · ماذا يرسل؟</h3>${select('arType','نوع الرد',Object.entries(types),editing.replyType)}<div id="arTypeFields">${makeBody(editing.replyType,editing)}</div><button type="button" class="btn btn-s ar-preview-toggle" id="arPreviewToggle" aria-expanded="false">👁️ معاينة الرد</button><div class="ar-preview" id="arPreview" hidden></div></section>
+      <section class="ar-form-section"><h3>٢ · ماذا يرسل؟</h3>${typeControl(editing.replyType)}<div id="arTypeFields">${makeBody(editing.replyType,editing)}</div><button type="button" class="btn btn-s ar-preview-toggle" id="arPreviewToggle" aria-expanded="false">👁️ معاينة الرد</button><div class="ar-preview" id="arPreview" hidden></div></section>
       <section class="ar-form-section"><h3>٣ · لمن وأين؟</h3>${select('arTarget','الهدف',[['all','الجميع — يشمل صاحب الرقم ورسائله'],['unknown','🕵️ شخص غير معروف — الخاص فقط'],['self','رسائلي أنا فقط'],['specific','شخص محدد'],['multiple','عدة أشخاص']],editing.target||'all')}<p id="arTargetNote" class="ar-target-note">الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.</p><div id="arNumbersWrap">${area('arNumbers','الأرقام الدولية',(editing.targetNumbers||[]).join('\n'),'رقم لكل سطر مع مفتاح الدولة، بدون علامة +.')}</div>${select('arScope','النطاق',[['both','الخاص والمجموعات'],['private','الخاص فقط'],['groups','المجموعات فقط']],editing.scope==='group'?'groups':editing.scope||'both')}</section>
       <details class="ar-advanced ar-policy"><summary>⚙️ الحدود والجدولة واللغة</summary>
         <div class="ar-policy-grid"><div class="ar-policy-card"><h4>📊 حدود الرد</h4>
@@ -1348,7 +1384,9 @@
       if (_srch) _srch.oninput = () => arExclRenderGroups(_srch.value);
     } catch (e) { /* لا نُعطّل المحرر إن فشل شيء هنا */ }
     const syncNumbers=()=>{const target=$('arTarget').value;$('arNumbersWrap').style.display=['specific','multiple'].includes(target)?'':'none';const unknown=target==='unknown';$('arCase').disabled=unknown;if(unknown)$('arCase').checked=false;const scope=$('arScope');if(unknown){scope.value='private';scope.disabled=true;}else{scope.disabled=false;}const note=$('arTargetNote');if(note)note.textContent=target==='all'?'الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.':target==='unknown'?'يعمل في الخاص فقط مع غير الموجودين في قسم الأشخاص. اترك الكلمة فارغة لمطابقة أي رسالة، والتطابق غير حساس لحالة الأحرف.':target==='self'?'هذا الخيار يطابق رسائل الرقم المرتبط فقط.':'اختر الأرقام المستهدفة في الحقل أدناه.'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
+    click('arTypeTrigger',openTypePicker);updateTypeButton();
     $('arType').addEventListener('change',()=>{
+      updateTypeButton();
       releasePreviewMedia();releaseAlbumPreviews();releaseProductPreview();releaseEditorImages();resetPreview();
       $('arTypeFields').innerHTML=makeBody($('arType').value,{});
       wireHtmlStudio();
