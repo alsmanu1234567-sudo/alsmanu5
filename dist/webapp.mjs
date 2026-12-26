@@ -2,7 +2,6 @@ import {chatTimestamp,compareChatMessages} from '../services/chat-message-order.
 import {resolveKnownLidPhones,coalesceEmptyAliases} from '../services/chat-identity.mjs';
 import {createChatPresence} from '../services/chat-presence.mjs';
 import {createHash} from 'node:crypto';
-import {convertVoice} from '../services/voice-effects.mjs';
 import {safeArchiveMedia} from '../services/private-chat-archive.mjs';
 import {createReplyUploadCache} from '../services/reply-upload-cache.mjs';
 import {registerNumberReplyRoutes} from '../services/number-reply-routes.mjs';
@@ -246,6 +245,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.get('/fonts.js',(_req,res)=>{servePublicJs(res,'fonts.js');});
   app.get('/sticker-codec/:part/:name',(req,res)=>{const part=String(req.params.part),name=String(req.params.name);const allowed=part==='client'?['index.js','classes.js','const.js','errors.js','utils.js','worker.js']:part==='core'?['ffmpeg-core.js','ffmpeg-core.wasm']:[];if(!allowed.includes(name))return res.status(404).end();try{res.setHeader('Content-Type',name.endsWith('.wasm')?'application/wasm':'text/javascript; charset=utf-8');res.setHeader('Cache-Control','public, max-age=31536000, immutable');res.sendFile(fileURLToPath(new URL('../public/sticker-codec/'+part+'/'+name,import.meta.url)));}catch{res.status(404).end();}});
   app.get('/sticker-codec/convert.js',(_req,res)=>{res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('Cache-Control','public, max-age=3600');res.sendFile(fileURLToPath(new URL('../public/sticker-codec/convert.js',import.meta.url)));});
+  app.get('/sticker-codec/voice.js',(_req,res)=>{res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('Cache-Control','public, max-age=3600');res.sendFile(fileURLToPath(new URL('../public/sticker-codec/voice.js',import.meta.url)));});
 
   app.get('/fonts.css',(_req,res)=>{res.setHeader('Content-Type','text/css; charset=utf-8');res.setHeader('Cache-Control','public, max-age=3600');res.end(readFileSync(fileURLToPath(new URL('../public/fonts.css',import.meta.url))));});
   app.get('/fonts/:name',(req,res)=>{const name=String(req.params?.name||'');if(!/^[a-z0-9-]+\.woff2$/.test(name))return res.status(404).end();try{const file=fileURLToPath(new URL('../public/fonts/'+name,import.meta.url));res.setHeader('Content-Type','font/woff2');res.setHeader('Cache-Control','public, max-age=31536000, immutable');res.end(readFileSync(file));}catch{res.status(404).end();}});
@@ -1802,23 +1802,13 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     req.on("error", () => { if (!aborted) next(); });
   }
 
-  // معاينة مؤثر الصوت: نفس عزل الرقم والمصادقة، والبيانات تبقى في الذاكرة فقط.
-  app.post('/api/wa/chat/voice-effect', (req, res, next) => {
-    const uid = authUid(req);
-    if (!uid) return res.status(401).json({error:'غير مصرح — افتح الرابط من البوت'});
-    try {
-      if (!isChatJid(canonChatJid(req.query?.jid))) throw Error('معرّف المحادثة غير صالح');
-      chatContext(uid, req.query?.sourceNumberId, false);
-      next();
-    } catch (error) { res.status(400).json({error:error.message}); }
-  }, expressRaw, guard(async (uid, req, res) => {
-    chatContext(uid, req.query?.sourceNumberId, false);
-    const format = String(req.query?.format || 'wav');
-    const result = await convertVoice(req.body, {effect:String(req.query?.effect || 'natural'), format});
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Type', format === 'opus' ? 'audio/ogg; codecs=opus' : 'audio/wav');
-    res.end(result);
-  }));
+  // Server-side chat voice conversion is disabled: the browser handles it.
+  app.post('/api/wa/chat/voice-effect', (req,res)=>{
+    const uid=authUid(req);if(!uid)return res.status(401).json({error:'غير مصرح — افتح الرابط من البوت'});
+    try{if(!isChatJid(canonChatJid(req.query?.jid)))throw Error('معرّف المحادثة غير صالح');chatContext(uid,req.query?.sourceNumberId,false);}
+    catch(error){return res.status(400).json({error:error.message})}
+    return res.status(410).json({error:'تحويل الصوت على السيرفر متوقف؛ حدّث التطبيق لاستخدام التحويل على جهازك'});
+  });
 
   // Admit only one upload before buffering, not just one FFmpeg job: this keeps
   // concurrent 16 MB request bodies from accumulating on small servers.
@@ -4612,6 +4602,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=typing-member1"></script>
+<script defer src="/group-chat-web.js?v=voice-local1"></script>
 </body>
 </html>`;

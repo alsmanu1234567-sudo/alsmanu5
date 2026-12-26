@@ -1,4 +1,4 @@
-Browser sticker converter dependencies
+Browser sticker and voice converter dependencies
 
 @ffmpeg/ffmpeg 0.12.15 is distributed under the MIT License.
 Source: https://github.com/ffmpegwasm/ffmpeg.wasm

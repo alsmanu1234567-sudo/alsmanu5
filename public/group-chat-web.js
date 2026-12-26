@@ -2117,7 +2117,7 @@
     panel.querySelector('.hck-vdraft-live-foot span').textContent = voiceChoices.find(v => v[0] === d.effect)?.[2] || 'الطبيعي';
     panel.querySelector('.hck-vdraft-meter-note').textContent = d.meterUnavailable ? 'الموجة غير مدعومة في المتصفح' : 'الموجة تتفاعل مع صوتك';
     const msg = panel.querySelector('.hck-vdraft-status');
-    msg.textContent = ({choose:'اختار الصوت، ثم ابدأ التسجيل · الحد دقيقتان', starting:'جارٍ فتح الميكروفون…', recording:'تقدر توقف مؤقتاً أو تعاين قبل الإرسال', paused:'التسجيل محفوظ مؤقتاً · اضغط متابعة', finishing:'جارٍ إنهاء التسجيل…', processing:'جارٍ تجهيز الصوت…', ready:d.passthrough ? 'تعذّرت المعالجة · المعاينة الأصلية' : 'اسمع التسجيل قبل الإرسال، أو جرّب صوتاً آخر', sending:'جارٍ تجهيز وإرسال الصوت…', error:d.error || 'تعذّر تجهيز الصوت'})[d.phase] || '';
+    msg.textContent = ({choose:'التحويل على جهازك · تنزيل المحرك أول مرة نحو 31 ميجابايت · الحد دقيقتان', starting:'جارٍ فتح الميكروفون…', recording:'تقدر توقف مؤقتاً أو تعاين قبل الإرسال', paused:'التسجيل محفوظ مؤقتاً · اضغط متابعة', finishing:'جارٍ إنهاء التسجيل…', processing:d.progress || 'جارٍ تجهيز الصوت على جهازك…', ready:'اسمع التسجيل قبل الإرسال، أو جرّب صوتاً آخر', sending:d.progress || 'جارٍ تجهيز وإرسال الصوت…', error:d.error || 'تعذّر تجهيز الصوت'})[d.phase] || '';
     const start = panel.querySelector('[data-voice-start]');
     start.hidden = !['choose','ready','error'].includes(d.phase);
     start.textContent = d.raw ? 'تسجيل جديد' : 'بدء التسجيل';
@@ -2160,31 +2160,26 @@
     } catch { d.meterUnavailable = true; try { d.meterContext?.close(); } catch {} d.meterContext=null; d.analyser=null; }
   }
   async function voiceEffectRequest(blob, effect, format, d, signal) {
-    const query = new URLSearchParams({jid:d.jid,sourceNumberId:d.source, effect, format});
-    if (tokenOf()) query.set('token', tokenOf());
-    const response = await fetch('/api/wa/chat/voice-effect?' + query, {
-      method:'POST', headers:{'x-webapp-token':tokenOf(),'content-type':blob.type || 'application/octet-stream'}, body:blob, signal,
-    });
-    if (!response.ok) { const body = await response.json().catch(() => ({})); throw Error(body.error || 'تعذّرت معالجة الصوت'); }
-    const result = await response.blob();
-    if (voiceDraft !== d || d.epoch !== state.scopeEpoch) throw Error('تغيّرت المحادثة');
+    const module=await import(new URL('./sticker-codec/voice.js?v=1',document.baseURI).href);
+    if(signal.aborted)throw new DOMException('أُلغي التحويل','AbortError');
+    const result=await module.convertVoice(blob,{effect,format,signal,onProgress:message=>{
+      if(voiceDraft===d && d.epoch===state.scopeEpoch && !signal.aborted){d.progress=message;paintVoiceDraft()}
+    }});
+    if(voiceDraft!==d || d.epoch!==state.scopeEpoch)throw Error('تغيّرت المحادثة');
     return result;
   }
   async function previewVoiceDraft(d) {
     if (!d.raw || voiceDraft !== d) return;
     d.abort?.abort(); const controller = new AbortController(); d.abort = controller;
-    const effect = d.effect; d.phase = 'processing'; d.error = ''; paintVoiceDraft();
+    const effect = d.effect; d.phase = 'processing'; d.progress=''; d.error = ''; paintVoiceDraft();
     try {
       const result = await voiceEffectRequest(d.raw, effect, 'wav', d, controller.signal);
       if (voiceDraft !== d || d.abort !== controller) return;
       if (d.url) URL.revokeObjectURL(d.url);
-      d.preview = result; d.passthrough = false; d.url = URL.createObjectURL(result); d.phase = 'ready'; paintVoiceDraft();
+      d.preview = result; d.url = URL.createObjectURL(result); d.phase = 'ready'; paintVoiceDraft();
     } catch (error) {
       if (voiceDraft !== d || d.abort !== controller || error.name === 'AbortError') return;
-      if (effect === 'natural') {
-        if (d.url) URL.revokeObjectURL(d.url);
-        d.preview = d.raw; d.passthrough = true; d.url = URL.createObjectURL(d.raw); d.phase = 'ready';
-      } else { d.phase = 'error'; d.error = error.message; }
+      d.phase = 'error'; d.error = error.message || 'تعذّر التحويل على جهازك';
       paintVoiceDraft();
     }
     if (voiceDraft === d && d.phase === 'ready' && d.intent === 'send') { d.intent = ''; void sendVoiceDraft(d); }
@@ -2239,11 +2234,12 @@
   async function sendVoiceDraft(d) {
     if (['recording','paused'].includes(d.phase)) { finishVoiceDraft(d,'send'); return; }
     if (d.phase !== 'ready' || !d.preview) return;
-    d.phase='sending'; paintVoiceDraft();
+    d.phase='sending'; d.progress=''; paintVoiceDraft();
     const controller = new AbortController(); d.abort=controller;
     try {
-      const opus = d.passthrough ? d.preview : await voiceEffectRequest(d.preview, 'natural', 'opus', d, controller.signal);
+      const opus = await voiceEffectRequest(d.preview, 'natural', 'opus', d, controller.signal);
       if (voiceDraft !== d || d.epoch !== state.scopeEpoch) return;
+      d.progress='جارٍ إرسال الصوت…';paintVoiceDraft();
       const sent = await uploadBlob(opus, 'ptt', 'رسالة صوتية');
       if (voiceDraft !== d) return;
       if (sent) discardVoiceDraft();
