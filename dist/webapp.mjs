@@ -2100,8 +2100,8 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/settings-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
-<script defer src="/schedule-web.js?v=20261215b" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
-<script defer src="/messages-web.js?v=palette8" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
+<script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
+<script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/number-info-web.js?v=palette8"></script>
 <script defer src="/my-msgs-web.js?v=palette8" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
@@ -4334,6 +4334,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=saved8"></script>
+<script defer src="/group-chat-web.js?v=curtain9"></script>
 </body>
 </html>`;

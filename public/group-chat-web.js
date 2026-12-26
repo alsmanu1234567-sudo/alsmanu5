@@ -1708,16 +1708,18 @@
         <div class="hck-av" id="hck-av">☠</div>
         <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
         <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
-        <button class="hck-ico" id="hck-chatopts-btn" title="خيارات المحادثة: ترجمة · سبام · صورة البروفايل">⋯</button>
-        <button class="hck-ico" id="hck-settings" title="إعدادات الشخص" style="display:none">⚙</button>
-        <button class="hck-ico" id="hck-test" title="فحص">🩺</button>
-        <button class="hck-ico" id="hck-reload" title="تحديث">↻</button>
-        <button class="hck-ico" id="hck-close" title="إغلاق">✕</button>
+        <button class="hck-ico" id="hck-close" title="إغلاق" aria-label="إغلاق">✕</button>
       </header>
-      <div class="hck-tools">
-        <input class="hck-find" id="hck-find" type="search" placeholder="// ابحث داخل الرسائل…">
-        <button class="hck-ico" id="hck-showhidden" title="عرض/إخفاء أحداث واتساب غير المرئية (ACK · رسائل مقموعة)">👁 <span id="hck-hidden-count">0</span></button>
-      </div>
+      <details class="hck-curtain" id="hck-curtain">
+        <summary class="hck-curtain-handle" aria-label="أدوات المحادثة"><span></span><small>أدوات المحادثة</small></summary>
+        <div class="hck-tools">
+          <button class="hck-ico" id="hck-chatopts-btn" title="خيارات المحادثة" aria-label="خيارات المحادثة">⋯</button>
+          <button class="hck-ico" id="hck-settings" title="إعدادات الشخص" aria-label="إعدادات الشخص" style="display:none">⚙</button>
+          <button class="hck-ico" id="hck-test" title="فحص" aria-label="فحص">🩺</button>
+          <button class="hck-ico" id="hck-reload" title="تحديث" aria-label="تحديث">↻</button>
+          <button class="hck-ico" id="hck-showhidden" title="عرض/إخفاء أحداث واتساب غير المرئية" aria-label="عرض الأحداث المخفية">👁 <span id="hck-hidden-count">0</span></button>
+        </div>
+      </details>
       <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
@@ -1762,7 +1764,10 @@
       if (file) uploadFile(file);
     };
     el('hck-mic').onclick = () => recordVoice(el('hck-mic'));
-    el('hck-find').oninput = (event) => { state.filter = event.target.value.trim().toLowerCase(); render(state.messages, true); };
+    // The handle supports a normal tap/keyboard toggle as well as a vertical swipe.
+    const curtain=el('hck-curtain'),handle=curtain?.querySelector('summary');let startY=null;
+    handle?.addEventListener('touchstart',event=>{startY=event.touches[0]?.clientY??null},{passive:true});
+    handle?.addEventListener('touchend',event=>{if(startY===null)return;const end=event.changedTouches[0]?.clientY??startY,delta=end-startY;startY=null;if(Math.abs(delta)>25){event.preventDefault();curtain.open=delta>0;}},{passive:false});
     // [EMPTY-BUBBLE v8.94.1] مفتاح إظهار الأحداث المخفية
     el('hck-showhidden') && (el('hck-showhidden').onclick = () => {
       state.showSilent = state.showSilent !== true;
@@ -1867,8 +1872,8 @@
     paintAvatar(isDirect);
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
-    const find = el('hck-find');
-    if (find) find.value = '';
+    state.filter='';
+    const curtain=el('hck-curtain');if(curtain)curtain.open=false;
     el('hck-bg')?.classList?.add?.('open');
     setState('جارٍ الاتصال', '');
     setNote('🟡 جارٍ تحميل السجل…');

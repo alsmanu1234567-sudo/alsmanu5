@@ -320,3 +320,34 @@ html[data-theme] .ni .ni-btn:not(.alt):not(.danger){background:var(--acc);color:
 html[data-theme] .ni .ni-btn.alt{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
 html[data-theme] .aj-chip:is(.on,.ok) b{color:var(--ok)}
 html[data-theme] .aj-chip:is(.off,.bad) b{color:var(--del)}
+
+/* Compact scheduling summary and expandable settings. */
+html[data-theme] .sch-hero.sch-hero-compact{padding:10px 12px;margin:0 0 12px;border-radius:15px;box-shadow:0 5px 18px #0002}
+.sch-compact-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.sch-compact-top strong{font-size:13px;margin-inline-end:auto}
+.sch-compact-count{font-size:10px;font-weight:700;white-space:nowrap;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:4px 7px;color:var(--mut)}
+.sch-compact-top #sch-refresh{min-height:34px;width:34px;padding:0;border-radius:10px;font-size:17px}
+.sch-compact-details{margin-top:5px;font-size:11px;color:var(--mut)}
+.sch-compact-details summary{cursor:pointer;line-height:1.6;overflow-wrap:anywhere}
+.sch-compact-details .sch-meta{padding:4px 0}
+html[data-theme] .msg-features{display:grid;gap:7px}
+html[data-theme] .msg-feature{border:1px solid var(--line);border-radius:13px;background:var(--card2);overflow:hidden}
+html[data-theme] :is(.msg-feature,.msg-large-fold)>summary{display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;list-style:none;padding:12px 13px;font-size:13px;font-weight:750;color:var(--txt)}
+html[data-theme] :is(.msg-feature,.msg-large-fold)>summary::-webkit-details-marker{display:none}
+html[data-theme] :is(.msg-feature,.msg-large-fold)>summary:after{content:'⌄';font-size:17px;color:var(--mut)}
+html[data-theme] :is(.msg-feature,.msg-large-fold)[open]>summary:after{content:'⌃'}
+html[data-theme] .msg-feature-body{padding:0 13px 12px}
+html[data-theme] .msg-large-fold{padding:0;overflow:hidden}
+html[data-theme] .msg-large-fold>:not(summary){margin-inline:16px}
+html[data-theme] .msg-large-fold>:last-child{margin-bottom:16px}
+html[data-theme] .msg-large-fold>summary{padding:15px 16px}
+html .hck-curtain{flex:none;background:var(--card);border-bottom:1px solid var(--line);color:var(--txt)}
+html .hck-curtain-handle{display:flex;flex-direction:column;align-items:center;gap:2px;list-style:none;cursor:pointer;padding:5px 10px;touch-action:pan-y;color:var(--mut);font:600 10px/1.2 system-ui,sans-serif}
+html .hck-curtain-handle::-webkit-details-marker{display:none}
+html .hck-curtain-handle span{display:block;width:36px;height:4px;border-radius:9px;background:var(--line)}
+html .hck-curtain-handle small{font:inherit}
+html .hck-curtain[open] .hck-curtain-handle span{background:var(--acc)}
+html .hck-curtain .hck-tools{display:flex;justify-content:center;align-items:center;gap:8px;padding:7px 12px 10px;background:var(--card);border:0}
+html .hck-curtain .hck-ico{width:auto;min-width:42px;padding:0 9px;background:var(--card2);color:var(--txt);border-color:var(--line);font:inherit;font-size:16px}
+html .hck-curtain #hck-showhidden.on{border-color:var(--acc);color:var(--acc)}
+html .hck-curtain :is(summary,button):focus-visible{outline:2px solid var(--acc);outline-offset:2px}
