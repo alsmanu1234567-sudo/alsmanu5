@@ -96,6 +96,7 @@
     border:1px solid #ff203836;border-right:3px solid var(--blood);border-radius:4px 14px 14px 14px;
     background:linear-gradient(165deg,rgba(38,6,14,.9),rgba(9,5,9,.93));
     box-shadow:0 8px 22px #00000066,inset 0 1px 0 #ff20381f;user-select:none;touch-action:pan-y;transition:transform .12s,border-color .12s}
+  .hck-adult-gate{display:flex;flex-direction:column;gap:10px;line-height:1.7;font-size:13px}.hck-adult-gate[hidden],.hck-adult-body[hidden]{display:none}.hck-adult-gate p{margin:8px 0;color:#d7ddd8}.hck-adult-body{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
   .hck-img-overlay{position:fixed;inset:0;z-index:10020;background:#000b;display:flex;align-items:flex-end;justify-content:center;animation:imgfade .2s ease}
   .hck-img-overlay[hidden]{display:none}.hck-img-panel{box-sizing:border-box;width:min(700px,100%);height:min(78dvh,700px);background:#111b19;color:#edf7ef;border:1px solid #4f6a58;border-radius:24px 24px 0 0;display:flex;flex-direction:column;padding:16px;gap:12px;box-shadow:0 -16px 60px #0009;animation:imgup .25s ease}
   .hck-img-head,.hck-img-form{display:flex;align-items:center;gap:8px}.hck-img-head b{flex:1;font-size:18px}.hck-img-panel button,.hck-img-panel input{font:inherit;border:1px solid #526f5c;border-radius:12px;padding:10px;color:inherit;background:#1e3026}.hck-img-panel button{cursor:pointer}.hck-img-form input{flex:1;min-width:0}.hck-img-results{min-height:0;overflow-x:hidden;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:max-content;gap:6px;align-content:start;flex:1 1 0;overscroll-behavior:contain}.hck-img-cell{position:relative;min-width:0;width:100%}.hck-img-cell::before{content:'';display:block;padding-top:100%}.hck-img-panel .hck-img-results .hck-img-cell button{position:absolute;inset:0;display:block;box-sizing:border-box;width:100%;height:100%;min-width:0;min-height:0;padding:0;overflow:hidden;border-radius:9px;background:#283a2e}.hck-img-results .hck-img-cell img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}.hck-img-source{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#b3ccb9;font-size:12px}.hck-img-source button{white-space:nowrap;padding:7px 10px}.hck-img-status{font-size:13px;min-height:18px;color:#b3ccb9}@keyframes imgup{from{transform:translateY(40px);opacity:.3}to{transform:translateY(0);opacity:1}}@keyframes imgfade{from{opacity:0}to{opacity:1}}@media(prefers-reduced-motion:reduce){.hck-img-panel,.hck-img-overlay{animation:none}}
@@ -1954,15 +1955,15 @@
 
   let imageCommandTimer=null;
   function activateImageCommand(){
-    const input=el('hck-in');if(!input || !state.jid || el('hck-image-overlay'))return false;
+    const input=el('hck-in');if(!input || !state.jid || el('hck-image-overlay') || el('hck-adult-overlay'))return false;
     const value=input.value,cursor=input.selectionStart??value.length;
     // Some Arabic keyboards insert direction marks or put the slash after the word.
-    const re=/(^|\s)(?:\/[\u200e\u200f\u061c]*صور|صور[\u200e\u200f\u061c]*\/)(?=$|[\s\u200e\u200f\u061c])/gu;
+    const re=/(^|\s)(?:\/[\u200e\u200f\u061c]*(?:صور|سكس)|(?:صور|سكس)[\u200e\u200f\u061c]*\/)(?=$|[\s\u200e\u200f\u061c])/gu;
     let chosen=null,match;while((match=re.exec(value))){const start=match.index+match[1].length,end=match.index+match[0].length;if(end<=cursor && /^[\s\u200e\u200f\u061c]*$/u.test(value.slice(end,cursor)))chosen={start,end};}
     if(!chosen)return false;
-    input.value=value.slice(0,chosen.start)+value.slice(chosen.end);
+    const adult=value.slice(chosen.start,chosen.end).includes('سكس');input.value=value.slice(0,chosen.start)+value.slice(chosen.end);
     const next=Math.max(chosen.start,cursor-(chosen.end-chosen.start));input.setSelectionRange(next,next);
-    openImageSearch();return true;
+    if(adult)openAdultImageSearch();else openImageSearch();return true;
   }
   function scheduleImageCommand(delay=0){
     clearTimeout(imageCommandTimer);const epoch=state.scopeEpoch,field=el('hck-in');
@@ -2016,6 +2017,22 @@
     form.onsubmit=e=>{e.preventDefault();const query=input.value.trim();if(!query)return;grid.innerHTML='';imageSearchState={query,id:null,next:null,loading:false,sending:false,seen:new Set()};void loadPage(true)};
     grid.addEventListener('scroll',()=>{if(imageSearchState?.next!=null&&imageSearchState?.id&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-180)void loadPage(false)});
     input.focus();
+  }
+
+  let adultImageGeneration=0,adultImageState=null;
+  function closeAdultImageSearch(){adultImageGeneration++;adultImageState=null;el('hck-adult-overlay')?.remove();}
+  function openAdultImageSearch(){
+    closeImageSearch();closeAdultImageSearch();el('hck-in')?.blur();const generation=adultImageGeneration,epoch=state.scopeEpoch,overlay=document.createElement('div');overlay.id='hck-adult-overlay';overlay.className='hck-img-overlay';
+    overlay.innerHTML=`<section class="hck-img-panel" role="dialog" aria-modal="true" aria-label="صور للبالغين"><div class="hck-img-head"><b>صور للبالغين · +18</b><button type="button" data-adult-close aria-label="إغلاق">✕</button></div><div class="hck-adult-gate"><p>هذه النافذة قد تعرض صوراً صريحة للبالغين. كلمة البحث ستُرسل إلى PornPics؛ لا ترسل شيئاً إلا لشخص بالغ وموافق.</p><button type="button" data-adult-accept>عمري 18 سنة أو أكثر، متابعة</button><button type="button" data-adult-cancel>إلغاء</button></div><div class="hck-adult-body" hidden><form class="hck-img-form"><input data-adult-query type="search" maxlength="100" placeholder="ابحث هنا…" autocomplete="off"><button type="submit">بحث</button></form><div class="hck-img-source"><span>المصدر: PornPics · البحث بالإنجليزية قد يعطي نتائج أكثر</span></div><div class="hck-img-status" role="status"></div><div class="hck-img-results"></div></div></section>`;
+    el('hck-bg').appendChild(overlay);const gate=overlay.querySelector('.hck-adult-gate'),body=overlay.querySelector('.hck-adult-body'),form=body.querySelector('form'),input=body.querySelector('input'),grid=body.querySelector('.hck-img-results'),status=body.querySelector('.hck-img-status');
+    const active=()=>generation===adultImageGeneration&&epoch===state.scopeEpoch&&overlay.isConnected;
+    overlay.querySelector('[data-adult-close]').onclick=closeAdultImageSearch;overlay.querySelector('[data-adult-cancel]').onclick=closeAdultImageSearch;overlay.onclick=e=>{if(e.target===overlay)closeAdultImageSearch()};overlay.onkeydown=e=>{if(e.key==='Escape')closeAdultImageSearch()};
+    const more=()=>{const x=adultImageState;if(active()&&x&&!x.loading&&x.next!=null&&grid.scrollHeight<=grid.clientHeight+120)setTimeout(()=>{if(active()&&x===adultImageState&&!x.loading&&x.next!=null&&grid.scrollHeight<=grid.clientHeight+120)void loadPage(false)},100)};
+    function add(items,local){for(const item of items){if(!Number.isInteger(item.index)||local.seen.has(item.index))continue;local.seen.add(item.index);const cell=document.createElement('div'),button=document.createElement('button'),img=document.createElement('img');cell.className='hck-img-cell';button.type='button';button.setAttribute('aria-label','اختيار صورة');img.loading='lazy';img.referrerPolicy='no-referrer';img.alt='';const q=new URLSearchParams({jid:state.jid,sourceNumberId:state.sourceNumberId,searchId:local.id,index:String(item.index)});if(tokenOf())q.set('token',tokenOf());const path='/api/wa/chat/adult-image-preview?'+q;img.src=typeof window.BOT_API_URL==='function'?window.BOT_API_URL(path):path;img.onerror=()=>{cell.remove();if(active()&&local===adultImageState)more()};button.appendChild(img);cell.appendChild(button);grid.appendChild(cell);
+      button.onclick=async()=>{if(!active()||local!==adultImageState||local.sending)return;const destination=state.name||state.jid;if(!window.confirm('إرسال الصورة إلى «'+destination+'»؟ تأكد أن الطرف المستلم بالغ وموافق.'))return;local.sending=true;button.disabled=true;status.textContent='جارٍ إرسال الصورة…';try{await api('/api/wa/chat/adult-image-send',{jid:state.jid,searchId:local.id,index:item.index});if(active()&&local===adultImageState){closeAdultImageSearch();setNote('أُرسلت الصورة','ok');setTimeout(()=>catchUp(),900)}}catch(error){if(active()&&local===adultImageState){status.textContent='تعذّر الإرسال: '+error.message;button.disabled=false;local.sending=false}}};}}
+    async function loadPage(first){if(!active()||!adultImageState||adultImageState.loading)return;const local=adultImageState,offset=first?0:local.next;local.loading=true;let success=false;status.textContent='جارٍ البحث…';try{const out=await api('/api/wa/chat/adult-image-search',first?{jid:state.jid,query:local.query,adultConfirmed:true}:{jid:state.jid,searchId:local.id,offset});if(!active()||local!==adultImageState)return;local.id=out.searchId;local.next=Number.isInteger(out.next)&&out.next>offset?out.next:null;add(Array.isArray(out.items)?out.items:[],local);success=true;status.textContent=grid.children.length?(local.next!==null?'اضغط صورة لاختيارها · اسحب للمزيد':'اضغط صورة لاختيارها · انتهت النتائج'):'ما لقينا صور؛ جرّب كلمة بحث تانية';}catch(error){if(active()&&local===adultImageState){status.textContent='تعذّر البحث: '+error.message+' ';const retry=document.createElement('button');retry.type='button';retry.textContent='إعادة المحاولة';retry.onclick=()=>loadPage(first);status.appendChild(retry)}}finally{local.loading=false;if(success&&active()&&local===adultImageState)more()}}
+    function search(){grid.innerHTML='';adultImageState={query:input.value.trim(),id:null,next:null,loading:false,sending:false,seen:new Set()};void loadPage(true)}
+    overlay.querySelector('[data-adult-accept]').onclick=()=>{gate.hidden=true;body.hidden=false;search()};form.onsubmit=e=>{e.preventDefault();search()};grid.onscroll=()=>{if(adultImageState?.next!=null&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-180)void loadPage(false)};
   }
 
   function mentionQuery(){
@@ -2769,7 +2786,7 @@
     state.name = String(name || jid);
     state.sourceNumberId=String(sourceNumberId);
     state.phoneNumber = ''; // only the server-verified source may populate this
-    closeImageSearch();state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.searchContext=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
+    closeImageSearch();closeAdultImageSearch();state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.searchContext=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
@@ -2801,7 +2818,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    clearTimeout(imageCommandTimer);closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
+    clearTimeout(imageCommandTimer);closeImageSearch();closeAdultImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();

@@ -1,3 +1,4 @@
+import {newAdultSearch,adultSearchPage,adultSearchImage} from '../services/chat-adult-image-search.mjs';
 import {newImageSearch,imageSearchPage,imageSearchDownload} from '../services/chat-image-search.mjs';
 import {validateGroupMentions} from '../services/chat-mentions.mjs';
 import {chatTruecallerLookup} from '../services/chat-truecaller.mjs';
@@ -1906,6 +1907,34 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
     const result=req.body?.searchId?await imageSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newImageSearch(uid,ctx.numberId,jid,req.body?.query);
     if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم المحدد تغيّر');return result;
+  }));
+  // Separate, explicitly opted-in search; preview and send can access only
+  // results in the authenticated owner/number/chat search session. Never use
+  // anonymous-owner fallback for these endpoints.
+  const adultImageGuard=fn=>guard(async(uid,req,res)=>{
+    const token=String(req.query?.token||req.headers?.['x-webapp-token']||'').trim();
+    if(!token||String(userForToken(token)||'')!==String(uid)){const e=Error('سجّل الدخول أولاً');e.status=401;throw e;}
+    return fn(uid,req,res);
+  });
+  app.post('/api/wa/chat/adult-image-search',parseJson,adultImageGuard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const out=req.body?.searchId?await adultSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newAdultSearch(uid,ctx.numberId,jid,req.body?.query,{confirmed:req.body?.adultConfirmed===true});
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');return out;
+  }));
+  app.get('/api/wa/chat/adult-image-preview',adultImageGuard(async(uid,req,res)=>{
+    const jid=chatJidOf(req.query?.jid),ctx=chatContext(uid,req.query?.sourceNumberId,false);
+    const data=await adultSearchImage(uid,ctx.numberId,jid,req.query?.searchId,req.query?.index,{preview:true});
+    const mime=data.subarray(0,3).equals(Buffer.from([255,216,255]))?'image/jpeg':data.subarray(0,4).toString()==='RIFF'?'image/webp':data.subarray(0,4).toString()==='GIF8'?'image/gif':'image/png';
+    res.setHeader('Content-Type',mime);res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.end(data);
+  }));
+  app.post('/api/wa/chat/adult-image-send',parseJson,adultImageGuard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const data=await adultSearchImage(uid,ctx.numberId,jid,req.body?.searchId,req.body?.index);
+    if(chatKind(jid)==='group'&&(await chatGroupSocket(uid,jid,ctx.numberId)).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    const out=await ctx.socket.sendMessage(jid,{image:data});const id=out?.key?.id||null;
+    if(id){try{ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,data);CL().recordMessage(uid,jid,{key:out.key,status:1,message:{imageMessage:{fileLength:data.length}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});}catch{}}
+    return {sent:true,id};
   }));
   app.post('/api/wa/chat/image-search/send',parseJson,guard(async(uid,req)=>{
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
@@ -4659,6 +4688,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=sticker-shelf-1"></script>
+<script defer src="/group-chat-web.js?v=image-search-extra-1"></script>
 </body>
 </html>`;

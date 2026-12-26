@@ -10,6 +10,7 @@
   "dependencies": {
     "@whiskeysockets/baileys": "7.2.1",
     "archiver": "^8.0.0",
+    "cheerio": "1.2.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",
     "ffmpeg-static": "^5.3.0",
@@ -23,9 +24,9 @@
     "qrcode": "^1.5.4",
     "sharp": "^0.34.5",
     "uuid": "^11.1.1",
+    "web-push": "^3.6.7",
     "yt-search": "^2.13.1",
-    "zod": "^3.24.0",
-    "web-push": "^3.6.7"
+    "zod": "^3.24.0"
   },
   "overrides": {
     "form-data": "^4.0.0",
