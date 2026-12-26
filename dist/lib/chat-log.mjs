@@ -1,3 +1,4 @@
+import {chatTimestamp,compareChatMessages} from '../../services/chat-message-order.mjs';
 // dist/lib/chat-log.mjs — [GROUP-CHAT v8.39.0]
 // سجل رسائل خفيف في الذاكرة (آخر ١٢٠ رسالة لكل محادثة) يخدم «فتح المحادثة» في الويب آب:
 //   • نوع كل رسالة (نص/صورة/فيديو/صوت/ملف/ملصق/موقع/جهة اتصال/استبيان/عرض-مرة…)
@@ -396,9 +397,8 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
   const cls = classifyMessage(rawMessage);
   const node = cls.node || {};
   const ctx = contextInfoOf(rawMessage);
-  const ts = Number.isFinite(Number(tsOverride)) && Number(tsOverride) > 0
-    ? Number(tsOverride)
-    : Number(msg?.messageTimestamp) > 0 ? Number(msg.messageTimestamp) * 1000 : Date.now();
+  const waTimestamp=chatTimestamp(msg?.messageTimestamp);
+  const ts = chatTimestamp(tsOverride) || waTimestamp || Date.now();
   const isVo = Boolean(cls.viewOnce || viewOnceSignal(msg));
   return {
     id,
@@ -408,6 +408,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     senderKey: msg?.key?.participant || chatJid,
     rawKeys: Object.keys(rawMessage || {}).slice(0, 6),
     ts,
+    timestampSource: waTimestamp ? 'wa' : 'arrival',
     fromMe: Boolean(msg?.key?.fromMe),
     name: msg?.pushName || String(msg?.key?.participant || jid).split("@")[0],
     participant: msg?.key?.participant || null,
@@ -450,6 +451,9 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     raw: msg,
   };
 }
+
+let lastObservedMessageOrder=0;
+function nextMessageOrder(){lastObservedMessageOrder=Math.max(Date.now(),lastObservedMessageOrder+0.001);return lastObservedMessageOrder;}
 
 /**
  * يسجّل رسالة واردة/صادرة في سجل المحادثة.
@@ -508,10 +512,15 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       const oldScore = messageScore(existing.raw);
       const nextScore = messageScore(msg, msg?.message);
       const upgraded = existing.type === "unicode-suppressed" && nextScore >= 2;
-      // merge updates/stubs instead of returning early on the first delivery
-      if (upgraded || nextScore > oldScore || (!existing.raw?.message && msg.message)) {
-        const rebuilt = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
-        Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
+      const incomingTimestamp=chatTimestamp(msg?.messageTimestamp);
+      const timestampCorrection=Boolean(incomingTimestamp && existing.timestampSource!=='wa');
+      const contentUpgrade=upgraded || nextScore > oldScore || (!existing.raw?.message && msg.message);
+      // A real WhatsApp timestamp supersedes a provisional arrival timestamp.
+      if (contentUpgrade || timestampCorrection) {
+        const keepTs=timestampCorrection?incomingTimestamp:existing.ts;
+        const rebuilt = contentUpgrade?entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: keepTs }):{};
+        Object.assign(existing, rebuilt, { ts: keepTs, timestampSource:timestampCorrection?'wa':existing.timestampSource, messageOrder:existing.messageOrder, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
+        chat.msgs.sort(compareChatMessages);
         if(sourceNumberId != null)existing.sourceNumberId=sourceNumberId;
         try {
           const { raw: _r, ...pub } = existing;
@@ -522,8 +531,10 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
     }
 
     const entry = entryFor(chatJid, msg, { sock, groupName });
+    entry.messageOrder=nextMessageOrder();
     if(sourceNumberId != null)entry.sourceNumberId=sourceNumberId;
     chat.msgs.push(entry);
+    chat.msgs.sort(compareChatMessages);
     if (chat.msgs.length > CHAT_LOG_LIMITS.perChat) chat.msgs.splice(0, chat.msgs.length - CHAT_LOG_LIMITS.perChat);
     prune(map);
     try {

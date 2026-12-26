@@ -1,3 +1,4 @@
+import {chatTimestamp,compareChatMessages} from './chat-message-order.mjs';
 // Optional, owner-only private-chat metadata archive. No token or media file is
 // written here. The GitHub adapter remains in the bot process.
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync, existsSync, statSync } from 'node:fs';
@@ -11,7 +12,7 @@ const supported=jid=>direct(jid)||group(jid);
 const num=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(s);
 const allowedMedia=['imageMessage','videoMessage','audioMessage','documentMessage','stickerMessage'];
 const mediaFields=['url','directPath','mediaKey','fileSha256','fileEncSha256','mimetype','fileLength','seconds','mediaKeyTimestamp','fileName','ptt'];
-const publicFields=['id','jid','senderKey','ts','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','transcript','transcriptAt','replyTo','replyPreview','ack','sourceNumberId'];
+const publicFields=['id','jid','senderKey','ts','timestampSource','messageOrder','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','transcript','transcriptAt','replyTo','replyPreview','ack','sourceNumberId'];
 const serialBytes=(k,v)=>Buffer.isBuffer(v)||v instanceof Uint8Array?{type:'Buffer',data:Array.from(v)}:v;
 const reviveBytes=(k,v)=>v && v.type==='Buffer' && Array.isArray(v.data) && v.data.length<=128 ? Buffer.from(v.data) : v;
 const json=value=>JSON.stringify(value,serialBytes);
@@ -88,7 +89,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     const saved=log.getMessage(owner,jid,entry.id,{sourceNumberId:source});
     const message=publicMessage(entry,jid,source);
     const idx=data.records.findIndex(x=>x.message?.id===message.id);
-    const previous=idx>=0?data.records[idx]:null;if(!message.transcript&&previous?.message?.transcript){message.transcript=previous.message.transcript;message.transcriptAt=previous.message.transcriptAt;}
+    const previous=idx>=0?data.records[idx]:null;if(!message.transcript&&previous?.message?.transcript){message.transcript=previous.message.transcript;message.transcriptAt=previous.message.transcriptAt;}if(previous?.message?.messageOrder)message.messageOrder=previous.message.messageOrder;if(previous?.message?.timestampSource==='wa'&&message.timestampSource!=='wa'){message.ts=previous.message.ts;message.timestampSource='wa';}
     const media=mediaReference(log,saved?.raw,jid,message.id)|| previous?.media||null;
     const record={message,media};
     if(idx>=0)data.records[idx]=record;else data.records.push(record);
@@ -135,7 +136,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     }
     return {sha:String(f.sha||''),records,contact:safeContact(data.contact)};
   }
-  const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id),message={...r.message};if(!message.transcript&&old?.message?.transcript){message.transcript=old.message.transcript;message.transcriptAt=old.message.transcriptAt}map.set(id,{...r,message,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>((Number(a.message.ts)||0)-(Number(b.message.ts)||0))||String(a.message.id).localeCompare(String(b.message.id)))};
+  const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id),message={...r.message},previous=old?.message;if(previous){if(!message.transcript&&previous.transcript){message.transcript=previous.transcript;message.transcriptAt=previous.transcriptAt}if(previous.messageOrder)message.messageOrder=previous.messageOrder;if((previous.timestampSource==='wa'&&message.timestampSource!=='wa')||(!chatTimestamp(message.ts)&&chatTimestamp(previous.ts))){message.ts=previous.ts;message.timestampSource=previous.timestampSource;}}map.set(id,{...r,message,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>compareChatMessages(a.message,b.message))};
   async function syncNow(){
     if(!state.enabled)return {pending:pending(),disabled:true};
     const repo=await privateRepo(false);let count=0;const failures=[];

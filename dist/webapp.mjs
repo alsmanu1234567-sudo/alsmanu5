@@ -1,3 +1,4 @@
+import {chatTimestamp,compareChatMessages} from '../services/chat-message-order.mjs';
 import {resolveKnownLidPhones,coalesceEmptyAliases} from '../services/chat-identity.mjs';
 import {createChatPresence} from '../services/chat-presence.mjs';
 import {createHash} from 'node:crypto';
@@ -1250,6 +1251,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
     const context=chatContext(uid,req.query?.sourceNumberId,false);
     liveAttach();
+    const snapshotCursor=liveHub.seq;
     const jid=canonChatJid(req.query?.jid);
     if(!isChatJid(jid))throw Error("اختر مجموعة أو محادثة أولاً");
     const sourceNumberId=context.numberId, scope={sourceNumberId};
@@ -1261,15 +1263,24 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       const combined=new Map();
       if(privateChatArchive && archiveOwner(uid,req)) {
         const archive=await privateChatArchive.read(sourceNumberId,jid);archiveWarning=archive.warning;
-        for(const record of archive.records)if(record?.message?.id){const m=record.message;let time='';try{time=new Date(Number(m.ts)).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,time});}
+        for(const record of archive.records)if(record?.message?.id){const m=record.message,ts=chatTimestamp(m.ts);let time='';try{if(ts)time=new Date(ts).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,ts,time});}
       }
-      for(const message of messages){const old=combined.get(String(message.id));combined.set(String(message.id),old?.transcript&&!message.transcript?{...message,transcript:old.transcript,transcriptAt:old.transcriptAt}:message);}
-      const all=[...combined.values()].sort((a,b)=>((Number(a.ts)||0)-(Number(b.ts)||0))||String(a.id).localeCompare(String(b.id)));
+      // Read live state after GitHub returns: messages arriving during an archive
+      // request must not disappear or be replaced by an older snapshot.
+      messages=CL().listMessages(uid,jid,Math.max(limit,CL().CHAT_LOG_LIMITS?.perChat||60),scope);
+      for(const message of messages){
+        const old=combined.get(String(message.id)), merged={...old,...message,ts:chatTimestamp(message.ts)||chatTimestamp(old?.ts)};
+        if(old?.transcript&&!message.transcript){merged.transcript=old.transcript;merged.transcriptAt=old.transcriptAt}
+        if(old?.messageOrder)merged.messageOrder=old.messageOrder;
+        if(old?.timestampSource==='wa'&&message.timestampSource!=='wa'){merged.ts=chatTimestamp(old.ts);merged.timestampSource='wa';merged.time=old.time;}
+        combined.set(String(message.id),merged);
+      }
+      const all=[...combined.values()].sort(compareChatMessages);
       const before=String(req.query?.beforeId||'');let end=before?all.findIndex(x=>String(x.id)===before):all.length;
       if(end<0)throw Error('تعذر تحديد موضع الرسائل القديمة؛ أعد فتح المحادثة');
       const start=Math.max(0,end-limit);messages=all.slice(start,end);archiveHasMore=start>0;
     }
-    if(since>0)messages=messages.filter(m=>Number(m.ts||0)>since);
+    if(since>0)messages=messages.map(m=>({...m,ts:chatTimestamp(m.ts)})).filter(m=>m.ts>since).sort(compareChatMessages);
     messages=messages.map(m=>addStickerSound(uid,sourceNumberId,jid,m));
     const directNumber=isDirect&&!Contacts.isLidJid(jid)?Contacts.numberFromJid(jid):null;
     const contact=isDirect?Contacts.getContact(uid,jid,scope):null;
@@ -1278,7 +1289,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:'جهة اتصال')):(info.name||null),
       customName:contact?.name || null,contactName:isDirect?(lastEntry?.name||null):null,number:directNumber,
       phoneNumber:isDirect?null:context.phone,sourceNumberId,count:info.count,connected:context.connected},
-      messages,since,archiveWarning,archiveHasMore,cursor:liveHub.seq,lastTs:messages.reduce((max,m)=>Math.max(max,Number(m.ts||0)),0),
+      messages,since,archiveWarning,archiveHasMore,cursor:snapshotCursor,lastTs:messages.reduce((max,m)=>Math.max(max,chatTimestamp(m.ts)),0),
       receipts:Receipts.snapshot(uid,jid,messages.map(m=>m.id),scope)};
   }));
   // ══════════ [CHAT-OPTIONS v8.60.0] ترجمة الرسائل + السبام ══════════
@@ -4584,6 +4595,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=transcript1"></script>
+<script defer src="/group-chat-web.js?v=chatorder1"></script>
 </body>
 </html>`;

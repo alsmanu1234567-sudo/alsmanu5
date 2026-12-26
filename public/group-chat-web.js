@@ -734,6 +734,7 @@
     if (!body) return;
     const beforeBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 140;
     if (Array.isArray(messages)) state.messages = messages;
+    state.messages.sort(compareMessages);
     const list = visible();
     if (!list.length) {
       body.innerHTML = state.messages.length
@@ -1458,7 +1459,12 @@
 
   /* ───────────────────────── النقل اللحظي ───────────────────────── */
   function markLive() { state.lastEventAt = Date.now(); setState('LIVE', 'live'); }
-  function lastTsOf() { return state.messages.reduce((max, m) => Math.max(max, Number(m.ts || 0)), 0); }
+  function chatTimestamp(value) {
+    let n=Number(value);if(!Number.isFinite(n)&&typeof value==='string'&&/^\d{4}-\d\d-\d\d[T ]/.test(value))n=Date.parse(value);
+    if(!Number.isFinite(n)||n<=0)return 0;return n<100000000000?n*1000:n;
+  }
+  function compareMessages(a,b){const diff=chatTimestamp(a?.ts)-chatTimestamp(b?.ts);if(diff)return diff;const x=Number(a?.messageOrder),y=Number(b?.messageOrder);return (Number.isFinite(x)&&x>0?x:0)-(Number.isFinite(y)&&y>0?y:0);}
+  function lastTsOf() { return state.messages.reduce((max, m) => m.pending ? max : Math.max(max, chatTimestamp(m.ts)), 0); }
   function mergeReceipts(map) {
     if (!map || typeof map !== 'object') return;
     Object.assign(state.receipts, map);
@@ -1501,6 +1507,10 @@
         : (current.reactions || []);
       state.messages.splice(index, 1, {
         ...current, ...message, reactions,
+        ts:current.timestampSource==='wa'&&message.timestampSource!=='wa'?current.ts:(chatTimestamp(message.ts)||chatTimestamp(current.ts)),
+        timestampSource:current.timestampSource==='wa'&&message.timestampSource!=='wa'?'wa':message.timestampSource,
+        messageOrder:current.messageOrder||message.messageOrder,
+        transcript:message.transcript||current.transcript,
         revoked: Boolean(message.revoked ?? current.revoked),
         edited: Boolean(message.edited ?? current.edited),
         originalText: message.originalText ?? current.originalText ?? null,
@@ -1565,7 +1575,7 @@
     const since = lastTsOf();
     try {
       const query = new URLSearchParams({ jid: state.jid, limit: '60' });
-      if (since) query.set('since', String(Math.max(0, since - 1)));
+      if (since) query.set('since', String(Math.max(0, since - 1000)));
       if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
       if (tokenOf()) query.set('token', tokenOf());
       const out = await api('/api/wa/chat/messages?' + query.toString());
@@ -1573,7 +1583,7 @@
       mergeReceipts(out.receipts);
       const incoming = out.messages || [];
       if (incoming.length) {
-        render(mergeLists(state.messages.filter((m) => !m.pending), incoming), true);
+        render(mergeLists(state.messages, incoming), true);
         markLive();
         pokeChatsList();
         // [FAST v8.59.0] الرسائل التي ظهرت توّاً فقط (لا وميض للقائمة)
@@ -1685,6 +1695,10 @@
       if (!old) { map.set(key, item); return; }
       map.set(key, {
         ...old, ...item,
+        ts:old.timestampSource==='wa'&&item.timestampSource!=='wa'?old.ts:(chatTimestamp(item.ts)||chatTimestamp(old.ts)),
+        timestampSource:old.timestampSource==='wa'&&item.timestampSource!=='wa'?'wa':item.timestampSource,
+        messageOrder:old.messageOrder||item.messageOrder,
+        transcript:item.transcript||old.transcript,
         // التفاعلات و«حُذفت» تبقى حتى لو جاء السجل بلا هذه الحقول
         reactions: (Array.isArray(item.reactions) && item.reactions.length) ? item.reactions : (old.reactions || []),
         revoked: Boolean(item.revoked ?? old.revoked),
@@ -1696,7 +1710,7 @@
     };
     (current || []).forEach(put);
     (incoming || []).forEach(put);
-    return [...map.values()].sort((a,b)=>(Number(a.ts||0)-Number(b.ts||0))||String(a.id).localeCompare(String(b.id)));
+    return [...map.values()].sort(compareMessages);
   }
 
   /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
@@ -1740,7 +1754,7 @@
       if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
       const live = state.messages.slice();
       state.archiveHasMore=out.archiveHasMore===true;
-      render(mergeLists(live, out.messages || []), Boolean(live.length && !force));
+      render(mergeLists(out.messages || [], live), Boolean(live.length && !force));
       if (out.group?.connected === false) { setState('غير متصل', 'bad'); setNote('⚠️ الرقم غير متصل؛ قد يتعذر جلب الوسائط', 'warn'); }
       if(out.archiveWarning)setNote('⚠️ '+out.archiveWarning,'warn');
     } catch (error) {
@@ -1831,7 +1845,7 @@
     try {
       const out = await api('/api/wa/chat/send', { jid: state.jid, phoneNumber: state.phoneNumber, text, replyTo: replyId });
       const index = state.messages.findIndex((m) => m.id === tempId);
-      if (out.message) { if (index >= 0) state.messages.splice(index, 1, out.message); else state.messages.push(out.message); }
+      if (out.message) { if (index >= 0) state.messages.splice(index, 1); state.messages=mergeLists(state.messages,[out.message]); }
       else if (index >= 0) state.messages[index].pending = false;
       state.pending.delete(tempId);
       render(state.messages, true);
