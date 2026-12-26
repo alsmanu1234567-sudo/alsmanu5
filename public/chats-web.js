@@ -123,23 +123,13 @@
   const initial = (name, number) => esc(String(name || number || '?').replace(/^\+/, '').trim().charAt(0) || '?');
 
   function row(chat) {
-    const who = chat.customName ? 'مُسمّى' : (chat.pushName ? 'اسم واتساب' : (chat.manual ? 'مضاف يدوياً' : 'غير مسمّى'));
-    const preview = chat.preview ? (chat.fromMe ? 'أنت: ' + chat.preview : chat.preview) : 'لا رسائل بعد — ابدأ المحادثة';
-    return `<article class="ch-row" data-jid="${esc(chat.jid)}">
-      <div class="ch-av">
-        <img src="${esc(PIC(chat.jid))}" alt="" loading="lazy" onerror="this.style.display='none';this.parentNode.classList.add('noimg')">
-        <span class="ch-initial">${initial(chat.name, chat.number)}</span>
-        ${chat.hasLiveSocket ? '<i class="ch-dot" title="السوكت متاح"></i>' : ''}
-      </div>
-      <div class="ch-main">
-        <div class="ch-top"><b>${esc(chat.name)}</b><span class="ch-time">${esc(timeOf(chat.lastTs))}</span></div>
-        <div class="ch-num">${chat.number ? '+'+esc(chat.number) : esc(chat.jid)}</div>
-        <div class="ch-prev">${esc(preview)}</div>
-      </div>
-      <div class="ch-side">
-        ${chat.count ? `<span class="ch-count" title="عدد الرسائل المسجلة">${esc(chat.count)}</span>` : ''}
-        <button class="ch-gear" data-gear="${esc(chat.jid)}" title="إعدادات الشخص">⚙</button>
-      </div>
+    const displayName=chat.name && !/@(?:lid|s\.whatsapp\.net)$/i.test(chat.name) ? chat.name : (chat.number?'+'+chat.number:'جهة اتصال');
+    const preview=chat.preview?(chat.fromMe?'أنت: '+chat.preview:chat.preview):'ابدأ المحادثة';
+    const number=chat.number?'<bdi dir="ltr">+'+esc(chat.number)+'</bdi>':'الرقم غير متاح';
+    return `<article class="ch-row" data-jid="${esc(chat.jid)}" role="button" tabindex="0" aria-label="فتح محادثة ${esc(displayName)}">
+      <div class="ch-av"><img src="${esc(PIC(chat.jid))}" alt="" loading="lazy" onerror="this.style.display='none';this.parentNode.classList.add('noimg')"><span class="ch-initial">${initial(displayName,chat.number)}</span></div>
+      <div class="ch-main"><div class="ch-top"><b>${esc(displayName)}</b><span class="ch-time">${esc(timeOf(chat.lastTs))}</span></div><div class="ch-num">${number}</div><div class="ch-prev">${esc(preview)}</div></div>
+      <div class="ch-side"><button type="button" class="ch-gear" data-gear="${esc(chat.jid)}" aria-label="إعدادات ${esc(displayName)}" title="إعدادات الشخص"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/></svg></button></div>
     </article>`;
   }
 
@@ -231,6 +221,8 @@
   .ch-prof .nm b{display:block;font-size:15px;color:#ffe9ec}
   .ch-prof .nm span{display:block;margin-top:3px;font-family:ui-monospace,monospace;font-size:11px;color:#ff8b99;direction:ltr}
   .ch-prof .nm small{display:block;margin-top:4px;font-size:10.5px;color:#a1838a}
+  /* Refined, theme-aware conversation cards. */
+  .ch-wrap{gap:14px}.ch-list{gap:10px}.ch-row{box-sizing:border-box;min-width:0;min-height:94px;padding:14px;gap:13px;border:1px solid var(--line,#56463a);border-radius:20px;background:var(--card,#251f1a);box-shadow:0 5px 20px #0000000b;transition:transform .15s,border-color .15s}.ch-row:hover{transform:translateY(-1px);border-color:var(--acc,#dfbd80);background:var(--card2,#302820)}.ch-row:focus-visible{outline:2px solid var(--acc);outline-offset:3px}.ch-av{width:58px;height:58px;border-radius:19px;background:var(--card2,#382f24);border:1px solid var(--line,#56463a)}.ch-av .ch-initial{font-size:21px;color:var(--acc,#efd090)}.ch-main{display:grid;gap:4px}.ch-top{align-items:center;gap:6px}.ch-top b{font-size:14px;line-height:1.4;color:var(--txt,#fff)}.ch-time{font:500 10px system-ui;color:var(--mut,#aaa)}.ch-num{font:500 11px system-ui;color:var(--mut,#aaa);direction:rtl;text-align:right;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ch-prev{font-size:11.5px;color:var(--mut,#aaa);margin:0}.ch-side{align-self:center}.ch-gear{display:grid;place-items:center;width:38px;height:38px;border-radius:13px;border:1px solid var(--line,#56463a);background:var(--card2,#302820);color:var(--mut,#aaa);transition:color .15s,border-color .15s}.ch-gear svg{width:18px;height:18px}.ch-gear:hover{transform:none;color:var(--acc,#efd090);border-color:var(--acc,#efd090);background:var(--card2,#302820)}.ch-find{background:var(--card2,#302820);border-color:var(--line,#56463a);color:var(--txt,#fff);font-family:inherit}.ch-empty{color:var(--mut,#aaa);border-color:var(--line,#56463a);background:var(--card,#251f1a)}.ch-empty b{color:var(--txt,#fff);text-shadow:none}@media(max-width:340px){.ch-row{padding:11px;gap:9px}.ch-av{width:48px;height:48px;border-radius:16px}.ch-gear{width:34px;height:34px}}
   `;
 
   function ensureStyle() {
@@ -288,6 +280,7 @@
         if (event.target.closest('[data-gear]')) return;
         openChat(node.dataset.jid);
       };
+      node.onkeydown = (event) => {if(event.target.closest('[data-gear]'))return;if(event.key==='Enter'||event.key===' '){event.preventDefault();openChat(node.dataset.jid)}};
     });
     root?.querySelectorAll('[data-gear]').forEach((button) => {
       button.onclick = (event) => { event.stopPropagation(); openSettings(button.dataset.gear); };
@@ -338,12 +331,12 @@
       try {
         const out = await api('/api/wa/chats/add', { phone, name: val('ch-name') || '' });
         state.chats = [out.chat, ...state.chats.filter((c) => c.jid !== out.chat.jid)];if(out.archiveWarning)state.archiveWarning=out.archiveWarning;
-        closeSheet();
-        repaintList();
+        closeSheet();repaintList();
+        await window.ChatsUI.refresh(false);
         // [CHATS v8.59.1] نُظهر نتيجة التحقق: مضاف ومؤكَّد، أو مضاف بلا تأكيد
         if (out.verified === false) toast('⚠️ أُضيف ' + out.chat.name + ' — واتساب لم يؤكّد الرقم');
         else toast('✅ أُضيف ' + out.chat.name);
-        openSettings(out.chat.jid);
+        // Existing conversations stay in the list; do not create or open a second settings card.
       } catch (error) { msg('❌ ' + (error.message || 'تعذّرت الإضافة')); }
       finally { if (button) { button.disabled = false; button.textContent = 'إضافة'; } }
     });

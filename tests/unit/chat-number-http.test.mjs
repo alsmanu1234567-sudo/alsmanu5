@@ -160,3 +160,17 @@ test('production socket ingress refuses unknown identities and isolates incoming
  const legacyBefore=CL.listMessages(uid,jid2).length;b.ws.isOpen=false;b.ev.emit('messages.upsert',{messages:[message('OFFLINE')]});
  assert.equal(CL.getMessage(uid,jid2,'OFFLINE',{sourceNumberId:'num_B'}),null);assert.equal(CL.listMessages(uid,jid2).length,legacyBefore);b.ws.isOpen=true;
 });
+
+test('a confirmed LID and an empty phone card collapse without mixing numbers or dropping chat history',async()=>{
+ const lid='777888999000@lid',pn='249188877766',numberJid=pn+'@s.whatsapp.net';
+ a.signalRepository={lidMapping:{getPNsForLIDs:async ids=>ids.includes(lid)?[{lid,pn:numberJid}]:[]}};
+ try{
+  CL.recordMessage(uid,lid,{key:{id:'LID_HISTORY',remoteJid:lid},message:{conversation:'real message'},messageTimestamp:Math.floor(Date.now()/1000)},{sock:a,sourceNumberId:'num_A'});
+  const added=await req(uid,'/api/wa/chats/add',{method:'POST',body:{phone:pn,name:'شخص معروف',sourceNumberId:'num_A'}});assert.equal(added.status,200);
+  const result=await req(uid,'/api/wa/chats?sourceNumberId=num_A'),cards=result.body.chats.filter(c=>c.number===pn);assert.equal(cards.length,1);assert.equal(cards[0].jid,lid);assert.equal(cards[0].name,'شخص معروف');assert.equal(cards[0].preview,'real message');
+  const history=await req(uid,'/api/wa/chat/messages?jid='+encodeURIComponent(cards[0].jid)+'&sourceNumberId=num_A');assert.ok(history.body.messages.some(m=>m.id==='LID_HISTORY'));
+  const other=await req(uid,'/api/wa/chats?sourceNumberId=num_B');assert.equal(other.body.chats.some(c=>c.number===pn),false);
+  CL.recordMessage(uid,numberJid,{key:{id:'PN_HISTORY',remoteJid:numberJid},message:{conversation:'second real history'},messageTimestamp:Math.floor(Date.now()/1000)},{sock:a,sourceNumberId:'num_A'});
+  const both=await req(uid,'/api/wa/chats?sourceNumberId=num_A');assert.equal(both.body.chats.filter(c=>c.number===pn).length,2,'keep both non-empty histories available');
+ }finally{delete a.signalRepository}
+});

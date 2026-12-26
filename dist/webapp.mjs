@@ -1,3 +1,4 @@
+import {resolveKnownLidPhones,coalesceEmptyAliases} from '../services/chat-identity.mjs';
 import {createChatPresence} from '../services/chat-presence.mjs';
 import {createHash} from 'node:crypto';
 import {convertVoice} from '../services/voice-effects.mjs';
@@ -1274,7 +1275,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const contact=isDirect?Contacts.getContact(uid,jid,scope):null;
     const lastEntry=isDirect?(CL().listMessages(uid,jid,60,scope).reverse().find(m=>!m.fromMe && m.name)||null):null;
     return {kind:chatKind(jid),sourceNumberId,group:{jid,
-      name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:jid)):(info.name||null),
+      name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:'جهة اتصال')):(info.name||null),
       customName:contact?.name || null,contactName:isDirect?(lastEntry?.name||null):null,number:directNumber,
       phoneNumber:isDirect?null:context.phone,sourceNumberId,count:info.count,connected:context.connected},
       messages,since,archiveWarning,archiveHasMore,cursor:liveHub.seq,lastTs:messages.reduce((max,m)=>Math.max(max,Number(m.ts||0)),0),
@@ -1983,7 +1984,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   const CHAT_PIC_TTL = 10 * 60 * 1000;
 
   const directJidNumber = (jid) => Contacts.isLidJid(jid) ? null : Contacts.numberFromJid(jid);
-  const directDisplay = (jid) => directJidNumber(jid) ? '+'+directJidNumber(jid) : String(jid);
+  const directDisplay = (jid) => directJidNumber(jid) ? '+'+directJidNumber(jid) : 'جهة اتصال';
   const archiveContact=(uid,req,source,jid,contact)=>{
     if(!privateChatArchive || !archiveOwner(uid,req) || typeof privateChatArchive.captureContact!=='function')return '';
     try{privateChatArchive.captureContact(source,jid,contact);return ''}catch{return 'تعذر حفظ جهة الاتصال في الأرشيف المحلي'}
@@ -2004,15 +2005,16 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       const c=row.contact;if(c && (!x.contact || Number(c.updatedAt||0)>Number(x.contact.updatedAt||0)))x.contact=c;map.set(jid,x);}
     for(const chat of chats){const jid=canonChatJid(chat?.jid);if(!Contacts.isChatJid(jid))continue;const x=map.get(jid)||{jid};x.chat=chat;x.last=store.listMessages(uid,jid,1,scope)[0]||null;map.set(jid,x);}
     const rows=[];for(const {jid,contact,archived:archive,chat,last:recent} of map.values()){
-      if(contact?.hidden)continue;
       const previous=archive?.last||null,last=previous&&(!recent||Number(previous.ts||0)>Number(recent.ts||0))?previous:recent;
       rows.push({jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
         name:contact?.name || last?.name || directDisplay(jid),customName:contact?.name || null,pushName:last?.name || null,
-        manual:Boolean(contact?.manual),preview:last?String(last.text || last.type || ''):'',fromMe:Boolean(last?.fromMe),
+        manual:Boolean(contact?.manual),_hidden:contact?.hidden===true,_contactAt:Number(contact?.updatedAt||0),preview:last?String(last.text || last.type || ''):'',fromMe:Boolean(last?.fromMe),
         lastTs:Number(last?.ts || chat?.lastTs || 0),count:Math.max(Number(chat?.count||0),Number(archive?.count||0)),hasLiveSocket:context.connected});
     }
-    rows.sort((a,b)=>b.lastTs-a.lastTs);
-    return {ok:true,sourceNumberId,chats:rows,total:rows.length,archiveWarning};
+    const mapping=await resolveKnownLidPhones(context.socket,rows);
+    const verifiedContext=chatContext(uid,sourceNumberId,false);
+    const unified=coalesceEmptyAliases(rows,verifiedContext.socket===context.socket?mapping:new Map());
+    return {ok:true,sourceNumberId,chats:unified,total:unified.length,archiveWarning};
   }));
 
   app.post("/api/wa/chats/add", parseJson, guard(async (uid, req) => {
@@ -2030,7 +2032,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     }
     // Recheck ownership after async onWhatsApp; no use of an unrelated socket.
     chatContext(uid,sourceNumberId,false);
-    const contact=Contacts.upsertContact(uid,jid,{name,manual:true,hidden:false},scope);
+    const old=Contacts.getContact(uid,jid,scope);
+    const contact=Contacts.upsertContact(uid,jid,{...(name?{name}:old?{}:{name:''}),manual:true,hidden:false},scope);
     const archiveWarning=archiveContact(uid,req,sourceNumberId,jid,contact);
     return {ok:true,verified,sourceNumberId,archiveWarning,message:verified?'تمت الإضافة ✅':'أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة',
       chat:{jid,sourceNumberId,kind:'direct',number:directJidNumber(jid),isLid:Contacts.isLidJid(jid),
@@ -4538,7 +4541,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
-<script defer src="/chats-web.js?v=archiverestore1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
 <script defer src="/group-chat-web.js?v=editor15"></script>
 </body>
 </html>`;
