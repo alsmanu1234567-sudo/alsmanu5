@@ -1,3 +1,4 @@
+import {rememberGroupMessageName} from '../../services/group-member-names.mjs';
 import { richOf } from "./chat-rich.mjs";
 import {chatTimestamp,compareChatMessages} from '../../services/chat-message-order.mjs';
 // dist/lib/chat-log.mjs — [GROUP-CHAT v8.39.0]
@@ -472,6 +473,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
   try {
     const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
     if (!uid || !chatJid || !msg?.key?.id) return false;
+    if (sock && sourceNumberId != null) rememberGroupMessageName(sock, msg);
     const map = bucket(uid, sourceNumberId);
     let chat = map.get(chatJid);
     // [CHAT-INTERACT v8.59.0] التفاعل والحذف-لدي ليسا رسائل جديدة: يُطبَّقان على

@@ -1,3 +1,4 @@
+import {resolveGroupMemberName} from '../services/group-member-names.mjs';
 import {downloadPreviewVideo} from '../services/chat-preview-video.mjs';
 import {gifToWhatsappVideo} from '../services/chat-gif-video.mjs';
 import {newAdultSearch,adultSearchPage,adultSearchImage} from '../services/chat-adult-image-search.mjs';
@@ -1454,6 +1455,27 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     profile.sourceNumberId=context.numberId;profile.phoneNumber=context.phone;profile.connected=true;
     profile.pictureUrl=`/api/wa/chat/group/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(context.numberId)}`;
     return profile;
+  }));
+
+  // Per-recipient read identities are scoped to the authenticated owner, source
+  // number, group and a known outgoing message. Aggregate status is not a reader.
+  app.post('/api/wa/chat/group/readers', parseJson, guard(async (uid,req) => {
+    const jid=canonChatJid(req.body?.jid),id=String(req.body?.id || '');
+    if(!jid.endsWith('@g.us') || !id || id.length>256)throw Error('معرّف الرسالة أو المجموعة غير صالح');
+    const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId),scope={sourceNumberId:context.numberId};
+    const message=CL().getMessage(uid,jid,id,scope);
+    if(!message?.fromMe)throw Error('تفاصيل القراءة متاحة لرسائلك في هذه المحادثة فقط');
+    const readers=Receipts.readersFor(uid,jid,id,scope);
+    let metadata=null;try{metadata=await context.socket.groupMetadata(jid)}catch{}
+    if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    const canon=x=>String(x||'').toLowerCase().replace(/:\d+(?=@)/,'');
+    const members=(readers||[]).map(id=>{
+      const person=(metadata?.participants||[]).find(p=>[p.id,p.jid,p.pn,p.lid].some(x=>canon(x)===canon(id)))||{id};
+      const name=resolveGroupMemberName(context.socket,person,metadata);
+      const pn=[person.pn,person.phoneNumber,person.id,id].find(x=>/^\d{7,15}@s\.whatsapp\.net$/i.test(String(x||'')));
+      return {name:name==='عضو'?null:name,number:pn?String(pn).split('@')[0]:null};
+    });
+    return {members,available:readers!==null,note:'تُعرض الإيصالات التي وصلتنا فقط؛ قد لا تتوفر الإيصالات القديمة بعد إعادة تشغيل البوت.'};
   }));
 
   app.get("/api/wa/chat/group/pic", async (req,res) => {
@@ -4706,6 +4728,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=composer-1"></script>
+<script defer src="/group-chat-web.js?v=sticker-names-readers-1"></script>
 </body>
 </html>`;

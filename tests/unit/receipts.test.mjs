@@ -87,7 +87,7 @@ test('إدخال ناقص لا يرمي ولا يسجّل شيئاً', () => {
 test('البوت يسمع message-receipt.update فعلاً (توصيل في الباندل)', () => {
   const index = readFileSync(new URL('../../dist/index.mjs', import.meta.url), 'utf8');
   assert.match(index, /import \* as _receiptsMod from "\.\/lib\/receipts\.mjs";/);
-  assert.match(index, /_receiptsMod\.attachReceipts\(sock, String\(userId\)\)/);
+  assert.match(index, /_receiptsMod\.attachReceipts\(sock, String\(userId\), \{getSourceNumberId:/);
   const module = readFileSync(new URL('../../dist/lib/receipts.mjs', import.meta.url), 'utf8');
   assert.match(module, /message-receipt\.update/);
   assert.match(module, /messages\.update/);
@@ -97,7 +97,7 @@ test('الويب آب يبثّ الإيصال لحظياً ويُرفقه بال
   const web = readFileSync(new URL('../../dist/webapp.mjs', import.meta.url), 'utf8');
   assert.match(web, /events\.on\("receipt"/);
   assert.match(web, /type: "receipt"/);
-  assert.match(web, /Receipts\.snapshot\(uid, jid/);
+  assert.match(web, /Receipts\.snapshot\(uid,\s*jid/);
   assert.match(web, /app\.get\("\/hacker-bg\.jpg"/);
 });
 
@@ -110,7 +110,7 @@ test('الواجهة: طابع هاكر + علامات صح من الإيصال�
   // علامات الصح من الإيصالات لا من قيمة ثابتة
   assert.match(ui, /state\.receipts/);
   assert.match(ui, /ack >= 3 \? 'read'/);
-  assert.match(ui, /قرأ '/);
+  assert.match(ui, /data-readers/);
   // البطاقة تملأ الشاشة
   // [GROUP-PROFILE v8.59.0] صار للبطاقة عنصر ثانٍ (بروفايل المجموعة) بنفس الثيم
   assert.match(ui, /#hck-member,#hck-group,#hck-chatopts\{position:fixed;inset:0/);

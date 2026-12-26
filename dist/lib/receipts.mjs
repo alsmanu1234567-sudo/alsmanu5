@@ -91,9 +91,10 @@ export function noteStatus({ uid, jid, id, status, sourceNumberId = null } = {})
  */
 export function noteReceipt({ uid, jid, id, receipt, sourceNumberId = null } = {}) {
   if (!uid || !jid || !id || !receipt || typeof receipt !== "object") return null;
+  // إيصال بلا مُعرّف عضو يُحتسب للمحادثة نفسها (محادثة فردية فقط)
+  if (String(jid).endsWith("@g.us") && !(receipt.userJid || receipt.participant)) return null;
   const entry = entryFor(k(uid, jid, id, sourceNumberId));
   stats.receipts += 1;
-  // إيصال بلا مُعرّف عضو يُحتسب للمحادثة نفسها (محادثة فردية)
   const participant = String(receipt.userJid || receipt.participant || jid);
   entry.delivered.add(participant);
   let next = 2;
@@ -109,6 +110,14 @@ export function noteReceipt({ uid, jid, id, receipt, sourceNumberId = null } = {
 export function receiptFor(uid, jid, id, {sourceNumberId = null} = {}) {
   const entry = store.get(k(uid, jid, id, sourceNumberId));
   return entry ? publicEntry(entry) : null;
+}
+
+/** Only identities reported in per-member read receipts; never infer readers from an aggregate ack. */
+export function readersFor(uid, jid, id, {sourceNumberId = null} = {}) {
+  trim();
+  const entry = store.get(k(uid, jid, id, sourceNumberId));
+  if (!entry) return null;
+  return [...entry.read].filter(value => /^\d{1,30}(?::\d+)?@(s\.whatsapp\.net|lid)$/i.test(value));
 }
 
 /** خريطة إيصالات لرسائل محددة (تستخدمها واجهة السجل عند التحميل). */

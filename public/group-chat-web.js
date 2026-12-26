@@ -141,6 +141,11 @@
   .hck-ticks.read{color:#5ec8ff;text-shadow:0 0 8px #5ec8ff77}
   .hck-ticks.played{color:#8bff3d;text-shadow:0 0 8px #8bff3d66}
   .hck-count{font-family:ui-monospace,monospace;font-size:9px;letter-spacing:0;color:#8f7a80;margin-left:4px}
+  #hck-bg button.hck-count{border:0;background:transparent;padding:3px;color:var(--acc,#9dd6c1);text-decoration:underline;cursor:pointer;font:inherit;font-size:10px}
+  .hck-readers{position:fixed;inset:0;z-index:10040;display:grid;place-items:center;padding:16px;background:#000a;direction:rtl}
+  .hck-readers section{box-sizing:border-box;width:min(420px,100%);max-height:75dvh;overflow:auto;padding:18px;border:1px solid var(--line,#555);border-radius:18px;background:var(--card,#222);color:var(--txt,#fff)}
+  .hck-readers header{display:flex;align-items:center;justify-content:space-between;gap:10px}.hck-readers button{padding:7px 12px;border:1px solid var(--line,#555);border-radius:10px;background:var(--card2,#333);color:inherit;cursor:pointer}.hck-readers li{padding:9px 0;border-bottom:1px solid var(--line,#555)}.hck-readers small{display:block;color:var(--mut,#aaa);line-height:1.5}
+
 
   /* وسائط */
   .hck-media{display:block;max-width:min(330px,72vw);max-height:330px;margin-top:7px;border-radius:10px;
@@ -510,9 +515,20 @@
     const title = ack >= 4 ? 'شُغّلت' : ack >= 3 ? 'قُرئت' : ack >= 2 ? 'وصلت' : ack >= 1 ? 'أُرسلت' : 'قيد الإرسال';
     // الأعداد تأتي من إيصالات الأعضاء الحقيقية فقط (لا تخمين)
     const counts = receipt && (receipt.read || receipt.delivered)
-      ? `<span class="hck-count">${receipt.read ? 'قرأ ' + receipt.read : ''}${receipt.read && receipt.delivered ? ' · ' : ''}${receipt.delivered ? 'وصل ' + receipt.delivered : ''}</span>`
+      ? `${receipt.read ? (state.kind==='group'?`<button type="button" class="hck-count" data-readers aria-label="عرض من قرأ الرسالة">قرأ ${Number(receipt.read)||0}</button>`:`<span class="hck-count">قرأ ${Number(receipt.read)||0}</span>`) : ''}${receipt.read && receipt.delivered ? ' · ' : ''}${receipt.delivered ? `<span class="hck-count">وصل ${Number(receipt.delivered)||0}</span>` : ''}`
       : '';
     return `<span class="hck-ticks ${cls}" title="${title}">${TICK_LABEL[Math.min(4, ack)] || '✓'}</span>${counts}`;
+  }
+
+  async function openReaders(message){
+    el('hck-readers')?.remove();const epoch=state.scopeEpoch;
+    const root=document.createElement('div');root.id='hck-readers';root.className='hck-readers';
+    root.innerHTML='<section role="dialog" aria-modal="true" aria-label="من قرأ الرسالة"><header><b>قرأ الرسالة</b><button type="button" data-close aria-label="إغلاق">✕</button></header><p data-status>جارٍ تحميل الإيصالات…</p><ul></ul><small>تظهر الإيصالات التي وصلت للبوت فقط.</small></section>';
+    el('hck-bg').appendChild(root);root.querySelector('[data-close]').onclick=()=>root.remove();root.onclick=e=>{if(e.target===root)root.remove()};root.addEventListener('keydown',e=>{if(e.key==='Escape')root.remove()});
+    try{const out=await api('/api/wa/chat/group/readers',{jid:state.jid,id:message.id});if(epoch!==state.scopeEpoch||!root.isConnected)return;
+      const members=Array.isArray(out.members)?out.members:[];root.querySelector('[data-status]').textContent=members.length?'الأشخاص الذين وصل إيصال قراءتهم:':'لا تتوفر أسماء قارئين لهذا الإيصال حالياً.';
+      root.querySelector('ul').innerHTML=members.map((m,i)=>'<li>'+esc(m.name||(m.number?'+'+m.number:'عضو غير معروف'))+'</li>').join('');root.querySelector('small').textContent=out.note||'تظهر الإيصالات التي وصلت للبوت فقط.';
+    }catch(error){if(epoch===state.scopeEpoch&&root.isConnected)root.querySelector('[data-status]').textContent='تعذّر تحميل الإيصالات: '+error.message;}
   }
 
   /* ───────────────────────────── الوسائط ───────────────────────────── */
@@ -763,15 +779,24 @@
     if(!row){row={nodes:new Set(),url:''};avatarCache.set(who,row);avatarQueue.push({gen:avatarGeneration,path:typingPicture(who),row});}
     row.nodes.add(node);pumpMessageAvatars();
   }
+  function memberDisplayName(member){
+    if(member?.name&&member.name!=='عضو'&&!/^[+\d\s().-]+$/.test(member.name))return member.name;
+    const ids=member?.aliases||[member?.id];const recent=[...state.messages].reverse().find(x=>ids.includes(x.participant||x.senderKey)&&x.name&&!/^(عضو|[+\d\s().-]+)$/.test(x.name));
+    return recent?.name||member?.name||'عضو';
+  }
+  function messageName(m){
+    const current=String(m.name||'').trim();if(current&&!/^(عضو|[+\d\s().-]+)$/.test(current))return current;
+    const id=String(m.participant||m.senderKey||'');const member=state.mentionMembers?.find(x=>x.id===id||x.aliases?.includes(id));return member ? memberDisplayName(member) : (current||'عضو');
+  }
   function profileCircle(m) {
     const who = m.participant || m.senderKey || (m.fromMe ? state.jid : '');
     if (!who && !m.name) return '';
-    const label = m.fromMe ? 'أنت' : (m.name || '');
+    const label = m.fromMe ? 'أنت' : messageName(m);
     return `<div class="hck-pf" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="${esc(label || 'البروفايل')}">${esc((label || '☠').trim().slice(0, 1) || '☠')}</div>`;
   }
 
   function mentionName(id){
-    const member=state.mentionMembers?.find(x=>x.id===id);if(member?.name)return member.name;
+    const member=state.mentionMembers?.find(x=>x.id===id||x.aliases?.includes(id));if(member)return memberDisplayName(member);
     const row=state.messages.find(x=>(x.participant||x.senderKey)===id&&x.name);if(row?.name)return row.name;
     return id.endsWith('@s.whatsapp.net')?'+'+id.split('@')[0]:'عضو';
   }
@@ -828,8 +853,8 @@
     const deletedLine = revoked
       ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b></div>`
       : '';
-    const who = (!m.fromMe && m.name)
-      ? `<div class="hck-who" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="اضغط لفتح بروفايل العضو">◤ ${esc(m.name)}</div>`
+    const who = (!m.fromMe && (m.name||m.participant))
+      ? `<div class="hck-who" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="اضغط لفتح بروفايل العضو">◤ ${esc(messageName(m))}</div>`
       : '';
     const dl = !revoked && m.type === 'sticker' ? `<button class="hck-dl" data-sticker-download="${esc(m.id)}">⇩ تنزيل</button>` : (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
     const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
@@ -990,6 +1015,7 @@
       // Reply is selected by a right swipe, not by an accidental tap.
       if (node.dataset.skip) return;
     };
+    node.querySelector('[data-readers]')?.addEventListener('click',event=>{event.stopPropagation();void openReaders(message)});
     // [EDIT v8.59.1] تعديل رسالتي: نكتب النص الجديد ويبقى القديم ظاهراً تحته
     node.querySelectorAll('[data-editbtn]').forEach((button) => button.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2097,7 +2123,7 @@
     const box=el('hck-mentions'),query=mentionQuery();if(!box)return;box.hidden=!query;if(!query){box.innerHTML='';return}
     if(state.mentionLoading){box.innerHTML='<small>جارٍ تحميل أعضاء المجموعة…</small>';return}
     if(!state.mentionMembers){box.innerHTML='<small>تعذّر تحميل الأعضاء؛ اكتب @ مجدداً للمحاولة.</small>';return}
-    const matches=state.mentionMembers.filter(m=>m.name.toLocaleLowerCase().includes(query.query)||m.id.split('@')[0].includes(query.query)).slice(0,40);
+    const matches=state.mentionMembers.map(m=>({...m,name:memberDisplayName(m)})).filter(m=>m.name.toLocaleLowerCase().includes(query.query)||m.id.split('@')[0].includes(query.query)).slice(0,40);
     box.innerHTML=matches.length?'<small>اختر الشخص للذكر</small>'+matches.map((m,i)=>`<button type="button" data-mention-index="${i}">${esc(m.name)}</button>`).join(''):'<small>لا يوجد عضو مطابق</small>';
     box.querySelectorAll('[data-mention-index]').forEach(button=>button.addEventListener('click',()=>{
       const m=matches[Number(button.dataset.mentionIndex)],q=mentionQuery(),input=el('hck-in');if(!m||!q||!input)return;
@@ -2107,15 +2133,21 @@
       input.value=q.value.slice(0,q.start)+token+' '+q.value.slice(q.end);const cursor=q.start+token.length+1;input.focus();input.setSelectionRange(cursor,cursor);syncComposer();box.hidden=true;
     }));
   }
-  async function updateMentions(){
-    const input=el('hck-in');if(input)state.mentionSelected=state.mentionSelected.filter(x=>input.value.includes(x.token));
-    if(!mentionQuery()){renderMentions();return}if(state.mentionMembers||state.mentionLoading){renderMentions();return}
+  async function loadGroupMembers(){
+    if(state.kind!=='group'||state.mentionMembers||state.mentionLoading)return;
     const epoch=state.scopeEpoch;state.mentionLoading=true;renderMentions();
     try{const out=await api('/api/wa/chat/group/profile',{jid:state.jid});if(epoch!==state.scopeEpoch)return;
       state.mentionMembers=(Array.isArray(out.members)?out.members:[]).filter(m=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/i.test(String(m.id||''))).map(m=>{
-        const recent=state.messages.find(x=>(x.participant||x.senderKey)===m.id&&x.name),name=String(m.name||recent?.name||(m.number?'+'+m.number:'عضو')).replace(/[@\r\n]/g,' ').trim();return {id:String(m.id),name:name||'عضو'};
+        const aliases=[m.id,...(Array.isArray(m.aliases)?m.aliases:[])];const recent=state.messages.find(x=>aliases.includes(x.participant||x.senderKey)&&x.name&&!/^(عضو|[+\d\s().-]+)$/.test(x.name));
+        const name=String((m.name&&m.name!=='عضو'?m.name:null)||recent?.name||(m.number?'+'+m.number:'عضو')).replace(/[@\r\n]/g,' ').trim();return {id:String(m.id),aliases,name:name||'عضو'};
       });
+      render(state.messages,true);
     }catch(error){if(epoch===state.scopeEpoch)state.mentionMembers=null}finally{if(epoch===state.scopeEpoch){state.mentionLoading=false;renderMentions()}}
+  }
+  async function updateMentions(){
+    const input=el('hck-in');if(input)state.mentionSelected=state.mentionSelected.filter(x=>input.value.includes(x.token));
+    if(!mentionQuery()){renderMentions();return}if(state.mentionMembers||state.mentionLoading){renderMentions();return}
+    await loadGroupMembers();
   }
   function prepareMentions(text){
     let wire=text;const ids=[];
@@ -2332,6 +2364,11 @@
     if(el('hck-sticker-shelf')){closeStickerShelf();return}el('hck-in')?.blur();const root=document.createElement('div');root.id='hck-sticker-shelf';root.className='hck-sticker-shelf';root.innerHTML='<section role="dialog" aria-modal="true" aria-label="الملصقات المحفوظة"><div class="hck-sticker-shelf-head"><b>✦ ملصقاتي</b><button type="button" data-add>＋ إضافة</button><button type="button" data-close aria-label="إغلاق">✕</button></div><small role="status">جارٍ التحميل…</small><div class="hck-sticker-grid"></div></section>';el('hck-bg').appendChild(root);el('hck-open-stickers')?.setAttribute('aria-expanded','true');root.onclick=e=>{if(e.target===root)closeStickerShelf()};root.querySelector('[data-close]').onclick=closeStickerShelf;root.querySelector('[data-add]').onclick=openStickerImport;root.addEventListener('keydown',e=>{if(e.key==='Escape')closeStickerShelf()});void renderStickerShelf();
   }
 
+  async function copyPickedStickerFile(file){
+    if(!file||file.size>16*1024*1024)throw Error('الملف أكبر من 16 ميجابايت أو غير متاح.');
+    try{const bytes=typeof file.arrayBuffer==='function'?await file.arrayBuffer():await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsArrayBuffer(file)});return new File([bytes],file.name||'media',{type:file.type||'application/octet-stream',lastModified:file.lastModified||Date.now()});}
+    catch{throw Error('تعذّر قراءة الملف من الهاتف؛ احفظه على الجهاز ثم اختره مجدداً.');}
+  }
   let stickerDraft=null;
   function closeStickerEditor(){
     const d=stickerDraft;if(!d)return;stickerDraft=null;d.controller?.abort();
@@ -2347,14 +2384,18 @@
     root.querySelector('[data-video-start]').hidden=isImage;const d=stickerDraft={root,file,isImage,visualUrl,audioUrl:'',audioFile:null,epoch:state.scopeEpoch,busy:false,controller:new AbortController()};
     root.querySelectorAll('[data-sticker-cancel]').forEach(btn=>btn.onclick=()=>closeStickerEditor());
     const audio=root.querySelector('[data-audio-preview]'),audioInput=root.querySelector('[data-audio-file]'),audioLabel=root.querySelector('[data-audio-start]');
-    audioInput.onchange=()=>{if(d.audioUrl)try{URL.revokeObjectURL(d.audioUrl)}catch{};d.audioFile=audioInput.files?.[0]||null;d.audioUrl=d.audioFile?URL.createObjectURL(d.audioFile):'';audio.hidden=!d.audioFile;audioLabel.hidden=!d.audioFile;if(d.audioFile)audio.src=d.audioUrl;else audio.removeAttribute('src');};
+    audioInput.onchange=async()=>{const selected=audioInput.files?.[0]||null,seq=d.audioSeq=(d.audioSeq||0)+1;d.audioLoading=true;d.audioFile=null;root.querySelector('.sticker-error').textContent='';
+      try{const copy=selected?await copyPickedStickerFile(selected):null;if(stickerDraft!==d||seq!==d.audioSeq)return;if(d.audioUrl)URL.revokeObjectURL(d.audioUrl);d.audioFile=copy;d.audioUrl=copy?URL.createObjectURL(copy):'';audio.hidden=!copy;audioLabel.hidden=!copy;if(copy)audio.src=d.audioUrl;else audio.removeAttribute('src');}
+      catch(e){if(stickerDraft===d&&seq===d.audioSeq){root.querySelector('.sticker-error').textContent=e.message;audio.hidden=true;audioLabel.hidden=true;}}
+      finally{if(seq===d.audioSeq)d.audioLoading=false;}
+    };
     const start=root.querySelector('[data-start]'),duration=root.querySelector('[data-duration]'),audioOffset=root.querySelector('[data-audio-offset]');
     start.onchange=()=>{if(!isImage)try{visual.currentTime=Math.max(0,Number(start.value)||0)}catch{}};
     audioOffset.onchange=()=>{if(d.audioFile)try{audio.currentTime=Math.max(0,Number(audioOffset.value)||0)}catch{}};
     if(!isImage)visual.ontimeupdate=()=>{const end=(Number(start.value)||0)+(Number(duration.value)||0);if(end>0&&visual.currentTime>=end)visual.pause()};
     audio.ontimeupdate=()=>{const end=(Number(audioOffset.value)||0)+(Number(duration.value)||0);if(end>0&&audio.currentTime>=end)audio.pause()};
     root.querySelector('[data-sticker-send]').onclick=async()=>{
-      if(d.busy)return;const error=root.querySelector('.sticker-error');error.textContent='';
+      if(d.busy)return;const error=root.querySelector('.sticker-error');error.textContent='';if(d.audioLoading){error.textContent='انتظر حتى يكتمل تحميل الصوت.';return;}
       if(!duration.checkValidity()||!start.checkValidity()||!audioOffset.checkValidity()){error.textContent='تحقق من البداية والمدة: من ثانية واحدة إلى 15 ثانية.';return;}
       if(isImage&&!d.audioFile){error.textContent='اختر ملف صوت للصورة أولاً.';return;}
       if(!isImage&&Number.isFinite(visual.duration)&&Number(start.value)>=visual.duration){error.textContent='بداية الفيديو بعد نهاية الملف.';return;}
@@ -2751,8 +2792,14 @@
       el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');input.click();
     }));
     el('hck-file').onchange = async (event) => {
-      const files=Array.from(event.target.files||[]);event.target.value='';
-      if(attachmentKind==='sound-sticker'){if(files[0])openStickerEditor(files[0]);return;}
+      const files=Array.from(event.target.files||[]);
+      if(attachmentKind==='sound-sticker'){
+        if(!files[0])return;const epoch=state.scopeEpoch,input=event.target;input.disabled=true;setNote('⏳ جارٍ تجهيز الملف من الهاتف…','warn');
+        try{const copy=await copyPickedStickerFile(files[0]);if(epoch===state.scopeEpoch){setNote('اختر الصوت ومدة الملصق','ok');openStickerEditor(copy)}}
+        catch(e){if(epoch===state.scopeEpoch){setNote('❌ '+e.message,'err');toast(e.message)}}
+        finally{input.value='';input.disabled=false;}return;
+      }
+      event.target.value='';
       if(files.length>10){toast('اختر حتى 10 صور في المرة الواحدة');return;}
       const epoch=state.scopeEpoch;
       for(let i=0;i<files.length;i++){if(epoch!==state.scopeEpoch || !(await uploadFile(files[i],attachmentKind==='document'?'document':'')))break;if(i<files.length-1)await new Promise(resolve=>setTimeout(resolve,800));}
@@ -2785,6 +2832,7 @@
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        if(el('hck-readers')){event.preventDefault();event.stopPropagation();el('hck-readers').remove();return;}
         if(el('hck-image-overlay')){event.preventDefault();event.stopPropagation();closeImageSearch();return;}
         const groupSheet = el('hck-group');
         if (groupSheet?.classList?.contains('open')) { event.preventDefault(); closeGroupSheet(); return; }
@@ -2843,7 +2891,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    clearMessageAvatars();el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
+    clearMessageAvatars();el('hck-archive-dialog')?.remove();el('hck-readers')?.remove();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2875,6 +2923,7 @@
     setState('جارٍ الاتصال', '');
     setNote('🟡 جارٍ تحميل السجل…');
     load(true);
+    if(!isDirect)void loadGroupMembers();
     connectStream();
     startWatchdog();
     try { document.addEventListener('visibilitychange', () => { if (!document.hidden && state.jid) {catchUp();void subscribePresence();} }); } catch { }

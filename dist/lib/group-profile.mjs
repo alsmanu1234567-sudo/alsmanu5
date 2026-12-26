@@ -1,3 +1,4 @@
+import {resolveGroupMemberName} from '../../services/group-member-names.mjs';
 // dist/lib/group-profile.mjs — [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها
 // ═══════════════════════════════════════════════════════════════════════════════
 // رأس المحادثة كان جمجمة ثابتة: لا صورة للمجموعة ولا أي زر يفتح خياراتها.
@@ -17,14 +18,17 @@ function digits(value) {
   return String(value || "").replace(/[^0-9]/g, "");
 }
 
-function maskMember(member) {
+function maskMember(member, sock = null, metadata = null) {
   if (!member) return null;
   const id = String(member.id || member.jid || "");
-  const number = /@(?:s\.whatsapp\.net|c\.us)$/i.test(id) ? digits(id.split("@")[0]) : null;
+  const phone = [member.pn, member.phoneNumber, id].find(x => /@(?:s\.whatsapp\.net|c\.us)$/i.test(String(x || "")));
+  const number = phone ? digits(String(phone).split("@")[0]) : null;
+  const resolved = sock ? resolveGroupMemberName(sock, member, metadata) : (member.name || member.notify || member.pushName || null);
   return {
     id,
     number,
-    name: member.name || member.notify || null,
+    name: resolved && resolved !== "عضو" ? resolved : null,
+    aliases: [member.id,member.jid,member.pn,member.lid].map(x=>String(x || "").toLowerCase().replace(/:\d+(?=@)/, "")).filter(x=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/.test(x)),
     isAdmin: member.admin === "admin" || member.admin === "superadmin" || member.isAdmin === true,
     isSuperAdmin: member.admin === "superadmin",
   };
@@ -120,7 +124,7 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
     result.isAdmin = detail.isAdmin === true;
     result.locked = detail.locked === true;
     result.announcement = detail.locked === true;
-    result.members = Array.isArray(detail.members) ? detail.members.slice(0, 500).map(maskMember).filter(Boolean) : [];
+    result.members = Array.isArray(detail.members) ? detail.members.slice(0, 1200).map(member=>maskMember(member,sock,null)).filter(Boolean) : [];
   } catch { }
 
   // ② metadata مباشرة: تُكمل القيم وتكشف approvalMode (announce من locked)
@@ -138,7 +142,7 @@ export async function groupProfile({ uid, jid, phoneNumber = null, sock = null, 
       }
       if (!result.memberCount) result.memberCount = Number(meta.size) || participants.length;
       if (!result.adminCount) result.adminCount = participants.filter((p) => p?.admin === "admin" || p?.admin === "superadmin").length;
-      if (!result.members.length) result.members = participants.slice(0, 500).map(maskMember).filter(Boolean);
+      if (!result.members.length) result.members = participants.slice(0, 1200).map(member=>maskMember(member,sock,meta)).filter(Boolean);
       result.announcement = meta.announce === true;
       result.locked = meta.restrict === true;
       result.approvalMode = meta.memberAddMode === "admin_add";

@@ -1,3 +1,4 @@
+import {rememberContactNames as _rememberChatContactNames,rememberGroupMessageName as _rememberChatGroupName} from '../services/group-member-names.mjs';
 import {createReactionGroupProviders} from '../services/reaction-group-socket.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import {attachChatIngress} from './lib/chat-ingress.mjs';
@@ -301178,18 +301179,21 @@ ${senderName}: ${text}` });
   };
   on("settings.update", setting => { if (setting?.setting === "statusPrivacy" && setting.value) sock.__statusPrivacy = setting.value; });
   on("messaging-history.set", data => {
+    try { _rememberChatContactNames(sock,data?.contacts);for(const msg of data?.messages || [])_rememberChatGroupName(sock,msg); } catch {}
     rememberStatusContacts(data?.contacts);
     for (const c of Array.isArray(data?.contacts) ? data.contacts : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
       try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
     }
   });
   on("contacts.update", list => {
+    try { _rememberChatContactNames(sock,list); } catch {}
     for (const c of Array.isArray(list) ? list : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
       try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
     }
   });
   // مزامنة جهات الاتصال من واتساب تلقائياً
   on("contacts.upsert", (cList) => {
+    try { _rememberChatContactNames(sock,cList); } catch {}
     rememberStatusContacts(cList);
     if (!Array.isArray(cList)) return;
     for (const c of cList) {
