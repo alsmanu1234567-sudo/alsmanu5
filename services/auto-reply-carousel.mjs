@@ -319,6 +319,7 @@ async function relayOnce({ sock, jid, lib, message, extraNodes = [], flowName = 
   } catch (error) { watch?.cancel(); throw error; }
   const ack = watch ? await watch.result : {status:'unknown'};
   if (ack.status === 'rejected') throw new Error(`WhatsApp rejected carousel${ack.code ? ` (${ack.code})` : ''}`);
+  try { sock[Symbol.for('alsmanu.chat.richSent')]?.(jid, generated); } catch {}
   return { messageId: generated.key.id, serverStatus: ack.status };
 }
 

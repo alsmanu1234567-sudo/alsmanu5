@@ -1,3 +1,4 @@
+import { richOf } from "./chat-rich.mjs";
 import {chatTimestamp,compareChatMessages} from '../../services/chat-message-order.mjs';
 // dist/lib/chat-log.mjs — [GROUP-CHAT v8.39.0]
 // سجل رسائل خفيف في الذاكرة (آخر ١٢٠ رسالة لكل محادثة) يخدم «فتح المحادثة» في الويب آب:
@@ -112,6 +113,8 @@ export function textOf(m) {
         || cur?.ptvMessage?.caption
         || cur?.audioMessage?.caption;
       if (text) return String(text);
+      const rich = richOf(cur);
+      if (rich?.text) return rich.text;
       const next = [
         "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension",
         "ephemeralMessage", "documentWithCaptionMessage", "editedMessage",
@@ -135,7 +138,8 @@ const KIND_BY_KEY = {
   buttonsMessage: "interactive", listMessage: "interactive",
   templateMessage: "interactive", interactiveMessage: "interactive",
   highlyStructuredMessage: "interactive", buttonsResponseMessage: "text",
-  listResponseMessage: "text", templateButtonReplyMessage: "text",
+  listResponseMessage: "text", templateButtonReplyMessage: "text", interactiveResponseMessage: "text",
+  groupInviteMessage: "invite", requestPhoneNumberMessage: "phone", sharePhoneNumberMessage: "phone", pollCreationMessageV4: "poll", pollCreationMessageV5: "poll",
   protocolMessage: "system", senderKeyDistributionMessage: "system",
   messageContextInfo: "system", keepInChatMessage: "system",
 };
@@ -145,6 +149,7 @@ const WRAPPERS = ["viewOnceMessageV2", "viewOnceMessageV2Extension", "viewOnceMe
 /** بحث عميق (حتى ٤ طبقات) عن أي مفتاح وسائط/محتوى معروف. */
 function deepFind(message, depth = 0) {
   if (!message || typeof message !== "object" || depth > 4) return null;
+  if (message.protocolMessage && (message.protocolMessage.type === 11 || message.protocolMessage.type === "SHARE_PHONE_NUMBER")) return { type: "phone", key: "protocolMessage", node: message.protocolMessage };
   for (const [key, type] of Object.entries(KIND_BY_KEY)) {
     if (message[key]) return { type, key, node: message[key] };
   }
@@ -179,7 +184,7 @@ export function classifyMessage(message) {
   }
   return {
     type: hit.type,
-    viewOnce: Boolean(hit.node?.viewOnce) || WRAPPERS.slice(0, 3).some((w) => Boolean(m?.[w])),
+    viewOnce: Boolean(hit.node?.viewOnce),
     node: hit.node,
     contentKey: hit.key,
     inner: null,
@@ -201,6 +206,7 @@ function messageScore(message, pendingRaw) {
       const m = message?.message || message;
       const text = String(textOf(m) || "").trim();
       if (text) return 5;
+      if (richOf(m)) return 4;
       return Object.keys(m || {}).length ? 1 : 0;
     }
     let score = info.viewOnce ? 1 : 2;
@@ -417,6 +423,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
       : (cls.type === "text" && !textOf(rawMessage) ? "unicode-suppressed" : (cls.type || (isVo ? "view-once" : "unknown"))),
     viewOnce: isVo,
     text: textOf(rawMessage) || "",
+    rich: richOf(rawMessage),
     // [EMPTY-BUBBLE v8.94.1] أحداث بروتوكول/ACK/نص مقموع: تُحفظ (لأجل «تمت المشاهدة»)
     // لكن لا تُعرض كفقاعة فارغة في الشات.
     silent: !(textOf(rawMessage) || "").trim()

@@ -311,6 +311,7 @@ export async function sendTemplateAutoReply(sock, chatId, rule, { baileys = null
       } catch (error) { watch.cancel(); throw error; }
       const ack = await watch.result;
       if (ack.status === 'rejected') throw new Error(`رفض الخادم${ack.code ? ` (${ack.code})` : ''}`);
+      try { sock[Symbol.for('alsmanu.chat.richSent')]?.(chatId, generated); } catch {}
       // A timeout is not a rejection: retrying could duplicate a delivered message.
       return { sent: true, strategy: `template:${strategy}`, buttons: (cfg.entries || []).length, messageId, acked: ack.status === 'accepted', serverStatus: ack.status };
     } catch (error) {

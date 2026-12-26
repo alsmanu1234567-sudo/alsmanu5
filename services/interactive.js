@@ -236,6 +236,7 @@ export async function sendInteractive(sock, chatId, options = {}) {
     catch (error) { watch?.cancel(); throw error; }
     return {messageId, ack: watch ? await watch.result : {status:'unknown'}};
   };
+  let sentBuilt = generated;
   let attempt = await sendOnce(generated, additionalNodes);
   let retried = false;
   if (privateChat && attempt.ack.status === 'rejected') {
@@ -244,8 +245,10 @@ export async function sendInteractive(sock, chatId, options = {}) {
     }, {userJid:sock.user?.id, quoted:options.quoted || undefined});
     if (!retry?.message || !retry?.key?.id || retry.key.id === attempt.messageId) throw new Error('Could not create a new interactive message after rejection');
     retried = true;
+    sentBuilt = retry;
     attempt = await sendOnce(retry, [buildBizNode()]);
   }
   if (attempt.ack.status === 'rejected') throw new Error(`WhatsApp rejected interactive message${attempt.ack.code ? ` (${attempt.ack.code})` : ''}`);
+  try { sock[Symbol.for('alsmanu.chat.richSent')]?.(chatId, sentBuilt); } catch {}
   return { sent:true, interactive:true, messageId:attempt.messageId, serverStatus:attempt.ack.status, retried };
 }

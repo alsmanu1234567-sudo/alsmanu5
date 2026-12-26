@@ -117,6 +117,8 @@
     font-weight:900;color:#ff8b99;letter-spacing:.3px}
   .hck-msg.me .hck-who{color:#a9ff7a}
   .hck-who:hover{color:#fff;text-shadow:0 0 10px var(--blood)}
+  .hck-rich{min-width:0;max-width:100%;margin-top:8px;padding:9px;border:1px solid #ffffff20;border-radius:12px;background:#ffffff08;overflow:hidden;word-break:break-word}
+  .hck-rich-label{font-size:10px;opacity:.65;margin-bottom:5px}.hck-rich-title{font-weight:700;font-size:13px;white-space:pre-wrap}.hck-rich-text{font-size:13px;line-height:1.55;white-space:pre-wrap;margin-top:4px}.hck-rich-footer,.hck-rich-note{font-size:10px;opacity:.65;margin-top:7px}.hck-rich-item{margin-top:5px;padding:6px 8px;border:1px solid #ffffff20;border-radius:8px;font-size:12px}.hck-rich-button{margin-top:6px;padding:8px;text-align:center;border:1px solid #8bff3d45;border-radius:8px;color:var(--acc,#a9ff7a);font-size:12px}.hck-rich-button small{display:block;opacity:.65;font-size:9px}.hck-rich-options{display:flex;flex-direction:column;text-align:start;color:inherit;opacity:.8}.hck-rich-cards{display:flex;gap:7px;overflow-x:auto;overscroll-behavior-inline:contain;max-width:100%;margin-top:7px;scroll-snap-type:x proximity}.hck-rich-card{flex:0 0 min(190px,82%);min-width:0;scroll-snap-align:start;border:1px solid #ffffff20;border-radius:9px;padding:8px}.hck-rich-image{border-radius:7px;background:#ffffff0c;padding:15px 6px;font-size:10px;opacity:.7;text-align:center}
   .hck-txt{font-size:14px;line-height:1.62;color:#f6efec;word-break:break-word;white-space:pre-wrap}
   .hck-rep{margin-bottom:6px;padding:5px 8px;border-right:2px solid var(--acid);border-radius:4px;background:#00000055;
     color:#b9c9bb;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -490,7 +492,7 @@
   const isAudio = (m) => m.type === 'audio' || m.type === 'ptt' || String(m.mimetype || '').startsWith('audio/');
   const isImage = (m) => m.type === 'image' || m.type === 'sticker' || String(m.mimetype || '').startsWith('image/');
   const isVideo = (m) => m.type === 'video' || String(m.mimetype || '').startsWith('video/');
-  const KIND = { image: 'صورة', video: 'فيديو', audio: 'صوت', ptt: 'رسالة صوتية', sticker: 'ملصق', document: 'ملف', viewOnce: 'عرض مرة', 'view-once': 'عرض مرة', location: 'موقع', contact: 'جهة اتصال', text: 'نص' };
+  const KIND = { interactive: 'رسالة تفاعلية', poll: 'تصويت', event: 'مناسبة', product: 'منتج', album: 'ألبوم', invite: 'دعوة مجموعة', phone: 'الهاتف', image: 'صورة', video: 'فيديو', audio: 'صوت', ptt: 'رسالة صوتية', sticker: 'ملصق', document: 'ملف', viewOnce: 'عرض مرة', 'view-once': 'عرض مرة', location: 'موقع', contact: 'جهة اتصال', text: 'نص' };
   const labelOf = (m) => KIND[m.type] || (m.type ? m.type : 'وسائط');
   function mediaUrl(message) {
     const query = new URLSearchParams({ jid: message.jid || state.jid, id: message.id, sourceNumberId: state.sourceNumberId });
@@ -750,6 +752,21 @@
     const ids=Array.isArray(mentions)?mentions:[],byNumber=new Map(ids.map(id=>[String(id).split('@')[0],String(id)]));
     const raw=String(text||'');let out='',last=0;for(const match of raw.matchAll(/@(\d{1,30})(?!\d)/g)){const id=byNumber.get(match[1]);if(!id)continue;out+=esc(raw.slice(last,match.index))+'<span class="hck-mention">@'+esc(mentionName(id))+'</span>';last=match.index+match[0].length;}return out+esc(raw.slice(last));
   }
+  // Rich WhatsApp controls are a faithful, display-only preview; they do not
+  // masquerade as working WhatsApp actions in this client.
+  function richBlock(m) {
+    const r=m.rich;if(!r || typeof r!=='object' || r.kind==='response')return '';
+    const labels={interactive:'رسالة تفاعلية',poll:'تصويت',contact:'جهة اتصال',location:'موقع',event:'مناسبة',product:'منتج',album:'ألبوم',invite:'دعوة مجموعة',phone:'الهاتف'};
+    const cut=(v,n=1000)=>String(typeof v==='string'?v:'').slice(0,n);
+    const section=(x,card=false)=>{
+      const title=cut(x?.title,200),text=cut(x?.text,3500),footer=cut(x?.footer,200);
+      const items=Array.isArray(x?.items)?x.items.slice(0,20):[];
+      const buttons=Array.isArray(x?.buttons)?x.buttons.slice(0,10):[];
+      return `${x?.hasImage?'<div class="hck-rich-image">▧ صورة مرفقة · المعاينة غير متاحة</div>':''}${title?`<div class="hck-rich-title">${esc(title)}</div>`:''}${text && (card||text!==m.text)?`<div class="hck-rich-text">${esc(text)}</div>`:''}${items.map(item=>`<div class="hck-rich-item">${esc(cut(item,300))}</div>`).join('')}${footer?`<div class="hck-rich-footer">${esc(footer)}</div>`:''}${buttons.map(b=>`<div class="hck-rich-button"><span>${esc(cut(b?.label,120))}</span><small>${esc(cut(b?.kind,30))}</small>${Array.isArray(b?.options)&&b.options.length?`<div class="hck-rich-options">${b.options.slice(0,20).map(o=>`<span>· ${esc(cut(o,100))}</span>`).join('')}</div>`:''}</div>`).join('')}`;
+    };
+    const cards=Array.isArray(r.cards)?r.cards.slice(0,10):[];
+    return `<div class="hck-rich" dir="auto"><div class="hck-rich-label">${esc(labels[r.kind]||'رسالة')}</div>${section(r)}${cards.length?`<div class="hck-rich-cards">${cards.map(card=>`<div class="hck-rich-card">${section(card,true)}</div>`).join('')}</div>`:''}${r.kind==='interactive'||r.kind==='poll'?'<div class="hck-rich-note">للعرض فقط · التفاعل من واتساب</div>':''}</div>`;
+  }
   function bubble(m) {
     const mine = m.fromMe ? ' me' : '';
     const revoked = Boolean(m.revoked);
@@ -795,7 +812,7 @@
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
-      ${text}${translated}${fallbackText}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
+      ${text}${translated}${fallbackText}${deletedLine}${mediaBlock(m)}${richBlock(m)}${revoked ? '' : reactionsBlock(m)}
       <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }

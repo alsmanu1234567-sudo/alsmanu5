@@ -10,11 +10,11 @@ function setup(status){
  return {sock,sent,baileys};
 }
 test('server acknowledgement confirms a template',async()=>{
- const h=setup(2),r=await sendTemplateAutoReply(h.sock,'249111@s.whatsapp.net',rule,{baileys:h.baileys,ackTimeout:10});
- assert.equal(r.acked,true);assert.equal(h.sent.length,1);assert.equal(r.buttons,2);
+ const h=setup(2);let captured;h.sock[Symbol.for('alsmanu.chat.richSent')]=(jid,msg)=>captured={jid,msg};const r=await sendTemplateAutoReply(h.sock,'249111@s.whatsapp.net',rule,{baileys:h.baileys,ackTimeout:10});
+ assert.equal(r.acked,true);assert.equal(h.sent.length,1);assert.equal(r.buttons,2);assert.equal(captured.msg.key.id,'msg1');
 });
 test('explicit server errors do not count as acknowledgements',async()=>{
- const h=setup(0);await assert.rejects(sendTemplateAutoReply(h.sock,'249111@s.whatsapp.net',rule,{baileys:h.baileys,ackTimeout:10}),/رفض/);assert.equal(h.sent.length,3);
+ const h=setup(0);let captured=0;h.sock[Symbol.for('alsmanu.chat.richSent')]=()=>captured++;await assert.rejects(sendTemplateAutoReply(h.sock,'249111@s.whatsapp.net',rule,{baileys:h.baileys,ackTimeout:10}),/رفض/);assert.equal(h.sent.length,3);assert.equal(captured,0);
 });
 test('missing acknowledgement stays unknown without resending',async()=>{
  const h=setup(),r=await sendTemplateAutoReply(h.sock,'249111@s.whatsapp.net',rule,{baileys:h.baileys,ackTimeout:5});
