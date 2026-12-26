@@ -113,7 +113,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend } = {}) {
+export function registerWebApp(app, { chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
   const replyUploadCache=createReplyUploadCache();
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
@@ -1574,6 +1574,45 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
     return { ok: true, typing: Typing.typingIn(uid, jid, Date.now(), {sourceNumberId}) };
   }));
 
+  // Saved replies are the existing account-wide reply collection. The chosen
+  // sending socket and every destination are checked separately below.
+  app.get("/api/wa/chat/saved-replies", guard(async (uid, req) => {
+    chatContext(uid,req.query?.sourceNumberId,false);
+    const rows=reply().list(uid);
+    return {replies:rows.map(r=>({id:String(r.id),name:String(r.name||r.trigger||'رد محفوظ'),type:String(r.replyType||'text')}))};
+  }));
+  app.post("/api/wa/chat/send-saved-reply", parseJson, guard(async (uid, req) => {
+    const jid=canonChatJid(req.body?.jid),id=String(req.body?.id||'').trim();
+    if(!isChatJid(jid) || !id || id.length>128)throw Error('المحادثة أو الرد غير صالح');
+    if(typeof sendSavedChatReply!=='function')throw Error('إرسال الردود المحفوظة غير جاهز؛ حدّث البوت');
+    const context=chatContext(uid,req.body?.sourceNumberId,true);
+    if(chatKind(jid)==='group')await chatGroupSocket(uid,jid,context.numberId);
+    if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم تغيّر؛ حاول مجدداً');
+    const matches=reply().list(uid).filter(r=>String(r.id)===id);
+    if(matches.length!==1)throw Error('الرد غير موجود أو معرّفه مكرر');
+    const saved=matches[0];
+    let item={};
+    if(saved.replyType==='reaction'){
+      const target=String(req.body?.replyTo||'').trim();
+      const entry=target?CL().getMessage(uid,jid,target,{sourceNumberId:context.numberId}):null;
+      if(!entry?.raw?.key)throw Error('لإرسال تفاعل، اختر أولاً الرسالة التي تريد التفاعل معها');
+      const key=entry.raw.key;item={targetMessageId:key.id,targetFromMe:!!key.fromMe,targetParticipant:key.participant||''};
+    }
+    // The dispatch engine may emit multiple messages; never allow it to send to
+    // another chat or to continue after the selected socket has changed.
+    const raw=context.socket;
+    const guarded=new Proxy(raw,{get(target,key){const value=Reflect.get(target,key,target);
+      if((key==='sendMessage'||key==='relayMessage') && typeof value==='function')return async (...args)=>{
+        if(String(args[0])!==jid)throw Error('أوقف الإرسال: الوجهة لا تطابق المحادثة');
+        if(chatContext(uid,context.numberId,true).socket!==raw)throw Error('تغيّر اتصال الرقم أثناء الإرسال');
+        return value.apply(target,args);
+      };
+      return typeof value==='function'?value.bind(target):value;
+    }});
+    const result=await sendSavedChatReply({sock:guarded,originalSocket:raw,uid:String(uid),jid,reply:saved,item});
+    return {sent:true,count:Number(result?.sent)||1};
+  }));
+
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const text = String(req.body?.text || "").trim();
@@ -2062,9 +2101,9 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/settings-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=20261215b" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
-<script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=compact1"></script>
-<script defer src="/my-msgs-web.js?v=picker1" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/messages-web.js?v=palette8" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
+<script defer src="/number-info-web.js?v=palette8"></script>
+<script defer src="/my-msgs-web.js?v=palette8" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
 <script defer src="/auto-join-web.js?v=8.100.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
@@ -4295,6 +4334,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.94.2"></script>
+<script defer src="/group-chat-web.js?v=saved8"></script>
 </body>
 </html>`;

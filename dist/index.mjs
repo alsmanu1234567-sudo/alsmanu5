@@ -297680,10 +297680,10 @@ function registerMessageHandler(sock, userId) {
       // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
       let _gs = null;
       try {
-        if (_isAutoReplyPaused(userId)) { replyTrace('policy-stop','الإرسال التلقائي موقوف مؤقتاً'); if (selectedReply) throw new Error("الإرسال التلقائي موقوف مؤقتاً"); return; }
+        if (!diagnostic?.manualChat && _isAutoReplyPaused(userId)) { replyTrace('policy-stop','الإرسال التلقائي موقوف مؤقتاً'); if (selectedReply) throw new Error("الإرسال التلقائي موقوف مؤقتاً"); return; }
         _gs = _generalSettings(userId);
       } catch (err) { if (selectedReply) throw err; _gs = null; }
-      if (_gs?.dailyGlobalLimit > 0) {
+      if (!diagnostic?.manualChat && _gs?.dailyGlobalLimit > 0) {
         const _gKey = `greply_${userId}_${(/* @__PURE__ */ new Date()).toDateString()}`;
         if ((Number(inMemoryDB[_gKey]) || 0) >= _gs.dailyGlobalLimit) { replyTrace('policy-stop','الحد اليومي العام'); if (selectedReply) throw new Error("تم بلوغ الحد اليومي للردود"); return; }
       }
@@ -298211,7 +298211,7 @@ function registerMessageHandler(sock, userId) {
       }
       if (directTest) {
         replyTrace('manual-test', 'اختبار يدوي مؤكد يتجاوز مطابقة الهدف والكلمة', diagnostic.reply);
-        await runAutoReplies(sock, msg, String(diagnostic.reply.trigger || ''), 'اختبار المطور', diagnostic.reply);
+        await runAutoReplies(sock, msg, String(diagnostic.reply.trigger || ''), String(diagnostic.senderName || 'اختبار المطور'), diagnostic.reply);
         return;
       }
       async function handleAutoReplyInteraction(interactionId) {
@@ -335810,7 +335810,11 @@ try {
   const _replyNumberResolver=createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions});
   const _numberReplyStore=createNumberReplyStore({root:__botRootJoin(BOT_DATA_DIR,"number-replies"),numberResolver:_replyNumberResolver});
   const _numberReplyWebService=createNumberReplyWebService({store:_numberReplyStore,numberResolver:_replyNumberResolver,inMemoryDB,getUserNumbers,updateNumber,getUser,saveUser});
-  registerWebApp(app, { chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService, replyBackupSend: async (uid, data) => {
+  registerWebApp(app, { chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService,
+    sendSavedChatReply:async ({sock,originalSocket,uid,jid,reply,item})=>{
+      const {dispatchScheduledReply}=await import("../services/scheduled-reply-dispatch.mjs");
+      return dispatchScheduledReply({sock,userId:uid,recipient:jid,reply,item,senderName:'المستلم',manualChat:true,findDispatcher:()=>_replyDiagnosticDispatchers.get(originalSocket)});
+    }, replyBackupSend: async (uid, data) => {
     if (!botRef) throw Error('تيليجرام غير متصل حالياً');
     await botRef.sendDocument(uid, data, {caption:'نسخة الردود والإعدادات العامة ومؤشر الكتابة بصيغة JSON. لا تحتوي على ملفات الوسائط المحلية، واستعادة الإعدادات غير متاحة بعد.'}, {filename:'auto-replies-backup.json',contentType:'application/json'});
   }, scheduleService: createScheduleWebService({getUser,saveUser,getUserNumbers,getUserReplies,getLoopHealth:_scheduleMod.getScheduleLoopHealth}), sessionBridge: {

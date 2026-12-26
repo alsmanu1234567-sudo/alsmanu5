@@ -2,7 +2,7 @@
   "name": "auto-reply-ui-tests",
   "private": true,
   "scripts": {
-    "test": "node --test auto-replies-editor.test.cjs reply-upload-http.test.cjs reaction-groups-http.test.cjs settings-theme.test.cjs my-msgs-compact.test.cjs groups-workspace.test.cjs"
+    "test": "node --test auto-replies-editor.test.cjs reply-upload-http.test.cjs reaction-groups-http.test.cjs chat-saved-replies-http.test.cjs chat-saved-replies-group-http.test.cjs chat-saved-replies-ui.test.cjs settings-theme.test.cjs my-msgs-compact.test.cjs groups-workspace.test.cjs"
   },
   "devDependencies": {
     "jsdom": "26.1.0"

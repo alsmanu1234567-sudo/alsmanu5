@@ -24,7 +24,7 @@
     const active = document.querySelector('.tabs .tab.act')?.dataset.tab || '';
     document.documentElement.dataset.activeTab = active;
     // Fixed-color legacy pages keep a dark surface in the warm-light theme.
-    document.documentElement.dataset.themeSurface = ['settings','replies','groups','channels','chats'].includes(active) ? 'light' : 'dark';
+    document.documentElement.dataset.themeSurface = ['settings','replies','groups','channels','chats','schedule','messages','mymsgs','autoJoin'].includes(active) ? 'light' : 'dark';
   }
   function apply(value, persist) {
     current = normalize(value);

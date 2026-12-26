@@ -142,3 +142,11 @@ test('schedule UI refreshes at 50 seconds with health and retry reason without d
  vm.createContext(context);new vm.Script(source).runInContext(context);await context.window.ScheduleUI.render(host);assert.equal(interval,50000);await timer();assert.match(host.innerHTML,/رقم الإرسال غير متصل/);assert.match(host.innerHTML,/آخر محاولة/);assert.match(host.innerHTML,/محرك الجدولة يعمل/);
  inputHandler({target:{id:'sch-message'}});await timer();assert.equal(overview,2);assert.equal(context.window.ScheduleUI.leave(),false);
 });
+
+test('chat dispatch supplies a neutral sender label without changing scheduled defaults',async()=>{
+ let seen=[];const sock={sendMessage:async()=>({key:{id:'x'}})};
+ const findDispatcher=()=>async (selected,uid,msg,diag)=>{seen.push(diag);await selected.sendMessage(msg.key.remoteJid,{text:'ok'})};
+ await dispatchScheduledReply({sock,userId:'101',recipient:'123@s.whatsapp.net',reply:{replyType:'text',trigger:'x'},item:{},findDispatcher,senderName:'المستلم',manualChat:true});
+ await dispatchScheduledReply({sock,userId:'101',recipient:'123@s.whatsapp.net',reply:{replyType:'text',trigger:'x'},item:{},findDispatcher});
+ assert.equal(seen[0].senderName,'المستلم');assert.equal(seen[0].manualChat,true);assert.equal(seen[1].senderName,undefined);assert.equal(seen[1].manualChat,undefined);
+});

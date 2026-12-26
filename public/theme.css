@@ -259,3 +259,64 @@ html .hck-send{min-width:58px;min-height:44px;padding:0 13px;border-radius:13px;
 html .hck-note{margin-top:7px;text-align:start;font:600 11px/1.5 system-ui,sans-serif;background:transparent!important;border:0;padding:0}
 @media(max-width:380px){html[data-theme] .hdr{padding:13px 12px}html[data-theme] .brandicon{width:40px;height:40px}html[data-theme] .hdr h1{font-size:15px}html[data-theme] .pwa-install-btn{padding:8px;font-size:11px}html[data-theme] .tabs{margin-inline:12px;max-width:calc(100% - 24px)}html .hck-foot{padding-inline:8px}html .hck-row{gap:5px}html .hck-row .hck-ico{width:38px;min-width:38px}html .hck-send{min-width:52px;padding-inline:9px}}
 @media(min-width:760px){html[data-theme] .tabs{margin-inline:auto;max-width:min(100% - 48px,1000px);padding:6px}}
+
+/* The same semantic palette drives these modules, including future themes. */
+html[data-theme] :is(.sch-hero,.sch-card,.aj-head,.aj-card,.mm-hero,.mm-card,.ni-fold,.ni-card,.msg-panel,.msg-hero){background:var(--card);border:1px solid var(--line);color:var(--txt);box-shadow:0 8px 26px #0002}
+html[data-theme] :is(.sch-hero,.aj-head,.mm-hero,.msg-hero){border-radius:20px;background:linear-gradient(145deg,var(--card2),var(--card))}
+html[data-theme] :is(.sch-stat,.aj-chip,.ni-usage,.ni-tc,.ni-tc-rows>div,.ni-fact,.ni-name,.ni-selftest,.ni-alt span){background:var(--card2);border-color:var(--line);color:var(--txt)}
+html[data-theme] :is(.sch-meta,.aj-head small,.aj-chip span,.aj-hint,.aj-field,.aj-field small,.ni-hint,.ni-fact-s,.mm .mut,.msg-panel p,.msg-hero p,.msg-hero small){color:var(--mut);opacity:1}
+html[data-theme] :is(.aj-card h3,.aj-row,.aj-name,.ni-fold>summary,.mm-feature>summary,.msg-panel h2,.msg-panel h3){color:var(--txt)}
+html[data-theme] :is(.sch-status,.aj-out,.aj-tab,.aj-table th,.aj-table tr,.ni-tab,.ni-input,.ni-textarea,.mm input:not([type=checkbox]),.mm textarea,.mm select,.msg-field input,.msg-field textarea,.msg-field select,.msg-search){background:var(--card2);border-color:var(--line);color:var(--txt)}
+html[data-theme] .ni{color:var(--txt)}
+html[data-theme] :is(.ni-card,.ni-fold,.ni-tc,.ni-usage,.ni-name,.ni-fact,.ni-selftest){background:var(--card);border-color:var(--line);color:var(--txt)}
+html[data-theme] :is(.ni-usage-t,.ni-sess-head,.ni-num){color:var(--acc);background:none;-webkit-text-fill-color:currentColor}
+html[data-theme] :is(.ni-usage-row code,.ni-usage-h code){background:var(--card2);border-color:var(--line);color:var(--txt)}
+html[data-theme] .ni-ring:after{background:var(--card)}
+html[data-theme] :is(.aj-btn.primary,.ni-btn:not(.alt):not(.danger),.mm button:not(.alt):not(.mm-pick-open),.aj-tab.on){background:var(--acc);border-color:var(--acc);color:var(--accD);box-shadow:none}
+html[data-theme] :is(.aj-btn,.ni-btn.alt,.mm button.alt,.sch-quick button){background:var(--card2);border:1px solid var(--line);color:var(--txt);box-shadow:none}
+html[data-theme] :is(.aj-btn.danger,.ni-btn.danger){background:var(--card2);border-color:var(--del);color:var(--del)}
+html[data-theme] :is(.aj-row input,.mm input[type=checkbox],.msg-toggle input){accent-color:var(--acc)}
+html[data-theme] .aj-field select,html[data-theme] .aj-field textarea{background:var(--card2)!important;color:var(--txt)!important;border-color:var(--line)!important}
+html[data-theme] .mm{gap:12px;min-width:0}
+html[data-theme] .mm-hero{padding:19px;gap:12px;align-items:center}
+html[data-theme] .mm-hero h2{font-size:19px;margin:0 0 5px}
+html[data-theme] .mm-hero>div>div{color:var(--mut);font-size:12px;line-height:1.7}
+html[data-theme] .mm-card{border-radius:17px;padding:15px}
+html[data-theme] .mm> .mm-card:has(#mm-number-info){padding:0;border:0;background:transparent;box-shadow:none}
+html[data-theme] .mm-feature,html[data-theme] .ni-fold{background:var(--card);border:1px solid var(--line);border-radius:15px}
+html[data-theme] .mm-picker .mm-picker-list button,html[data-theme] .mm-picker button.mm-pick-open{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+html[data-theme] .msg-hero{display:flex;align-items:center;gap:18px;padding:20px;margin:4px 0 14px}
+html[data-theme] .msg-hero-copy{flex:1;min-width:0}
+html[data-theme] .msg-eyebrow{color:var(--acc);font-weight:800;font-size:11px}
+html[data-theme] .msg-hero h2{font-size:21px;margin:5px 0}
+html[data-theme] .msg-hero p{font-size:13px;line-height:1.7;margin:0 0 7px}
+html[data-theme] .msg-hero small{font-size:11px}
+html[data-theme] .msg-links{display:flex;gap:7px;flex-wrap:nowrap;overflow-x:auto;margin:0 0 14px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:15px;scrollbar-width:thin}
+html[data-theme] .msg-links a{flex:none;padding:9px 11px;background:var(--card2);border:1px solid var(--line);border-radius:11px;color:var(--txt);text-decoration:none;font-size:12px;font-weight:700}
+html[data-theme] .msg-grid{gap:12px}
+html[data-theme] .msg-panel{border-radius:18px;padding:17px;margin:0 0 12px;min-width:0}
+html[data-theme] .msg-panel h2{font-size:16px;margin:0 0 12px}
+html[data-theme] .msg-panel p{font-size:12px;line-height:1.8}
+html[data-theme] .msg-toggle{gap:12px;align-items:center;padding:11px 0;margin:0;border-bottom:1px solid var(--line)}
+html[data-theme] .msg-toggle small{color:var(--mut);line-height:1.5;margin-top:3px}
+html[data-theme] .msg-field{gap:7px;color:var(--txt);font-size:13px}
+html[data-theme] .msg-field :is(textarea,input,select){font:inherit;border-radius:11px;padding:11px;min-width:0}
+html[data-theme] .msg-list-item{border-color:var(--line)}
+html[data-theme] :is(.msg-actions,#broadcastResult){color:var(--txt)}
+html[data-theme] :is(.mm,.ni,.aj-wrap,.msg-hero,.msg-panel,.sch-hero,.sch-card) :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+html .hck-saved{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:9px;margin-bottom:8px;box-shadow:0 -8px 24px #0003;color:var(--txt)}
+html .hck-saved[hidden]{display:none}
+html .hck-saved-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 7px;font-size:12px}
+html .hck-saved-head span,html .hck-saved-status{color:var(--mut);font-size:11px}
+html .hck-saved-list{display:grid;gap:5px;max-height:min(32vh,240px);overflow:auto}
+html .hck-saved-list button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:42px;text-align:start;background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--txt);padding:8px 10px;font:inherit;cursor:pointer}
+html .hck-saved-list button:hover,html .hck-saved-list button:focus-visible{border-color:var(--acc);outline-color:var(--acc)}
+html .hck-saved-list small{color:var(--mut);font-size:10px;direction:ltr}
+@media(max-width:420px){html[data-theme] .msg-hero{align-items:flex-start;flex-direction:column;padding:17px}html[data-theme] .msg-hero .btn{min-height:40px}html[data-theme] .mm-hero{padding:15px}html[data-theme] .ni-fold>summary span{font-size:10px}}
+
+/* Controls in dynamically inserted panels must keep their parent's palette. */
+html[data-theme] .aj-wrap :is(.aj-field input,.aj-field select,.aj-field textarea,.aj-inline input),html[data-theme] .ni :is(.ni-input,.ni-textarea){background:var(--card2);color:var(--txt);border-color:var(--line)}
+html[data-theme] .ni .ni-btn:not(.alt):not(.danger){background:var(--acc);color:var(--accD);border-color:var(--acc);box-shadow:none}
+html[data-theme] .ni .ni-btn.alt{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+html[data-theme] .aj-chip:is(.on,.ok) b{color:var(--ok)}
+html[data-theme] .aj-chip:is(.off,.bad) b{color:var(--del)}

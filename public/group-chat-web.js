@@ -39,7 +39,7 @@
     // [CHAT-INTERACT v8.59.0] تفاعلات + بروفايل المجموعة + الصور
     reactionTarget: null, quickNode: null, groupProfile: null, avatarKey: '', seen: new Set(),
     // [EMPTY-BUBBLE v8.94.1] إخفاء أحداث واتساب غير المرئية افتراضياً
-    showSilent: false,
+    showSilent: false, savedReplies: null, savedRepliesLoading: false, savedRepliesRequest: 0,
   };
 
   /* ────────────────────────── الثيم ────────────────────────── */
@@ -1517,6 +1517,53 @@
     el('hck-in')?.focus?.();
   }
 
+  function savedQuery() {
+    const input=el('hck-in');if(!input)return null;
+    const value=input.value, end=input.selectionStart ?? value.length;
+    const start=value.lastIndexOf('~',Math.max(0,end-1));
+    if(start<0 || start>=end || /[\r\n~]/.test(value.slice(start+1,end)))return null;
+    return {start,end,query:value.slice(start+1,end).trim().toLocaleLowerCase(),value};
+  }
+  const savedReplyTypes={text:'نص',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق',reaction:'تفاعل',rotating:'متناوب',morphing:'متغير',album:'ألبوم',button_quick:'أزرار',button_list:'قائمة',button_url:'رابط',carousel:'بطاقات',ai:'ذكاء اصطناعي',poll:'تصويت',contact:'جهة اتصال',location:'موقع',event:'حدث',code:'كود',html:'صفحة'};
+  function renderSavedReplies() {
+    const box=el('hck-saved'),list=el('hck-saved-list'),status=el('hck-saved-status'),q=savedQuery();
+    if(!box || !list || !status)return;
+    box.hidden=!q;if(!q){list.innerHTML='';return;}
+    if(state.savedRepliesLoading){status.textContent='جارٍ تحميل الردود…';list.innerHTML='';return;}
+    if(!state.savedReplies){status.textContent='تعذّر تحميل الردود. احذف ~ واكتبها مجدداً للمحاولة.';list.innerHTML='';return;}
+    const rows=state.savedReplies.filter(r=>(r.name+' '+r.type+' '+(savedReplyTypes[r.type]||'')).toLocaleLowerCase().includes(q.query));
+    status.textContent=rows.length?'':state.savedReplies.length?'لا توجد ردود مطابقة.':'لا توجد ردود محفوظة بعد.';
+    list.innerHTML=rows.map((r,i)=>`<button type="button" data-saved-index="${i}"><span>${esc(r.name)}</span><small>${esc(savedReplyTypes[r.type]||r.type)}</small></button>`).join('');
+    list.querySelectorAll('[data-saved-index]').forEach(button=>button.addEventListener('click',()=>sendSavedReply(rows[Number(button.dataset.savedIndex)])));
+  }
+  async function updateSavedReplies() {
+    const q=savedQuery();if(!q){renderSavedReplies();return;}
+    if(state.savedReplies || state.savedRepliesLoading){renderSavedReplies();return;}
+    const epoch=state.scopeEpoch,request=++state.savedRepliesRequest;state.savedRepliesLoading=true;renderSavedReplies();
+    try {
+      const out=await api('/api/wa/chat/saved-replies');
+      if(epoch!==state.scopeEpoch || request!==state.savedRepliesRequest)return;
+      state.savedReplies=Array.isArray(out.replies)?out.replies.filter(r=>r&&typeof r.id==='string').map(r=>({id:r.id,name:String(r.name||'رد محفوظ'),type:String(r.type||'text')})):[];
+    }catch(error){if(epoch===state.scopeEpoch && request===state.savedRepliesRequest)state.savedReplies=null;}
+    finally{if(epoch===state.scopeEpoch && request===state.savedRepliesRequest){state.savedRepliesLoading=false;renderSavedReplies();}}
+  }
+  async function sendSavedReply(reply) {
+    const q=savedQuery(),input=el('hck-in');if(!reply || !q || !input || state.sending)return;
+    if(reply.type==='reaction' && !state.reply?.id){setNote('اختر الرسالة المراد التفاعل معها أولاً', 'warn');return;}
+    const epoch=state.scopeEpoch,button=el('hck-send'),original=q.value;
+    state.sending=true;if(button)button.disabled=true;
+    el('hck-saved').hidden=true;setNote('⏳ جارٍ إرسال الرد المحفوظ…','warn');
+    try{
+      await api('/api/wa/chat/send-saved-reply',{jid:state.jid,id:reply.id,replyTo:state.reply?.id||''});
+      if(epoch!==state.scopeEpoch)return;
+      if(input.value===original)input.value=original.slice(0,q.start)+original.slice(q.end);
+      if(reply.type==='reaction')setReply(null);
+      state.savedReplies=null;renderSavedReplies();setNote('🟢 أُرسل الرد · قد يتأخر ظهوره في السجل','ok');
+      setTimeout(()=>catchUp(),900);
+    }catch(error){if(epoch===state.scopeEpoch){setNote('❌ '+error.message,'err');toast('تعذّر الإرسال: '+error.message+'؛ تحقّق من المحادثة قبل إعادة المحاولة.');renderSavedReplies();}}
+    finally{if(epoch===state.scopeEpoch){state.sending=false;if(button)button.disabled=false;}}
+  }
+
   async function send() {
     if (state.sending || !state.jid) return;
     const epoch=state.scopeEpoch;
@@ -1674,10 +1721,11 @@
       <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
+        <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
         <div class="hck-row">
           <button class="hck-ico" id="hck-pic" title="صورة/فيديو/ملف">📎</button>
           <button class="hck-ico" id="hck-mic" title="رسالة صوتية">🎤</button>
-          <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter للإرسال، وShift مع Enter لسطر جديد"></textarea>
+          <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
           <button class="hck-send" id="hck-send">إرسال</button>
         </div>
         <input type="file" id="hck-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none">
@@ -1721,7 +1769,6 @@
       el('hck-showhidden').classList.toggle('on', state.showSilent);
       render(state.messages, true);
     });
-    el('hck-in').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
     el('hck-in').addEventListener('input', () => {
       const node = el('hck-in');
       if (!node) return;
@@ -1729,7 +1776,10 @@
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
+      updateSavedReplies();
     });
+    el('hck-in').addEventListener('click', renderSavedReplies);
+    el('hck-in').addEventListener('keyup', renderSavedReplies);
     el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
@@ -1791,7 +1841,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.loading=false;state.sending=false;state.lpBusy=false;
+    closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -1839,7 +1889,7 @@
     state.lpBusy = false;
     try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
     state.rec = null;
-    state.scopeEpoch+=1;
+    state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;
     state.jid = '';state.sourceNumberId='';
     state.kind = 'group';
     state.messages = [];

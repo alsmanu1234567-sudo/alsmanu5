@@ -197,7 +197,7 @@
   function shell() {
     return `<style>${USAGE_CSS}
 
-      .ni{--bg:#0b0f14;--card:#111823;--line:#1e2a38;--txt:#dbe6f2;--mut:#8494a8;--acc:#31d0aa;--acc2:#7b6cff;
+      .ni{--acc2:var(--acc);
         direction:rtl;color:var(--txt);font-family:'Segoe UI',Tahoma,system-ui,sans-serif;display:grid;gap:14px;padding-bottom:34px}
       .ni *{box-sizing:border-box}
       .ni-hero{position:relative;overflow:hidden;border-radius:20px;padding:22px;display:flex;gap:16px;align-items:center;
