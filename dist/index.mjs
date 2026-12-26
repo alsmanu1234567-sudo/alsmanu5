@@ -335817,7 +335817,13 @@ try {
     privateChatArchive=createPrivateChatArchive({root:__botRootJoin(BOT_DATA_DIR,'private-chat-archive'),owner:archiveOwner(),log:globalThis.__CHATLOG__,numberResolver:_replyNumberResolver,
       github:{fetch:(...args)=>{init_github();globalThis.__ghLoadToken?.();return ghFetch(...args)}}});
   } catch(error) {logger.warn({error:String(error?.message||error)},'[CHAT-ARCHIVE] unavailable');}
-  registerWebApp(app, { privateChatArchive, chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService,
+  let privatePushNotifications=null;
+  try {
+    const {createPrivatePushNotifications}=await import('../services/private-push-notifications.mjs');
+    const {isTokenHashValidForUser}=await import('./webapp-auth.mjs');
+    privatePushNotifications=createPrivatePushNotifications({root:__botRootJoin(BOT_DATA_DIR,'private-push'),numberResolver:_replyNumberResolver,tokenHashValid:isTokenHashValidForUser});
+  } catch(error) {logger.warn({error:String(error?.message||error)},'[PRIVATE-PUSH] unavailable');}
+  registerWebApp(app, { privateChatArchive, privatePushNotifications, chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService,
     sendSavedChatReply:async ({sock,originalSocket,uid,jid,reply,item})=>{
       const {dispatchScheduledReply}=await import("../services/scheduled-reply-dispatch.mjs");
       return dispatchScheduledReply({sock,userId:uid,recipient:jid,reply,item,senderName:'المستلم',manualChat:true,findDispatcher:()=>_replyDiagnosticDispatchers.get(originalSocket)});

@@ -88,6 +88,7 @@ const REQUIRED_PACKAGES = [
   "pino",
   "express",
   "qrcode",
+  "web-push",
 ];
 let runner = null;
 let engine = null;

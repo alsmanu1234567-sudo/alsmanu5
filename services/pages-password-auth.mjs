@@ -14,10 +14,14 @@ export function createPagesPasswordAuth({dir, now=Date.now} = {}) {
     const tmp=`${sessionFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try { writeFileSync(tmp,JSON.stringify(items),{mode:0o600,flag:'wx'}); renameSync(tmp,sessionFile); } finally { try { unlinkSync(tmp); } catch {} }
   }
+  function verifyHash(tokenHash) {
+    const p=password(); if (p.length < 12 || typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) return false;
+    const ph=hash(p);
+    return read().some(row => row && equal(row.tokenHash||'',tokenHash) && equal(row.passwordHash||'',ph));
+  }
   function verify(token) {
-    const p=password(); if (p.length < 12 || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return false;
-    const th=hash(token), ph=hash(p);
-    return read().some(row => row && equal(row.tokenHash||'',th) && equal(row.passwordHash||'',ph));
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return false;
+    return verifyHash(hash(token));
   }
   function login(input) {
     const n=now(); failures=failures.filter(t=>n-t < 5*60_000);
@@ -32,5 +36,5 @@ export function createPagesPasswordAuth({dir, now=Date.now} = {}) {
     write(items);
     return {ok:true,token};
   }
-  return {login,verify,passwordFile};
+  return {login,verify,verifyHash,passwordFile};
 }

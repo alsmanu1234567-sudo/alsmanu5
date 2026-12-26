@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {convertVoice} from '../services/voice-effects.mjs';
 import {safeArchiveMedia} from '../services/private-chat-archive.mjs';
 import {createReplyUploadCache} from '../services/reply-upload-cache.mjs';
@@ -115,7 +116,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { privateChatArchive, chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
+export function registerWebApp(app, { privateChatArchive, privatePushNotifications, chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
   const replyUploadCache=createReplyUploadCache();
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
@@ -141,6 +142,21 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
       });
     } else next();
   };
+
+  // Device notifications require an actual bearer token, even if anonymous mode is configured.
+  const notificationGuard=fn=>guard(async(uid,req,res)=>{
+    const token=String(req?.query?.token||req?.headers?.['x-webapp-token']||(req?.headers?.authorization||'').replace(/^Bearer\s+/i,'')).trim();
+    if(!token || String(userForToken(token)||'')!==String(uid)){const e=Error('سجّل الدخول لتفعيل الإشعارات');e.status=401;throw e;}
+    if(!privatePushNotifications){const e=Error('خدمة الإشعارات غير جاهزة؛ أعد تشغيل البوت وتحقق من مكتباته');e.status=503;throw e;}
+    res.setHeader('Cache-Control','no-store');
+    const tokenHash=createHash('sha256').update(token).digest('hex');
+    return fn(uid,tokenHash,req,res);
+  });
+  app.get('/api/settings/notifications/key',notificationGuard(async()=>({publicKey:await privatePushNotifications.publicKey()})));
+  app.post('/api/settings/notifications/status',parseJson,notificationGuard((uid,hash,req)=>({enabled:privatePushNotifications.subscribed(uid,hash,req.body?.endpoint)})));
+  app.post('/api/settings/notifications/subscribe',parseJson,notificationGuard((uid,hash,req)=>privatePushNotifications.subscribe(uid,hash,req.body?.subscription)));
+  app.post('/api/settings/notifications/unsubscribe',parseJson,notificationGuard((uid,_hash,req)=>privatePushNotifications.unsubscribe(uid,req.body?.endpoint)));
+  app.post('/api/settings/notifications/test',parseJson,notificationGuard((uid,hash,req)=>privatePushNotifications.sendTest(uid,hash,req.body?.endpoint)));
 
   // Archive operations never accept the optional anonymous-owner mode.
   const archiveOwner=(uid,req)=>{
@@ -219,6 +235,8 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
   const siteWeb = () => {if(!siteGenService)throw Error('الأداة غير جاهزة');return siteGenService;};
   app.get('/sitegen-web.js',(_req,res)=>{ servePublicJs(res, 'sitegen-web.js'); });
   app.get('/settings-web.js',(_req,res)=>{ servePublicJs(res, 'settings-web.js'); });
+  app.get('/service-worker.js',(_req,res)=>{ res.setHeader('Service-Worker-Allowed','/');servePublicJs(res, 'service-worker.js'); });
+  app.get('/push-icon.png',(_req,res)=>{res.setHeader('Content-Type','image/png');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/apple-icon.png',import.meta.url))));});
   app.get('/theme.js',(_req,res)=>{ servePublicJs(res, 'theme.js'); });
   app.get('/theme.css',(_req,res)=>{ res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/theme.css', import.meta.url)))); });
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
@@ -1164,6 +1182,7 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
           // يصل فوراً للواجهة بدل انتظار التحميل الكامل.
           const kind = payload.entry?.updated ? "update" : "message";
           liveHub.push({ kind, uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), message: payload.entry });
+          if (privatePushNotifications) void privatePushNotifications.handleEntry(payload).catch(()=>{});
         } catch { }
       });
       events.on("ack", (payload = {}) => {
@@ -1186,6 +1205,8 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
       });
     } catch { _liveAttached = false; }
   };
+  // Always attach at server startup: background notifications must not depend on an open chat page.
+  liveAttach();
   const liveMatch = (uid, jid, sourceNumberId) => (event) => {
     if (!event || event.jid!==jid || event.sourceNumberId!==sourceNumberId || !sameLiveUid(event.uid,uid)) return false;
     try { chatContext(uid,sourceNumberId,false);return true; } catch { return false; }
@@ -1510,6 +1531,23 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
   // ══════════ [LIVE-HUB v8.55.0] بثّ لحظي لا يضيع رسالة (SSE + long-poll) ══════════
   // لكل حدث seq؛ والعميل يرسل آخر seq رآه (?since= أو Last-Event-ID) فيُعاد إليه
   // ما فاته قبل الالتحاق بالبث الحي ⇒ لا فجوة عند إعادة الاتصال ولا عند انقطاع النفق.
+  // One lightweight stream for the selected number's private-chat list.
+  app.get('/api/wa/chats/stream', (req,res) => {
+    liveAttach();
+    const uid=resolveUid(req); if(!uid)return res.status(401).json({error:'غير مصرح'});
+    let sourceNumberId; try { sourceNumberId=chatContext(uid,req.query?.sourceNumberId,false).numberId; }
+    catch(e) { return res.status(e.status || 400).json({error:e.message}); }
+    res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
+    res.flushHeaders?.(); try{req.socket?.setNoDelay?.(true);res.write(': '+ ' '.repeat(2048)+'\n\n');res.write('data: {"type":"hello"}\n\n');}catch{}
+    const sub=liveHub.subscribe(event=>{
+      if (!event || !sameLiveUid(event.uid,uid) || event.sourceNumberId!==sourceNumberId || !['message','update'].includes(event.kind) || chatKind(event.jid)!=='direct') return false;
+      try { chatContext(uid,sourceNumberId,false);return true; } catch{return false;}
+    },()=>{try{res.write('data: {"type":"changed"}\n\n')}catch{}});
+    const hb=setInterval(()=>{try{res.write(': ping\n\n')}catch{}},15000);hb.unref?.();
+    let closed=false;const done=()=>{if(closed)return;closed=true;clearInterval(hb);sub.unsubscribe();try{res.end()}catch{}};
+    req.on('close',done);req.on('error',done);
+  });
+
   app.get("/api/wa/chat/stream", (req, res) => {
     liveAttach();
     const uid = resolveUid(req);
@@ -2161,7 +2199,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
-<script defer src="/settings-web.js?v=archive10" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
+<script defer src="/settings-web.js?v=push1" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
@@ -2617,7 +2655,9 @@ async function addChannel(jsonStr){
 }
 
 // ─── التبويبات ──────────────────────────────────────────────────
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', event=>{if(event.data?.type==='private-chat-notification')selectTab('chats');});
 function selectTab(tab, shouldRender=true){
+  if (TAB === "chats" && tab !== "chats") window.ChatsUI?.stopAutoRefresh?.();
   if (TAB === "schedule" && tab !== "schedule" && typeof window.ScheduleUI?.leave === "function" && !window.ScheduleUI.leave()) return;
   TAB = ["dashboard", "schedule", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions", "settings"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>{const active=t.dataset.tab===TAB;t.classList.toggle("act",active);if(active)t.setAttribute("aria-current","page");else t.removeAttribute("aria-current");});
@@ -4396,7 +4436,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
-<script defer src="/chats-web.js?v=chatstudio1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/chats-web.js?v=chatlive2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
 <script defer src="/group-chat-web.js?v=voice14"></script>
 </body>
 </html>`;

@@ -27,18 +27,84 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
 .settings-link{display:flex;align-items:center;gap:13px;width:100%;padding:15px;border:1px solid var(--line);border-radius:20px;background:var(--card);color:var(--txt);text-align:right;font:inherit;cursor:pointer;box-shadow:0 8px 28px #190d1a0a}
 .settings-link:focus-visible,.theme-option:focus-visible,.settings-back:focus-visible{outline:3px solid var(--acc);outline-offset:3px}
 .settings-link .settings-link-copy{flex:1;min-width:0}.settings-link strong{display:block;font-size:14px}.settings-link small{display:block;color:var(--mut);font-size:12px;margin-top:4px}.settings-link .arrow{font-size:24px;color:var(--mut)}
+.settings-push{display:grid;gap:10px}.settings-push .push-head{display:flex;align-items:center;gap:12px}.settings-push .push-icon{width:43px;height:43px;display:grid;place-items:center;flex:none;border:1px solid var(--line);border-radius:14px;background:var(--card2);color:var(--acc)}.settings-push .push-icon svg{width:21px;height:21px}.settings-push h3{margin:0}.settings-push p{margin:0;color:var(--mut);font-size:12px}.settings-push-actions{display:flex;gap:8px;flex-wrap:wrap}.settings-push-actions button{min-height:42px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--txt);font:inherit;font-size:12px;font-weight:800;padding:9px 13px;cursor:pointer}.settings-push-actions button:first-child{background:var(--acc);color:var(--accD);border-color:var(--acc)}.settings-push-actions button:disabled{opacity:.5;cursor:not-allowed}.settings-push-actions button[hidden]{display:none}.settings-push-status{font-size:12px;color:var(--mut)}.settings-push-status[data-kind=error]{color:var(--del)}.settings-push-status[data-kind=ok]{color:var(--ok)}
 .settings-page .settings-back{justify-self:start;display:inline-flex;align-items:center;gap:7px;font:inherit;font-weight:700;font-size:13px;cursor:pointer;padding:9px 13px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--txt)}
 `;document.head.appendChild(s)}
+ const notificationApi=async(path,body)=>{
+  const r=await fetch('/api/settings/notifications/'+path,{method:body?'POST':'GET',headers:{'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||'',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'تعذّر الاتصال بالبوت');return data;
+ };
+ const notificationSupported=()=>Boolean(window.isSecureContext && window.Notification && 'serviceWorker' in navigator && 'PushManager' in window);
+ const pushKey=encoded=>{const pad='='.repeat((4-encoded.length%4)%4),raw=atob((encoded+pad).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
+ function wireNotificationSettings(current){
+  const active=()=>section==='home'&&generation===current&&el('settings-notification-toggle');
+  let registration=null,subscription=null,enabled=false,busy=false;
+  const status=(text,kind='')=>{if(!active())return;const n=el('settings-notification-status');n.textContent=text;n.dataset.kind=kind;};
+  const paint=()=>{if(!active())return;const toggle=el('settings-notification-toggle'),test=el('settings-notification-test');toggle.disabled=busy||!notificationSupported();toggle.textContent=enabled?'إيقاف على هذا الجهاز':'تفعيل على هذا الجهاز';toggle.setAttribute('aria-pressed',String(enabled));test.hidden=!enabled;test.disabled=busy;};
+  const refresh=async()=>{
+   if(!active())return;
+   if(!notificationSupported()){status('الإشعارات غير مدعومة هنا. افتح الموقع الثابت عبر HTTPS وثبّته إذا طلب جهازك ذلك.','error');paint();return;}
+   busy=true;paint();status('جارٍ التحقق من حالة هذا الجهاز…');
+   try{
+    registration=await navigator.serviceWorker.getRegistration('./');
+    subscription=registration ? await registration.pushManager.getSubscription() : null;
+    enabled=Boolean(subscription && (await notificationApi('status',{endpoint:subscription.endpoint})).enabled);
+    if(Notification.permission==='denied')status(enabled?'الإذن محظور من الجهاز؛ يمكنك إيقاف الاشتراك هنا.':'الإذن مرفوض؛ فعّله من إعدادات المتصفح والجهاز أولاً.','error');
+    else status(enabled?'الإشعارات مفعلة لهذا الجهاز.':'الإشعارات متوقفة على هذا الجهاز.',enabled?'ok':'');
+   }catch(e){enabled=false;status('تعذّر التحقق: '+e.message,'error');}
+   finally{busy=false;paint()}
+  };
+  el('settings-notification-toggle').onclick=async()=>{
+   if(busy || !notificationSupported())return;
+   // The permission request must begin directly in the click gesture (not after a network await).
+   let permissionPromise=null;
+   if(!enabled && Notification.permission!=='granted') permissionPromise=Notification.requestPermission();
+   busy=true;paint();
+   let created=false;
+   try{
+    if(enabled){
+     if(!subscription)throw Error('اشتراك الجهاز غير موجود؛ أعد تحميل الصفحة');
+     await notificationApi('unsubscribe',{endpoint:subscription.endpoint});
+     await subscription.unsubscribe(); subscription=null; enabled=false;status('أُوقفت الإشعارات لهذا الجهاز.');
+    }else{
+     const permission=permissionPromise?await permissionPromise:Notification.permission;
+     if(permission!=='granted')throw Error('لم يُسمح بالإشعارات؛ راجع إعدادات المتصفح والجهاز');
+     status('جارٍ تجهيز الإشعارات…');
+     const key=await notificationApi('key');
+     registration=await navigator.serviceWorker.register('./service-worker.js',{scope:'./',updateViaCache:'none'});
+     try{await registration.update()}catch{}
+     await navigator.serviceWorker.ready;
+     subscription=await registration.pushManager.getSubscription();
+     const applicationKey=pushKey(key.publicKey);
+     const oldKey=subscription?.options?.applicationServerKey;
+     if(oldKey && (new Uint8Array(oldKey).length!==applicationKey.length || new Uint8Array(oldKey).some((v,i)=>v!==applicationKey[i]))){await subscription.unsubscribe();subscription=null;}
+     if(!subscription){subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:applicationKey});created=true;}
+     await notificationApi('subscribe',{subscription:subscription.toJSON()});
+     enabled=true;status('تم التفعيل. جرّب زر إشعار الاختبار.','ok');
+    }
+   }catch(e){
+    if(created && subscription){try{await subscription.unsubscribe()}catch{}subscription=null;}
+    status(e.message || 'تعذّر إعداد الإشعارات','error');
+   }finally{busy=false;paint()}
+  };
+  el('settings-notification-test').onclick=async()=>{
+   if(busy || !enabled || !subscription)return;busy=true;paint();status('جارٍ إرسال إشعار الاختبار…');
+   try{await notificationApi('test',{endpoint:subscription.endpoint});status('أُرسل الاختبار إلى خدمة الإشعارات؛ انتظر ظهوره على جهازك.','ok');}
+   catch(e){status(e.message||'تعذّر الاختبار','error');}finally{busy=false;paint()}
+  };
+  void refresh();
+ }
+
  const backButton = '<button type="button" class="settings-back" id="settings-back">→ رجوع للإعدادات</button>';
  function renderHome(){
-  section='home';generation++;
+  section='home';generation++;const current=generation;
   view.innerHTML=`<div class="settings-home"><div class="settings-intro"><span class="eyebrow">مساحتك الشخصية</span><h2>⚙️ الإعدادات</h2><p>اختَر المظهر المناسب، وأدر النسخ الاحتياطية من مكان واحد.</p></div>
    <section class="settings-section"><div class="section-head"><span class="section-icon">◐</span><div><h3>مظهر الموقع</h3><p>يُحفظ اختيارك على هذا الجهاز والمتصفح. في الثيم الفاتح تبقى بعض الأقسام داكنة لحماية وضوح النصوص.</p></div></div>
     <div class="theme-options">${(window.AppTheme?.list?.()||[{id:'dark',label:'الداكن',preview:['#18142e','#433659','#b8a1ff']}]).map(t=>`<button type="button" class="theme-option" data-theme-choice="${esc(t.id)}"><span class="theme-preview dynamic" style="--preview-bg:${esc(t.preview[0])};--preview-panel:${esc(t.preview[1])};--preview-accent:${esc(t.preview[2])}"></span><span class="theme-label">${esc(t.label)} <span class="theme-state"></span></span></button>`).join('')}</div>
-   </section><button type="button" class="settings-link" id="settings-open-backup"><span class="settings-link-icon">☁️</span><span class="settings-link-copy"><strong>النسخ الاحتياطي و GitHub</strong><small>الرفع، الاستعادة، والنسخ المجدول</small></span><span class="arrow" aria-hidden="true">‹</span></button><button type="button" class="settings-link" id="settings-open-chat-archive"><span class="settings-link-icon">💬</span><span class="settings-link-copy"><strong>أرشيف المحادثات الخاصة</strong><small>حفظ معلومات الرسائل في مستودع خاص، والتحكم بالتنظيف</small></span><span class="arrow" aria-hidden="true">‹</span></button></div>`;
+   </section><section class="settings-section settings-push" aria-labelledby="settings-notification-title"><div class="push-head"><span class="push-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9M10 20a2 2 0 0 0 4 0"/></svg></span><div><h3 id="settings-notification-title">إشعارات الشات الخاص</h3><p>اسم المرسل ومعاينة رسالته، حتى لو التطبيق مقفول.</p></div></div><p>تُفعَّل لهذا الجهاز فقط. يحتاج البوت واتصال الإنترنت للعمل، ويعتمد التسليم على خدمة إشعارات جهازك. قد تظهر المعاينة على شاشة القفل. على iPhone وiPad ثبّت التطبيق على الشاشة الرئيسية وافتحه منها قبل التفعيل.</p><div class="settings-push-actions"><button type="button" id="settings-notification-toggle" aria-pressed="false" disabled>جارٍ التحقق…</button><button type="button" id="settings-notification-test" hidden>إشعار تجريبي</button></div><div class="settings-push-status" id="settings-notification-status" role="status" aria-live="polite"></div></section><button type="button" class="settings-link" id="settings-open-backup"><span class="settings-link-icon">☁️</span><span class="settings-link-copy"><strong>النسخ الاحتياطي و GitHub</strong><small>الرفع، الاستعادة، والنسخ المجدول</small></span><span class="arrow" aria-hidden="true">‹</span></button><button type="button" class="settings-link" id="settings-open-chat-archive"><span class="settings-link-icon">💬</span><span class="settings-link-copy"><strong>أرشيف المحادثات الخاصة</strong><small>حفظ معلومات الرسائل في مستودع خاص، والتحكم بالتنظيف</small></span><span class="arrow" aria-hidden="true">‹</span></button></div>`;
   const update=()=>{const selected=window.AppTheme?.get?.()||'dark';view.querySelectorAll('[data-theme-choice]').forEach(button=>{const on=button.dataset.themeChoice===selected;button.setAttribute('aria-pressed',String(on));button.querySelector('.theme-state').textContent=on?'المحدد':''})};
   view.querySelectorAll('[data-theme-choice]').forEach(button=>button.onclick=()=>{window.AppTheme?.set?.(button.dataset.themeChoice);update()});
-  update();el('settings-open-backup').onclick=()=>backupPage();el('settings-open-chat-archive').onclick=()=>archivePage();
+  update();el('settings-open-backup').onclick=()=>backupPage();el('settings-open-chat-archive').onclick=()=>archivePage();wireNotificationSettings(current);
  }
  const archiveApi=async(path='',body)=>{const r=await fetch('/api/settings/chat-archive'+path,{method:body?'POST':'GET',headers:{'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||'',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||'تعذر تنفيذ الطلب');return d};
  async function archivePage(){

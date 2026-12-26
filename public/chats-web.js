@@ -7,7 +7,7 @@
 
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tokenOf = () => {
-    try { return new URLSearchParams(location.search).get('token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
+    try { return new URLSearchParams(location.search).get('token') || sessionStorage.getItem('fw_token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
     catch { return window.TOKEN || ''; }
   };
   let root = null;
@@ -47,6 +47,59 @@
       return json;
     } catch(error){checkScope();throw error;}
   }
+
+  // A single per-number stream keeps the list fresh; 12-second refresh remains a fallback.
+  function listActive(){return Boolean(root?.isConnected && root.querySelector('#ch-list') && (typeof TAB==='undefined' || TAB==='chats'));}
+  function stopListLive(){
+    state.listGeneration=(state.listGeneration||0)+1;
+    state.listAbort?.abort();state.listAbort=null;
+    if(state.listRefreshTimer){clearTimeout(state.listRefreshTimer);state.listRefreshTimer=null;}
+  }
+  function scheduleListLiveRefresh(generation){
+    if(state.listRefreshTimer || generation!==state.listGeneration || !listActive())return;
+    state.listRefreshTimer=setTimeout(()=>{
+      state.listRefreshTimer=null;
+      if(generation!==state.listGeneration || !listActive())return;
+      if(state.refreshing){scheduleListLiveRefresh(generation);return;}
+      void window.ChatsUI.refresh(false);
+    },150);
+  }
+  function startListLive(){
+    stopListLive();
+    if(!state.sourceNumberId || !listActive() || typeof AbortController==='undefined' || typeof TextDecoder==='undefined')return;
+    const generation=state.listGeneration,source=state.sourceNumberId;
+    const run=async()=>{
+      let delay=1200;
+      while(generation===state.listGeneration && source===state.sourceNumberId && listActive()){
+        const controller=new AbortController();state.listAbort=controller;
+        try{
+          const query=new URLSearchParams({sourceNumberId:source});
+          const response=await fetch('/api/wa/chats/stream?'+query,{headers:{'x-webapp-token':tokenOf()},cache:'no-store',signal:controller.signal});
+          if(!response.ok || !response.body?.getReader)throw Error('stream unavailable');
+          const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';delay=1200;
+          while(generation===state.listGeneration){
+            const part=await reader.read();if(part.done)break;
+            buffer+=decoder.decode(part.value,{stream:true}).replace(/\r\n/g,'\n');
+            let index;
+            while((index=buffer.indexOf('\n\n'))>=0){
+              const block=buffer.slice(0,index);buffer=buffer.slice(index+2);
+              for(const line of block.split('\n'))if(line.startsWith('data:')){
+                try{const data=JSON.parse(line.slice(5).trim());if(data.type==='hello'||data.type==='changed')scheduleListLiveRefresh(generation);}catch{}
+              }
+            }
+            if(buffer.length>16384)buffer='';
+          }
+        }catch(error){if(controller.signal.aborted)return;}
+        if(generation!==state.listGeneration || !listActive())return;
+        await new Promise(resolve=>setTimeout(resolve,delay));delay=Math.min(15000,Math.round(delay*1.7));
+      }
+    };
+    void run();
+  }
+  try {
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden && listActive() && state.sourceNumberId){startListLive();void window.ChatsUI.refresh(false);}});
+    window.addEventListener('online',()=>{if(listActive() && state.sourceNumberId){startListLive();void window.ChatsUI.refresh(false);}});
+  } catch {}
 
   function toast(message) {
     const fn = window.toast;
@@ -217,10 +270,11 @@
     const source=el('ch-source');
     if(source)source.onchange=async event=>{
       const id=String(event.target.value || '');
-      state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';closeSheet();repaintList();
+      stopListLive();state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';closeSheet();repaintList();
       if(!id)return;
       try { const out=await api('/api/wa/chats');state.chats=out.chats || [];repaintList(); }
       catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED' && id===state.sourceNumberId)toast(error.message);}
+      finally{if(id===state.sourceNumberId)startListLive();}
     };
     const add=el('ch-add');if(add)add.onclick=()=>{if(!state.sourceNumberId){toast('اختر رقمك للشات أولاً');return;}openAddSheet();};
     const find = el('ch-find');
@@ -432,6 +486,7 @@
     // [FAST v8.59.0] تحديث دوري خفيف أثناء فتح تبويب الشات (كل 12 ثانية)
     // بدل انتظار تحديث الصفحة العام كل 30 ثانية أو إعادة الرسم اليدوية.
     startAutoRefresh() {
+      startListLive();
       if (state.autoTimer || typeof setInterval !== 'function') return;
       state.autoTimer = setInterval(() => {
         try {
@@ -443,6 +498,7 @@
       try { state.autoTimer.unref?.(); } catch { }
     },
     stopAutoRefresh() {
+      stopListLive();
       if (state.autoTimer) { clearInterval(state.autoTimer); state.autoTimer = null; }
     },
   };

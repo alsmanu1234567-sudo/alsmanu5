@@ -6,7 +6,7 @@ import { createPagesPasswordAuth } from "../services/pages-password-auth.mjs";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash } from "crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // [v8.98.24] data/ داخل المشروع ⇒ يُمحى كل إقلاع. المسار الدائم هو bot-data.
@@ -95,6 +95,15 @@ export function userForToken(token) {
   if (pagesPasswordAuth.verify(String(token))) return ownerUid();
   const tokens = loadTokens();
   return tokens[String(token)] || null;
+}
+
+// Validate a device subscription without persisting its bearer token.
+export function isTokenHashValidForUser(tokenHash, uid) {
+  if (!/^[a-f0-9]{64}$/.test(String(tokenHash || '')) || !uid) return false;
+  try {
+    if (String(uid) === String(ownerUid()) && pagesPasswordAuth.verifyHash(tokenHash)) return true;
+    return Object.entries(loadTokens()).some(([token, owner]) => String(owner) === String(uid) && createHash('sha256').update(token).digest('hex') === tokenHash);
+  } catch { return false; }
 }
 
 // المصدر الوحيد للرابط العام هو Cloudflare Quick Tunnel الموثّق.
