@@ -11,9 +11,12 @@
  *   3) إذا كان ناقصاً/تالفاً ⇒ نُنزّله إلى نفس المسار مرة واحدة فقط.
  *   4) البوت يستخدم دائماً المسار الصحيح من هذه الوحدة (resolveFfmpegPath).
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 
 const RELEASE = process.env.FFMPEG_BINARY_RELEASE || "b6.1.1";
 const MIRRORS = [
@@ -53,27 +56,24 @@ async function downloadTo(target, log = null) {
     const url = mirror(name);
     try {
       log?.(`تنزيل ffmpeg من ${url.split("?")[0]}`);
-      const res = await fetch(url, { redirect: "follow" });
-      if (!res.ok) {
+      const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120000) });
+      if (!res.ok || !res.body) {
         lastError = `HTTP ${res.status}`;
         continue;
       }
-      const gz = Buffer.from(await res.arrayBuffer());
-      if (gz.length < 1024) {
-        lastError = `حجم غير متوقع (${gz.length} بايت)`;
-        continue;
-      }
-      // فكّ gzip يدوياً عبر zlib حتى لا نعتمد على أدوات النظام
-      const { gunzipSync } = await import("node:zlib");
-      const bin = gunzipSync(gz);
-      if (bin.length < MIN_BYTES) {
-        lastError = `الملف المفكوك صغير (${bin.length} بايت)`;
-        continue;
-      }
-      writeFileSync(tmp, bin);
+      // البث المباشر إلى القرص يخفض ذروة استهلاك الرام وقت أول تشغيل.
+      let bytes = 0;
+      const limit = new Transform({transform(chunk, _encoding, callback) {
+        bytes += chunk.length;
+        if (bytes > 200 * 1024 * 1024) callback(new Error("حجم ffmpeg أكبر من الحد المسموح"));
+        else callback(null, chunk);
+      }});
+      await pipeline(Readable.fromWeb(res.body), createGunzip(), limit, createWriteStream(tmp, {mode:0o755}));
+      if (bytes < MIN_BYTES) throw new Error(`الملف المفكوك صغير (${bytes} بايت)`);
       chmodSync(tmp, 0o755);
+      if (!isFfmpegUsable(tmp)) throw new Error("الملف نُزّل لكنه لا ينفّذ");
       renameSync(tmp, target);
-      return { ok: true, bytes: bin.length, url };
+      return { ok: true, bytes, url };
     } catch (error) {
       lastError = String(error?.message || error);
       try {

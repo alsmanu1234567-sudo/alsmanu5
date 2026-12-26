@@ -151,6 +151,14 @@
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hck-note.ok{color:#a9ff7a}.hck-note.err{color:#ff9aa6}.hck-note.warn{color:#ffd166}
 
+  .hck-vdraft{margin:0 0 10px;padding:13px;border:1px solid var(--line,#744);border-radius:19px;background:var(--card,#1a1018);color:var(--txt,#fff);box-shadow:0 15px 36px #0005;animation:voiceStudioIn .32s cubic-bezier(.2,.8,.2,1) both;max-height:min(55vh,420px);overflow:auto;overscroll-behavior:contain}
+  @keyframes voiceStudioIn{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+  .hck-vdraft-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.hck-vdraft-head b,.hck-vdraft-head small{display:block}.hck-vdraft-head b{font-size:15px}.hck-vdraft-head small{color:var(--acc,#ff8294);font:700 9px ui-monospace,monospace;letter-spacing:1.2px;margin-bottom:3px}
+  .hck-vdraft-head button{width:32px;height:32px;border:1px solid var(--line,#744);border-radius:10px;background:var(--card2,#271b25);color:var(--txt,#fff);cursor:pointer}
+  .hck-vdraft-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.hck-vdraft-choices button{min-width:0;text-align:right;padding:9px 8px;border:1px solid var(--line,#744);border-radius:13px;background:var(--card2,#271b25);color:var(--txt,#fff);font:inherit;cursor:pointer;transition:transform .18s,border-color .18s,box-shadow .18s}.hck-vdraft-choices button:active{transform:scale(.96)}.hck-vdraft-choices button.selected{border-color:var(--acc,#ff8294);box-shadow:inset 0 0 0 1px var(--acc,#ff8294),0 4px 15px #0002}.hck-vdraft-choices button:disabled{opacity:.65;cursor:wait}.hck-vdraft-choices span,.hck-vdraft-choices b,.hck-vdraft-choices small{display:block}.hck-vdraft-choices span{font-size:19px}.hck-vdraft-choices b{font-size:11px;margin-top:3px}.hck-vdraft-choices small{font-size:9px;color:var(--mut,#aaa);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hck-vdraft-status{font-size:11px;color:var(--mut,#bbb);margin:10px 1px 7px;min-height:16px}.hck-vdraft audio{width:100%;height:34px;margin:0 0 8px}.hck-vdraft audio[hidden],.hck-vdraft [hidden]{display:none!important}.hck-vdraft-actions{display:flex;gap:7px}.hck-vdraft-actions button{flex:1;min-height:39px;border:1px solid var(--line,#744);border-radius:11px;background:var(--card2,#271b25);color:var(--txt,#fff);font:700 12px inherit;cursor:pointer}.hck-vdraft-actions [data-voice-send]{background:var(--acc,#ff8294);border-color:var(--acc,#ff8294);color:var(--accD,#19060a)}
+  @media(prefers-reduced-motion:reduce){.hck-vdraft{animation:none}.hck-vdraft-choices button{transition:none}}
+
   /* توست */
   .hck-toast{position:fixed;right:50%;bottom:22px;z-index:10020;max-width:calc(100% - 28px);transform:translate(50%,18px);opacity:0;
     pointer-events:none;padding:10px 15px;border-radius:9px;border:1px solid #ff203866;background:#120309f2;color:#ffe3e7;
@@ -1812,43 +1820,145 @@
         body: blob,
       });
       const json = await response.json().catch(() => ({}));
-      if(epoch!==state.scopeEpoch || source!==state.sourceNumberId)return;
+      if(epoch!==state.scopeEpoch || source!==state.sourceNumberId)return false;
       if (!response.ok || json.error) throw Error(json.error || 'HTTP ' + response.status);
       if(replyId && state.reply?.id===replyId)setReply(null);
       setNote('🟢 أُرسل الوسيط', 'ok');
       setTimeout(() => catchUp(), 700);
-    } catch (error) { if(epoch===state.scopeEpoch){setNote('❌ ' + error.message, 'err');toast(error.message);} }
+      return true;
+    } catch (error) { if(epoch===state.scopeEpoch){setNote('❌ ' + error.message, 'err');toast(error.message);} return false; }
   }
   async function uploadFile(file) {
     if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return; }
     await uploadBlob(file, kindOfFile(file), file.name || 'ملف');
   }
-  async function recordVoice(button) {
-    const epoch=state.scopeEpoch;
-    if (state.rec) { try { state.rec.stop(); } catch { } return; }
-    if (!navigator?.mediaDevices?.getUserMedia) { toast('التسجيل غير مدعوم في هذا المتصفح'); return; }
+  const voiceChoices = [
+    ['natural', '🎙️', 'الطبيعي', 'صوتك الأصلي'],
+    ['hacker', '🎭', 'هاكر', 'عميق وإلكتروني'],
+    ['scary', '👻', 'مرعب', 'غليظ مع صدى'],
+    ['robot', '🤖', 'روبوت', 'معدني وآلي'],
+    ['funny', '😂', 'مضحك', 'كرتوني ورفيع'],
+    ['radio', '📻', 'راديو', 'جهاز اتصال'],
+  ];
+  let voiceDraft = null;
+  function discardVoiceDraft() {
+    const draft = voiceDraft; voiceDraft = null;
+    if (!draft) return;
+    clearTimeout(draft.timer); draft.abort?.abort();
+    if (draft.url) URL.revokeObjectURL(draft.url);
+    try { if (draft.recorder?.state === 'recording') draft.recorder.stop(); } catch {}
+    try { draft.stream?.getTracks().forEach(t => t.stop()); } catch {}
+    state.rec = null;
+    el('hck-voice-panel')?.remove();
+    const mic = el('hck-mic'); if (mic) { mic.classList.remove('rec'); mic.setAttribute('aria-expanded', 'false'); }
+  }
+  function paintVoiceDraft() {
+    const d = voiceDraft, panel = el('hck-voice-panel'); if (!d || !panel) return;
+    panel.querySelectorAll('[data-voice-choice]').forEach(b => {
+      const selected = b.dataset.voiceChoice === d.effect;
+      b.classList.toggle('selected', selected); b.setAttribute('aria-pressed', String(selected));
+      b.disabled = d.phase === 'recording' || d.phase === 'starting' || d.phase === 'processing' || d.phase === 'sending';
+    });
+    const msg = panel.querySelector('.hck-vdraft-status');
+    msg.textContent = ({choose:'اختار الصوت، ثم ابدأ التسجيل · الحد دقيقتان', starting:'جارٍ فتح الميكروفون…', recording:'🔴 جارٍ التسجيل · اضغط إيقاف للمعاينة', processing:'جارٍ تجهيز المعاينة…', ready:d.passthrough ? 'تعذّرت المعالجة · المعاينة الأصلية' : 'اسمع التسجيل قبل الإرسال، أو جرّب صوتاً آخر', sending:'جارٍ تجهيز وإرسال الصوت…', error:d.error || 'تعذّر تجهيز الصوت'})[d.phase] || '';
+    const start = panel.querySelector('[data-voice-start]');
+    start.hidden = !['choose','recording','ready','error'].includes(d.phase);
+    start.textContent = d.phase === 'recording' ? '⏹ إيقاف ومعاينة' : d.raw ? '↻ تسجيل جديد' : '🎤 بدء التسجيل';
+    const send = panel.querySelector('[data-voice-send]');
+    send.hidden = d.phase !== 'ready';
+    panel.querySelector('[data-voice-retry]').hidden = d.phase !== 'error' || !d.raw;
+    const audio = panel.querySelector('audio');
+    audio.hidden = d.phase !== 'ready';
+    if (d.phase === 'ready' && audio.src !== d.url) audio.src = d.url;
+    panel.querySelector('[data-voice-cancel]').disabled = d.phase === 'sending';
+  }
+  async function voiceEffectRequest(blob, effect, format, d, signal) {
+    const query = new URLSearchParams({jid:d.jid,sourceNumberId:d.source, effect, format});
+    if (tokenOf()) query.set('token', tokenOf());
+    const response = await fetch('/api/wa/chat/voice-effect?' + query, {
+      method:'POST', headers:{'x-webapp-token':tokenOf(),'content-type':blob.type || 'application/octet-stream'}, body:blob, signal,
+    });
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw Error(body.error || 'تعذّرت معالجة الصوت'); }
+    const result = await response.blob();
+    if (voiceDraft !== d || d.epoch !== state.scopeEpoch) throw Error('تغيّرت المحادثة');
+    return result;
+  }
+  async function previewVoiceDraft(d) {
+    if (!d.raw || voiceDraft !== d) return;
+    d.abort?.abort(); const controller = new AbortController(); d.abort = controller;
+    const effect = d.effect; d.phase = 'processing'; d.error = ''; paintVoiceDraft();
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if(epoch!==state.scopeEpoch){stream.getTracks().forEach(t=>t.stop());return;}
-      const types = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
-      const mime = types.find((t) => { try { return window.MediaRecorder?.isTypeSupported?.(t); } catch { return false; } }) || '';
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      const chunks = [];
-      recorder.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data); };
-      recorder.onstop = async () => {
-        try { stream.getTracks().forEach((t) => t.stop()); } catch { }
-        if (button) { button.textContent = '🎤'; button.classList.remove('rec'); }
-        state.rec = null;
-        const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-        if(epoch!==state.scopeEpoch){toast('لم يُرسل التسجيل لأن المحادثة تغيّرت');return;}
-        if (blob.size < 900) { toast('التسجيل قصير جداً'); return; }
-        await uploadBlob(blob, 'ptt', 'رسالة صوتية');
+      const result = await voiceEffectRequest(d.raw, effect, 'wav', d, controller.signal);
+      if (voiceDraft !== d || d.abort !== controller) return;
+      if (d.url) URL.revokeObjectURL(d.url);
+      d.preview = result; d.passthrough = false; d.url = URL.createObjectURL(result); d.phase = 'ready'; paintVoiceDraft();
+    } catch (error) {
+      if (voiceDraft !== d || d.abort !== controller || error.name === 'AbortError') return;
+      if (effect === 'natural') {
+        if (d.url) URL.revokeObjectURL(d.url);
+        d.preview = d.raw; d.passthrough = true; d.url = URL.createObjectURL(d.raw); d.phase = 'ready';
+      } else { d.phase = 'error'; d.error = error.message; }
+      paintVoiceDraft();
+    }
+  }
+  async function beginVoiceDraft(d) {
+    if (d.phase === 'recording') { try { d.recorder.stop(); } catch {} return; }
+    if (!navigator?.mediaDevices?.getUserMedia || !window.MediaRecorder) { d.phase='error'; d.error='التسجيل غير مدعوم في هذا المتصفح'; paintVoiceDraft(); return; }
+    d.abort?.abort(); if (d.url) { URL.revokeObjectURL(d.url); d.url = ''; } d.raw = null; d.preview = null;
+    d.phase = 'starting'; paintVoiceDraft();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      if (voiceDraft !== d || d.epoch !== state.scopeEpoch) { stream.getTracks().forEach(t=>t.stop()); return; }
+      d.stream = stream;
+      const types = ['audio/ogg;codecs=opus','audio/webm;codecs=opus','audio/mp4','audio/webm'];
+      const mime = types.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } }) || '';
+      const recorder = new MediaRecorder(stream, mime ? {mimeType:mime} : undefined), chunks = [];
+      d.recorder = recorder; state.rec = recorder;
+      recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+      recorder.onerror = () => { if (voiceDraft === d) { d.error='تعذّر تسجيل الصوت'; d.phase='error'; paintVoiceDraft(); } };
+      recorder.onstop = () => {
+        clearTimeout(d.timer); stream.getTracks().forEach(t=>t.stop());
+        if (state.rec === recorder) state.rec = null;
+        if (voiceDraft !== d || d.epoch !== state.scopeEpoch) return;
+        el('hck-mic')?.classList.remove('rec');
+        d.raw = new Blob(chunks, {type:recorder.mimeType || mime || 'audio/webm'});
+        if (d.raw.size < 900 || d.raw.size > 10 * 1024 * 1024) { d.phase='error'; d.error='التسجيل قصير جداً أو أكبر من 10 ميجابايت'; paintVoiceDraft(); return; }
+        void previewVoiceDraft(d);
       };
-      state.rec = recorder;
-      recorder.start();
-      if (button) { button.textContent = '⏹'; button.classList.add('rec'); }
-      setNote('🔴 جارٍ التسجيل… اضغط ⏹ للإرسال', 'warn');
-    } catch (error) { toast('تعذّر الوصول للميكروفون: ' + error.message); }
+      recorder.start(); d.phase='recording'; el('hck-mic')?.classList.add('rec'); paintVoiceDraft();
+      d.timer = setTimeout(() => { if (voiceDraft === d && recorder.state === 'recording') recorder.stop(); }, 120000);
+    } catch (error) { d.stream?.getTracks().forEach(t=>t.stop()); if (voiceDraft === d) { d.phase='error'; d.error='تعذّر فتح الميكروفون: '+error.message; paintVoiceDraft(); } }
+  }
+  async function sendVoiceDraft(d) {
+    if (d.phase !== 'ready' || !d.preview) return;
+    d.phase='sending'; paintVoiceDraft();
+    const controller = new AbortController(); d.abort=controller;
+    try {
+      const opus = d.passthrough ? d.preview : await voiceEffectRequest(d.preview, 'natural', 'opus', d, controller.signal);
+      if (voiceDraft !== d || d.epoch !== state.scopeEpoch) return;
+      const sent = await uploadBlob(opus, 'ptt', 'رسالة صوتية');
+      if (voiceDraft !== d) return;
+      if (sent) discardVoiceDraft();
+      else { d.phase='ready'; paintVoiceDraft(); }
+    } catch (error) { if (voiceDraft === d && error.name !== 'AbortError') { d.phase='error'; d.error=error.message; paintVoiceDraft(); } }
+  }
+  function openVoiceDraft() {
+    if (voiceDraft) { if (voiceDraft.phase === 'recording') void beginVoiceDraft(voiceDraft); else if (voiceDraft.phase !== 'sending') discardVoiceDraft(); return; }
+    if (!state.jid || !state.sourceNumberId) { toast('اختر محادثة أولاً'); return; }
+    const d = voiceDraft = {effect:'natural', phase:'choose', epoch:state.scopeEpoch, source:state.sourceNumberId, jid:state.jid};
+    const panel = document.createElement('section');
+    panel.id='hck-voice-panel'; panel.className='hck-vdraft'; panel.setAttribute('aria-label','تسجيل رسالة صوتية');
+    panel.innerHTML = `<div class="hck-vdraft-head"><div><small>VOICE STUDIO</small><b>اختار صوتك</b></div><button type="button" data-voice-cancel aria-label="إلغاء التسجيل">✕</button></div>
+      <div class="hck-vdraft-choices">${voiceChoices.map(([id,icon,name,description])=>`<button type="button" data-voice-choice="${id}" aria-pressed="false"><span>${icon}</span><b>${name}</b><small>${description}</small></button>`).join('')}</div>
+      <div class="hck-vdraft-status" role="status" aria-live="polite"></div><audio controls preload="metadata" hidden aria-label="معاينة التسجيل"></audio>
+      <div class="hck-vdraft-actions"><button type="button" data-voice-start></button><button type="button" data-voice-retry hidden>↻ إعادة المحاولة</button><button type="button" data-voice-send hidden>➤ إرسال الصوت</button></div>`;
+    el('hck-saved').hidden = true; el('hck-saved').before(panel); el('hck-mic').setAttribute('aria-expanded','true');
+    panel.querySelector('[data-voice-cancel]').onclick = discardVoiceDraft;
+    panel.querySelector('[data-voice-start]').onclick = () => void beginVoiceDraft(d);
+    panel.querySelector('[data-voice-send]').onclick = () => void sendVoiceDraft(d);
+    panel.querySelector('[data-voice-retry]').onclick = () => void previewVoiceDraft(d);
+    panel.querySelectorAll('[data-voice-choice]').forEach(b => b.onclick = () => { if (d.effect === b.dataset.voiceChoice) return; d.effect=b.dataset.voiceChoice; paintVoiceDraft(); if (d.raw) void previewVoiceDraft(d); });
+    paintVoiceDraft();
   }
 
   async function selftest(show) {
@@ -1952,7 +2062,7 @@
         <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
         <div class="hck-row">
           <button class="hck-ico" id="hck-pic" title="صورة/فيديو/ملف">📎</button>
-          <button class="hck-ico" id="hck-mic" title="رسالة صوتية">🎤</button>
+          <button class="hck-ico" id="hck-mic" title="رسالة صوتية" aria-label="فتح استوديو الصوت" aria-expanded="false">🎤</button>
           <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
           <button class="hck-send" id="hck-send">إرسال</button>
         </div>
@@ -1989,7 +2099,7 @@
       event.target.value = '';
       if (file) uploadFile(file);
     };
-    el('hck-mic').onclick = () => recordVoice(el('hck-mic'));
+    el('hck-mic').onclick = openVoiceDraft;
     wireCurtain();
     // [EMPTY-BUBBLE v8.94.1] مفتاح إظهار الأحداث المخفية
     el('hck-showhidden') && (el('hck-showhidden').onclick = () => {
@@ -2066,10 +2176,10 @@
     const rawJid = String(jid || '');
     const isDirect = /@s\.whatsapp\.net$/i.test(rawJid) || /@lid$/i.test(rawJid);
     if (!isDirect && !rawJid.endsWith('@g.us')) return;
-    if(state.jid && (el('hck-in')?.value?.trim() || state.rec) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
+    if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    stopVoice();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    discardVoiceDraft();stopVoice();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2110,6 +2220,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
+    discardVoiceDraft();
     stopVoice();
     el('hck-bg')?.remove?.();
     closeMemberSheet();

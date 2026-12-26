@@ -1,3 +1,4 @@
+import {convertVoice} from '../services/voice-effects.mjs';
 import {safeArchiveMedia} from '../services/private-chat-archive.mjs';
 import {createReplyUploadCache} from '../services/reply-upload-cache.mjs';
 import {registerNumberReplyRoutes} from '../services/number-reply-routes.mjs';
@@ -1698,6 +1699,24 @@ export function registerWebApp(app, { privateChatArchive, chatNumberResolver, nu
     req.on("end", () => { if (aborted) return; req.body = Buffer.concat(chunks); next(); });
     req.on("error", () => { if (!aborted) next(); });
   }
+
+  // معاينة مؤثر الصوت: نفس عزل الرقم والمصادقة، والبيانات تبقى في الذاكرة فقط.
+  app.post('/api/wa/chat/voice-effect', (req, res, next) => {
+    const uid = authUid(req);
+    if (!uid) return res.status(401).json({error:'غير مصرح — افتح الرابط من البوت'});
+    try {
+      if (!isChatJid(canonChatJid(req.query?.jid))) throw Error('معرّف المحادثة غير صالح');
+      chatContext(uid, req.query?.sourceNumberId, false);
+      next();
+    } catch (error) { res.status(400).json({error:error.message}); }
+  }, expressRaw, guard(async (uid, req, res) => {
+    chatContext(uid, req.query?.sourceNumberId, false);
+    const format = String(req.query?.format || 'wav');
+    const result = await convertVoice(req.body, {effect:String(req.query?.effect || 'natural'), format});
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', format === 'opus' ? 'audio/ogg; codecs=opus' : 'audio/wav');
+    res.end(result);
+  }));
 
   // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
   app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
@@ -4378,6 +4397,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=voice12"></script>
+<script defer src="/group-chat-web.js?v=voice13"></script>
 </body>
 </html>`;
