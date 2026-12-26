@@ -1,3 +1,4 @@
+import {gifToWhatsappVideo} from '../services/chat-gif-video.mjs';
 import {newAdultSearch,adultSearchPage,adultSearchImage} from '../services/chat-adult-image-search.mjs';
 import {newImageSearch,imageSearchPage,imageSearchDownload} from '../services/chat-image-search.mjs';
 import {validateGroupMentions} from '../services/chat-mentions.mjs';
@@ -1918,7 +1919,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   });
   app.post('/api/wa/chat/adult-image-search',parseJson,adultImageGuard(async(uid,req)=>{
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
-    const out=req.body?.searchId?await adultSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newAdultSearch(uid,ctx.numberId,jid,req.body?.query,{confirmed:req.body?.adultConfirmed===true});
+    const out=req.body?.searchId?await adultSearchPage(uid,ctx.numberId,jid,req.body.searchId,req.body.offset):await newAdultSearch(uid,ctx.numberId,jid,req.body?.query,{confirmed:req.body?.adultConfirmed===true,source:req.body?.provider||'pornpics'});
     if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');return out;
   }));
   app.get('/api/wa/chat/adult-image-preview',adultImageGuard(async(uid,req,res)=>{
@@ -1932,9 +1933,13 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const data=await adultSearchImage(uid,ctx.numberId,jid,req.body?.searchId,req.body?.index);
     if(chatKind(jid)==='group'&&(await chatGroupSocket(uid,jid,ctx.numberId)).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
     if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
-    const out=await ctx.socket.sendMessage(jid,{image:data});const id=out?.key?.id||null;
-    if(id){try{ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,data);CL().recordMessage(uid,jid,{key:out.key,status:1,message:{imageMessage:{fileLength:data.length}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});}catch{}}
-    return {sent:true,id};
+    const animated=data.subarray(0,4).toString()==='GIF8';const media=animated?await gifToWhatsappVideo(data):data;
+    if(chatKind(jid)==='group'&&(await chatGroupSocket(uid,jid,ctx.numberId)).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر');
+    const payload=animated?{video:media,mimetype:'video/mp4',gifPlayback:true}:{image:media};
+    const out=await ctx.socket.sendMessage(jid,payload);const id=out?.key?.id||null;
+    if(id){try{ChatMedia.putChatMedia(uid,ctx.numberId,jid,id,media);const message=animated?{videoMessage:{mimetype:'video/mp4',gifPlayback:true,fileLength:media.length}}:{imageMessage:{fileLength:media.length}};CL().recordMessage(uid,jid,{key:out.key,status:1,message,messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});}catch{}}
+    return {sent:true,id,animated};
   }));
   app.post('/api/wa/chat/image-search/send',parseJson,guard(async(uid,req)=>{
     const jid=chatJidOf(req.body?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
@@ -4688,6 +4693,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=image-search-extra-1"></script>
+<script defer src="/group-chat-web.js?v=image-search-extra-2"></script>
 </body>
 </html>`;

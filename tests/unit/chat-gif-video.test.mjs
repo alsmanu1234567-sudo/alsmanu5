@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,existsSync} from 'node:fs';import {gifToWhatsappVideo} from '../../services/chat-gif-video.mjs';
+const gif=readFileSync(new URL('../fixtures/synthetic-motion.gif',import.meta.url));
+test('invalid GIF and missing converter report error and never send fake output',async()=>{await assert.rejects(gifToWhatsappVideo(Buffer.from('not a gif')),/غير صالح/);await assert.rejects(gifToWhatsappVideo(gif,{ffmpegPath:'/missing/ffmpeg'}),/غير متاح/)});
+test('actual animated GIF converts to playable MP4', {skip:!process.env.TEST_FFMPEG_PATH||!existsSync(process.env.TEST_FFMPEG_PATH)},async()=>{const out=await gifToWhatsappVideo(gif,{ffmpegPath:process.env.TEST_FFMPEG_PATH});assert.equal(out.subarray(4,8).toString(),'ftyp');assert.ok(out.length>1000)});
