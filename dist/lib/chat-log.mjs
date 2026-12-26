@@ -511,7 +511,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       // merge updates/stubs instead of returning early on the first delivery
       if (upgraded || nextScore > oldScore || (!existing.raw?.message && msg.message)) {
         const rebuilt = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
-        Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts });
+        Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
         if(sourceNumberId != null)existing.sourceNumberId=sourceNumberId;
         try {
           const { raw: _r, ...pub } = existing;
@@ -547,6 +547,16 @@ export function listMessages(uid, jid, limit = 80, {sourceNumberId = null} = {})
     if (!chat) return [];
     return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
   } catch { return []; }
+}
+
+/** Local transcript only: never edits or sends a WhatsApp message. */
+export function setTranscript(uid,jid,id,text,{sourceNumberId=null}={}) {
+  try {
+    const chatJid=canonJid(jid),entry=bucket(canonUid(uid),sourceNumberId).get(chatJid)?.msgs?.find(x=>x.id===String(id));
+    if(!entry||!['audio','ptt'].includes(entry.type)||entry.revoked||entry.viewOnce)return false;
+    const clean=String(text||'').trim();if(!clean||clean.length>40000)return false;
+    entry.transcript=clean;entry.transcriptAt=Date.now();emitEntryUpdate(uid,chatJid,entry,sourceNumberId);return true;
+  }catch{return false}
 }
 
 /** [v8.50.0] تحديث مؤشر القراءة لرسالة (✓ ✓✓ باللون الأزرق). */

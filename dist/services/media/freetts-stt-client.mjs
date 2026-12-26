@@ -42,10 +42,10 @@ export async function speechToText(audioBuffer, opts = {}) {
       'Referer': `${BASE_URL}/`,
       'Origin': BASE_URL,
     };
-    let res = await fetch(`${BASE_URL}/api/speech-to-text`, { method: 'POST', headers, body: form });
+    let res = await fetch(`${BASE_URL}/api/speech-to-text`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(90000) });
     if (!res.ok && res.status >= 500) {
       await new Promise((r) => setTimeout(r, 1200));
-      res = await fetch(`${BASE_URL}/api/speech-to-text`, { method: 'POST', headers, body: form });
+      res = await fetch(`${BASE_URL}/api/speech-to-text`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(90000) });
     }
 
     if (!res.ok) {

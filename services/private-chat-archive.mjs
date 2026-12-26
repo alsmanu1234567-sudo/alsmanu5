@@ -6,10 +6,12 @@ import { createHash, randomBytes } from 'node:crypto';
 
 const hash=s=>createHash('sha256').update(String(s)).digest('hex');
 const direct=jid=>/^[A-Za-z0-9_.-]{1,100}@(s\.whatsapp\.net|lid)$/.test(String(jid||''));
+const group=jid=>/^[0-9-]{1,100}@g\.us$/.test(String(jid||''));
+const supported=jid=>direct(jid)||group(jid);
 const num=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(s);
 const allowedMedia=['imageMessage','videoMessage','audioMessage','documentMessage','stickerMessage'];
 const mediaFields=['url','directPath','mediaKey','fileSha256','fileEncSha256','mimetype','fileLength','seconds','mediaKeyTimestamp','fileName','ptt'];
-const publicFields=['id','jid','senderKey','ts','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','replyTo','replyPreview','ack','sourceNumberId'];
+const publicFields=['id','jid','senderKey','ts','fromMe','name','participant','type','viewOnce','text','silent','fileName','mimetype','fileLength','seconds','hasMedia','reactions','revoked','revokedAt','edited','editedAt','originalText','translated','translatedAt','transcript','transcriptAt','replyTo','replyPreview','ack','sourceNumberId'];
 const serialBytes=(k,v)=>Buffer.isBuffer(v)||v instanceof Uint8Array?{type:'Buffer',data:Array.from(v)}:v;
 const reviveBytes=(k,v)=>v && v.type==='Buffer' && Array.isArray(v.data) && v.data.length<=128 ? Buffer.from(v.data) : v;
 const json=value=>JSON.stringify(value,serialBytes);
@@ -77,7 +79,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
   function saveConfig(){atomic(cfgFile,state)}
   const localPath=(source,jid)=>join(files,hash(source+'\0'+jid)+'.json');
   const cloudPath=(source,jid)=>`owners/${ownerDir}/${hash(source+'\0'+jid)}.json`;
-  function load(file){if(!existsSync(file))return null;const x=parse(readFileSync(file,'utf8'));if(x?.version!==1||x.owner!==owner||!num(x.source)||!direct(x.jid)||!Array.isArray(x.records))throw Error('ملف أرشيف محلي غير صالح؛ لم يُستبدل');return x}
+  function load(file){if(!existsSync(file))return null;const x=parse(readFileSync(file,'utf8'));if(x?.version!==1||x.owner!==owner||!num(x.source)||!supported(x.jid)||!Array.isArray(x.records))throw Error('ملف أرشيف محلي غير صالح؛ لم يُستبدل');return x}
   function localFiles(){return readdirSync(files).filter(x=>/^[a-f0-9]{64}\.json$/.test(x)).map(x=>join(files,x))}
   function capture(source,jid,entry) {
     if(!state.enabled||!num(source)||!direct(jid)||!entry?.id)return false;
@@ -86,7 +88,8 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     const saved=log.getMessage(owner,jid,entry.id,{sourceNumberId:source});
     const message=publicMessage(entry,jid,source);
     const idx=data.records.findIndex(x=>x.message?.id===message.id);
-    const media=mediaReference(log,saved?.raw,jid,message.id)|| (idx>=0?data.records[idx].media:null);
+    const previous=idx>=0?data.records[idx]:null;if(!message.transcript&&previous?.message?.transcript){message.transcript=previous.message.transcript;message.transcriptAt=previous.message.transcriptAt;}
+    const media=mediaReference(log,saved?.raw,jid,message.id)|| previous?.media||null;
     const record={message,media};
     if(idx>=0)data.records[idx]=record;else data.records.push(record);
     data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);return true;
@@ -132,7 +135,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     }
     return {sha:String(f.sha||''),records,contact:safeContact(data.contact)};
   }
-  const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id);map.set(id,{...r,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>((Number(a.message.ts)||0)-(Number(b.message.ts)||0))||String(a.message.id).localeCompare(String(b.message.id)))};
+  const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id),message={...r.message};if(!message.transcript&&old?.message?.transcript){message.transcript=old.message.transcript;message.transcriptAt=old.message.transcriptAt}map.set(id,{...r,message,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>((Number(a.message.ts)||0)-(Number(b.message.ts)||0))||String(a.message.id).localeCompare(String(b.message.id)))};
   async function syncNow(){
     if(!state.enabled)return {pending:pending(),disabled:true};
     const repo=await privateRepo(false);let count=0;const failures=[];
@@ -176,7 +179,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
   })}
   function status(){return {enabled:state.enabled,repo:state.repo,pending:pending(),lastError:[state.captureError,state.lastError].filter(Boolean).join(' · '),lastSuccess:state.lastSuccess}}
   async function read(source,jid){
-    if(!num(source)||!direct(jid))return {records:[],warning:''};
+    if(!num(source)||!supported(jid))return {records:[],warning:''};
     const local=load(localPath(source,jid))?.records||[];if(!state.repo)return {records:local,warning:''};
     try{
       const key=source+'\0'+jid,now=Date.now();let cache=remoteCache.get(key);
@@ -191,6 +194,25 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
       const remote=await cache.promise;return {records:merge(remote.records,local),warning:''};
     } catch(e){return {records:local,warning:'تعذر جلب سجل GitHub: '+safeError(e)}}
   }
+  // Save only an explicitly transcribed group message; normal group traffic is not archived.
+  async function setTranscript(source,jid,id,text){return serialized(async()=>{
+    if(!state.enabled)throw Error('فعّل أرشفة الشات أولاً لحفظ النص واسترجاعه');
+    if(!num(source)||!supported(jid)||!id||String(id).length>256)throw Error('نطاق الرسالة غير صالح');
+    text=String(text||'').trim();if(!text||text.length>40000)throw Error('النص فارغ أو طويل جداً');
+    const existing=await read(source,jid);if(existing.warning)throw Error('تعذر قراءة الأرشيف؛ لم يُستبدل السجل');
+    const raw=log.getMessage(owner,jid,id,{sourceNumberId:source});
+    const record=existing.records.find(r=>String(r?.message?.id)===String(id));
+    const entry=raw||record?.message;if(!entry||!['audio','ptt'].includes(entry.type)||entry.revoked||entry.viewOnce)throw Error('الرسالة الصوتية غير متاحة للأرشفة');
+    const file=localPath(source,jid),data=load(file)||{version:1,owner,source,jid,revision:0,dirty:false,records:[]};
+    if(data.source!==source||data.jid!==jid)throw Error('تعارض في نطاق الأرشيف');
+    let index=data.records.findIndex(x=>String(x?.message?.id)===String(id));
+    const previous=index>=0?data.records[index]:record;
+    const message={...publicMessage(entry,jid,source),transcript:text,transcriptAt:Date.now()};
+    const item={message,media:mediaReference(log,raw?.raw,jid,id)||previous?.media||null};
+    if(index>=0)data.records[index]=item;else data.records.push(item);
+    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);invalidateCache();
+    return {text,transcriptAt:message.transcriptAt};
+  })}
   // Legacy GitHub archives have opaque file names and no index. Discover each
   // file once, validate its owner/scope/hash and keep only summaries in memory.
   async function list(source){
@@ -198,7 +220,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     let localErrors=0;const gatherLocal=()=>{const map=new Map(),files=localFiles(),present=new Set(files);for(const key of localSummaries.keys())if(!present.has(key))localSummaries.delete(key);for(const file of files)try{
       const stat=statSync(file),signature=String(stat.mtimeMs)+':'+stat.size;let entry=localSummaries.get(file);
       if(!entry||entry.signature!==signature){const d=load(file);let last=null;for(const row of d.records){const m=row?.message;if(m&&m.jid===d.jid&&m.sourceNumberId===d.source&&(!last||(Number(m.ts)||0)>(Number(last.ts)||0)))last=summaryMessage(m)}entry={signature,source:d.source,jid:d.jid,last,count:d.records.length,contact:safeContact(d.contact)};localSummaries.set(file,entry);}
-      if(entry.source===source)map.set(entry.jid,entry);
+      if(entry.source===source&&direct(entry.jid))map.set(entry.jid,entry);
     }catch{localErrors++}return map};
     const local=gatherLocal();let warning='',cloud=[];
     if(state.repo){
@@ -219,12 +241,12 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
                 const f=await github.fetch(`/repos/${repo}/contents/${item.path}`);
                 if(f?.type!=='file'||f.encoding!=='base64'||typeof f.content!=='string'||f.content.length>1300000||Number(f.size)>950000)throw Error('invalid');
                 const data=parse(Buffer.from(f.content.replace(/\s+/g,''),'base64').toString('utf8'));
-                if(data?.version!==1||data.owner!==owner||!num(data.source)||!direct(data.jid)||!Array.isArray(data.records)||cloudPath(data.source,data.jid)!==item.path)throw Error('invalid');
+                if(data?.version!==1||data.owner!==owner||!num(data.source)||!supported(data.jid)||!Array.isArray(data.records)||cloudPath(data.source,data.jid)!==item.path)throw Error('invalid');
                 let latest=null,count=0;for(const row of data.records){const m=row?.message;if(!m||typeof m.id!=='string'||!m.id||m.id.length>256||m.jid!==data.jid||m.sourceNumberId!==data.source)throw Error('invalid');count++;if(!latest||(Number(m.ts)||0)>(Number(latest.ts)||0))latest=summaryMessage(m);}
                 summary={revision,source:data.source,jid:data.jid,last:latest,count,contact:safeContact(data.contact)};
                 if(revision){remoteSummaries.delete(key);remoteSummaries.set(key,summary);while(remoteSummaries.size>1000)remoteSummaries.delete(remoteSummaries.keys().next().value);}
               }
-              if(summary.source===source)results.push({jid:summary.jid,last:summary.last,count:summary.count,contact:summary.contact});
+              if(summary.source===source && direct(summary.jid))results.push({jid:summary.jid,last:summary.last,count:summary.count,contact:summary.contact});
             }catch{failed++}}}));
             return {results,failed};
           })();
@@ -257,5 +279,5 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     state.lastError='';saveConfig();invalidateCache();return {removed,enabled:false};
   })}
   const timer=setInterval(()=>{if(state.enabled)runSync().catch(()=>{})},intervalMs);timer.unref?.();
-  return {status,setEnabled,read,list,captureContact,runSync,clearLocal,clearRemote,close(){clearInterval(timer);log.chatEvents.off('entry',onEntry);invalidateCache();remoteSummaries.clear();localSummaries.clear();contactSnapshots.clear()}};
+  return {status,setEnabled,read,list,captureContact,setTranscript,runSync,isPending:(source,jid)=>Boolean(load(localPath(source,jid))?.dirty),clearLocal,clearRemote,close(){clearInterval(timer);log.chatEvents.off('entry',onEntry);invalidateCache();remoteSummaries.clear();localSummaries.clear();contactSnapshots.clear()}};
 }

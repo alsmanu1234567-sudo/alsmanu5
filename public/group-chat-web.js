@@ -458,11 +458,39 @@
   // One player lives outside the message DOM so live updates never interrupt it.
   const voice = { audio: null, key: '', rate: 1, muted: false, loading: false, error: '', pendingRatio: null };
   const voiceDownloads = new Map();
+  const transcriptStates = new Map();
   const voiceKey = (m) => JSON.stringify([state.sourceNumberId, state.jid, String(m.id)]);
   const voiceTime = (value) => {
     const n = Math.floor(Number(value)); if (!Number.isFinite(n) || n < 0) return '--:--';
     return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
   };
+  function transcriptMarkup(m) {
+    if (m.revoked || m.viewOnce) return '';
+    const t=transcriptStates.get(voiceKey(m))||{}, text=String(m.transcript||'');
+    const label=t.loading?'جارٍ التحويل أو الحفظ…':text?'إعادة حفظ النص':'تحويل الصوت إلى نص';
+    const status=t.error||t.warning||(t.saved?'تم الحفظ في GitHub':text?'اضغط النص لنسخه · تحقق من الحفظ بإعادة الحفظ':'سيُرسل الصوت إلى FreeTTS عند التحويل');
+    return `<div class="hck-transcript"><button type="button" class="hck-transcript-action" ${t.loading?'disabled':''}>✦ ${esc(label)}</button>${text?`<button type="button" class="hck-transcript-text" title="اضغط لنسخ النص">${esc(text)}</button>`:''}<small role="status" class="${t.error||t.warning?'is-error':''}">${esc(status)}</small></div>`;
+  }
+  async function transcribeVoice(message) {
+    const key=voiceKey(message),epoch=state.scopeEpoch, prior=transcriptStates.get(key)||{};
+    if(prior.loading)return;
+    if(!message.transcript&&!window.confirm('سيُرسل الصوت إلى خدمة FreeTTS الخارجية لتحويله. لن يُرسل النص إلى واتساب. هل تريد المتابعة؟'))return;
+    transcriptStates.set(key,{loading:true});render(null,true);
+    try {
+      const result=await api('/api/wa/chat/transcript',{jid:state.jid,id:message.id});
+      if(epoch!==state.scopeEpoch)return;
+      const current=state.messages.find(m=>String(m.id)===String(message.id));
+      if(current)current.transcript=result.text;
+      transcriptStates.set(key,{saved:result.savedToGithub===true,warning:result.warning||''});
+    }catch(e){if(epoch!==state.scopeEpoch)return;transcriptStates.set(key,{error:String(e?.message||'تعذر التحويل').slice(0,220)});}
+    if(epoch===state.scopeEpoch)render(null,true);
+  }
+  async function copyTranscript(message){
+    const text=String(message.transcript||'');if(!text)return;
+    try{await navigator.clipboard.writeText(text);const t=transcriptStates.get(voiceKey(message))||{};transcriptStates.set(voiceKey(message),{...t,copied:true});
+      const card=Array.from(document.querySelectorAll('.hck-voice')).find(el=>el.dataset.voiceId===String(message.id))?.querySelector('.hck-transcript small');if(card)card.textContent='تم نسخ النص';
+    }catch{const card=Array.from(document.querySelectorAll('.hck-voice')).find(el=>el.dataset.voiceId===String(message.id))?.querySelector('.hck-transcript small');if(card)card.textContent='تعذّر النسخ؛ تحقق من صلاحية الحافظة';}
+  }
   function voiceMarkup(m) {
     let seed = 17; for (const ch of String(m.id || '')) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
     const bars = Array.from({length: 33}, (_, i) => {
@@ -476,7 +504,7 @@
       <div class="hck-voice-top"><span class="hck-voice-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm-6-4a6 6 0 0 0 12 0M12 17v3m-3 0h6"/></svg></span><span class="hck-voice-name">${m.type === 'ptt' ? 'رسالة صوتية' : 'مقطع صوتي'}<small>صوت</small></span><button class="hck-voice-mute" type="button" aria-label="كتم الصوت" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12-1c1.5 1 2.3 2.2 2.3 4s-.8 3-2.3 4"/></svg></button><button class="hck-voice-speed" type="button" aria-label="سرعة التشغيل">1×</button></div>
       <div class="hck-voice-controls"><button class="hck-voice-play" type="button" aria-label="تشغيل الرسالة الصوتية"><svg class="hck-voice-play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.3v13.4L19 12z"/></svg><svg class="hck-voice-pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
        <div class="hck-voice-content"><div class="hck-voice-wave"><div class="hck-voice-bars" aria-hidden="true">${bars}</div><input class="hck-voice-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="موضع تشغيل الصوت"></div><div class="hck-voice-times"><span class="hck-voice-elapsed">0:00</span><span class="hck-voice-duration">${duration}</span></div></div>
-      </div><div class="hck-voice-bottom"><div class="hck-voice-status" role="status">اضغط للتشغيل</div><button type="button" class="hck-voice-download" aria-label="تنزيل الصوت إلى الجهاز" title="تنزيل الصوت إلى جهازك"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 18v2h14v-2"/></svg><span>تنزيل</span></button></div></div>`;
+      </div><div class="hck-voice-bottom"><div class="hck-voice-status" role="status">اضغط للتشغيل</div><button type="button" class="hck-voice-download" aria-label="تنزيل الصوت إلى الجهاز" title="تنزيل الصوت إلى جهازك"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 18v2h14v-2"/></svg><span>تنزيل</span></button></div>${transcriptMarkup(m)}</div>`;
   }
   function syncVoice() {
     const body = el('hck-body'); if (!body) return;
@@ -583,6 +611,8 @@
     card.addEventListener('pointerdown', event => event.stopPropagation());
     card.addEventListener('click', event => event.stopPropagation());
     card.addEventListener('contextmenu', event => event.stopPropagation());
+    card.querySelector('.hck-transcript-action')?.addEventListener('click', () => { void transcribeVoice(message); });
+    card.querySelector('.hck-transcript-text')?.addEventListener('click', () => { void copyTranscript(message); });
     card.querySelector('.hck-voice-play').addEventListener('click', () => { void toggleVoice(message); });
     card.querySelector('.hck-voice-download').addEventListener('click', () => { void downloadVoice(message); });
     card.querySelector('.hck-voice-mute').addEventListener('click', () => {

@@ -1259,11 +1259,11 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const isDirect=chatKind(jid)==='direct';let archiveWarning='',archiveHasMore=false;
     if(!since) {
       const combined=new Map();
-      if(isDirect && privateChatArchive && archiveOwner(uid,req)) {
+      if(privateChatArchive && archiveOwner(uid,req)) {
         const archive=await privateChatArchive.read(sourceNumberId,jid);archiveWarning=archive.warning;
         for(const record of archive.records)if(record?.message?.id){const m=record.message;let time='';try{time=new Date(Number(m.ts)).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,time});}
       }
-      for(const message of messages)combined.set(String(message.id),message);
+      for(const message of messages){const old=combined.get(String(message.id));combined.set(String(message.id),old?.transcript&&!message.transcript?{...message,transcript:old.transcript,transcriptAt:old.transcriptAt}:message);}
       const all=[...combined.values()].sort((a,b)=>((Number(a.ts)||0)-(Number(b.ts)||0))||String(a.id).localeCompare(String(b.id)));
       const before=String(req.query?.beforeId||'');let end=before?all.findIndex(x=>String(x.id)===before):all.length;
       if(end<0)throw Error('تعذر تحديد موضع الرسائل القديمة؛ أعد فتح المحادثة');
@@ -1920,7 +1920,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const context=chatContext(uid,requestedSourceNumberId,false),sourceNumberId=context.numberId;
     let entry=CL().getMessage(uid,jid,id,{sourceNumberId});
     const rawNode=entry?.raw?.message ? CL().classifyMessage(entry.raw.message)?.node : null;
-    if((!entry||!rawNode?.mediaKey) && privateChatArchive && chatKind(jid)==='direct' && archiveOwner(uid,req)) {
+    if((!entry||!rawNode?.mediaKey) && privateChatArchive && archiveOwner(uid,req)) {
       const archived=await privateChatArchive.read(sourceNumberId,jid);
       const record=archived.records.find(x=>String(x?.message?.id)===String(id));
       const ref=record?safeArchiveMedia(record.media,jid,id):null;
@@ -1938,6 +1938,48 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if(!buffer?.length)return {error:'تعذّر جلب الوسائط من واتساب — قد تكون انتهت أو لم تُنزَّل بعد',entry};
     return {buffer,entry};
   }
+
+  // Local UI transcription: the only network recipient of audio is FreeTTS;
+  // it never invokes a WhatsApp send, edit, react, or read-receipt operation.
+  const transcriptJobs=new Set();
+  app.post('/api/wa/chat/transcript',parseJson,archiveGuard(async(uid,req)=>{
+    const jid=chatJidOf(req.body?.jid),id=String(req.body?.id||'').trim();
+    if(!id||id.length>256)throw Error('معرّف الرسالة غير صالح');
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
+    if(!privateChatArchive.status().enabled)throw Error('فعّل أرشفة الشات أولاً لحفظ النص في GitHub');
+    const key=JSON.stringify([uid,sourceNumberId,jid,id]);
+    if(transcriptJobs.has(key))throw Error('يجري تحويل هذه الرسالة بالفعل');
+    if(transcriptJobs.size>=2)throw Error('خدمة التحويل مشغولة؛ حاول لاحقاً');
+    transcriptJobs.add(key);
+    try{
+      const archived=await privateChatArchive.read(sourceNumberId,jid);
+      if(archived.warning)throw Error('تعذر قراءة الأرشيف؛ حاول لاحقاً');
+      const saved=archived.records.find(r=>String(r?.message?.id)===id)?.message;
+      const live=CL().getMessage(uid,jid,id,{sourceNumberId});
+      const entry=live||saved;
+      if(!entry||!['audio','ptt'].includes(entry.type)||entry.viewOnce||entry.revoked)throw Error('الرسالة الصوتية غير متاحة للتحويل');
+      let text=String(saved?.transcript||live?.transcript||'').trim();
+      if(!text){
+        const bytes=Number(entry.fileLength),seconds=Number(entry.seconds);
+        if(!Number.isFinite(bytes)||bytes<=0||bytes>15*1024*1024)throw Error('يجب أن يكون حجم الصوت معروفاً ولا يتجاوز 15 ميغابايت');
+        if(Number.isFinite(seconds)&&seconds>280)throw Error('الحد الأقصى حالياً 4 دقائق و40 ثانية للصوت الواحد');
+        const out=await fetchChatMedia(uid,jid,id,sourceNumberId,req);
+        if(out.error)throw Error(out.error);
+        if(out.buffer.length>15*1024*1024)throw Error('حجم الصوت يتجاوز 15 ميغابايت');
+        if(out.entry?.viewOnce||out.entry?.revoked||!['audio','ptt'].includes(out.entry?.type))throw Error('الرسالة غير متاحة للتحويل');
+        const {speechToText}=await import('./services/media/freetts-stt-client.mjs');
+        const result=await speechToText(out.buffer,{mimetype:out.entry.mimetype||'audio/ogg'});
+        if(!result.ok)throw Error(result.error||'تعذر تحويل الصوت');
+        text=result.text;if(text.length>40000)throw Error('النص الناتج طويل جداً');
+      }
+      chatContext(uid,sourceNumberId,false);
+      await privateChatArchive.setTranscript(sourceNumberId,jid,id,text);
+      CL().setTranscript?.(uid,jid,id,text,{sourceNumberId});
+      let savedToGithub=false;
+      try{await privateChatArchive.runSync();savedToGithub=!privateChatArchive.isPending(sourceNumberId,jid)}catch{}
+      return {text,savedToGithub,warning:savedToGithub?'':'النص محفوظ محلياً فقط ولم يتأكد رفعه إلى GitHub؛ اضغط إعادة الحفظ.'};
+    } finally {transcriptJobs.delete(key)}
+  }));
 
   app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
@@ -4542,6 +4584,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=editor15"></script>
+<script defer src="/group-chat-web.js?v=transcript1"></script>
 </body>
 </html>`;
