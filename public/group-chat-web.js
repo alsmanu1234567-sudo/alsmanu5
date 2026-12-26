@@ -10,7 +10,7 @@
   const CHAT_AVATAR_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3-6 7-6s6.5 2 7 6"/></svg>';
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tokenOf = () => {
-    try { return new URLSearchParams(location.search).get('token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
+    try { return new URLSearchParams(location.search).get('token') || sessionStorage.getItem('fw_token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
     catch { return window.TOKEN || ''; }
   };
   const nowTime = () => { try { return new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
@@ -123,6 +123,7 @@
   /* وسائط */
   .hck-media{display:block;max-width:min(330px,72vw);max-height:330px;margin-top:7px;border-radius:10px;
     border:1px solid #ff203833;object-fit:cover;background:#000;cursor:zoom-in}
+  .hck-media.sticker{width:min(160px,42vw);height:auto;max-height:160px;object-fit:contain;border:0;background:transparent}
   .hck-media.audio{width:min(290px,68vw);height:38px;cursor:default}
   .hck-file{display:flex;align-items:center;gap:9px;min-width:min(250px,62vw);margin-top:7px;padding:10px;border-radius:10px;
     background:#00000066;border:1px solid #ff203830}
@@ -133,13 +134,15 @@
   .hck-dl:disabled{opacity:.5;cursor:wait}
 
   /* الإدخال */
-  .hck-foot{flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
+  .hck-foot{position:relative;flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
     backdrop-filter:blur(6px)}
   .hck-reply{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:7px 9px;border-radius:8px;
     border-right:2px solid var(--acid);background:#0b1a08;color:#c9d8c9;font-size:11px}
   .hck-reply.on{display:flex}.hck-reply span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .hck-reply button{width:26px;height:26px;border:0;border-radius:6px;background:#ffffff12;color:#eee;cursor:pointer}
   .hck-row{display:flex;align-items:flex-end;gap:7px}
+  .hck-attach{box-sizing:border-box;position:absolute;bottom:100%;right:10px;width:min(310px,calc(100vw - 24px));padding:8px;display:grid;gap:4px;background:var(--card,#251e21);border:1px solid var(--line,#78675a);border-radius:17px;box-shadow:0 12px 36px #0009;z-index:20}.hck-attach[hidden]{display:none}.hck-attach button{display:flex;align-items:center;gap:10px;width:100%;padding:10px;border:0;border-radius:11px;color:var(--txt,#fff);background:transparent;text-align:right;font:inherit;cursor:pointer}.hck-attach button:hover,.hck-attach button:focus-visible{background:var(--card2,#443b38)}.hck-attach button span{width:31px;height:31px;display:grid;place-items:center;border-radius:10px;background:var(--card2,#443b38);color:var(--acc,#efd090);font-weight:800}.hck-attach button b{font-size:13px}.hck-attach button small{display:block;color:var(--mut,#bbb);font-size:10px}.hck-sticker-sound{display:block;margin:7px 0 0;border:1px solid var(--line,#78675a);border-radius:10px;background:var(--card2,#443b38);color:var(--txt,#fff);padding:7px 10px;font:inherit;cursor:pointer}
+
   .hck-in{flex:1;min-width:0;min-height:44px;max-height:120px;resize:none;padding:11px 12px;border-radius:10px;font:inherit;
     font-size:14px;line-height:1.45;outline:none;border:1px solid #ff20383d;background:#070509;color:#f6efec}
   .hck-in:focus{border-color:#ff2038b3;box-shadow:0 0 0 3px #ff20381f}
@@ -435,7 +438,7 @@
     if (!m.hasMedia && !m.thumb && m.type !== 'document') return '';
     if (isAudio(m)) return voiceMarkup(m);
     const src = mediaUrl(m);
-    if (isImage(m)) return `<img class="hck-media" data-media="1" data-kind="img" loading="lazy" src="${esc(src)}" alt="صورة" onerror="this.style.opacity=.35">`;
+    if (isImage(m)) return `<img class="hck-media${m.type === 'sticker' ? ' sticker' : ''}" data-media="1" data-kind="img" loading="lazy" src="${esc(src)}" alt="${m.type === 'sticker' ? 'ملصق' : 'صورة'}" onerror="this.style.opacity=.35">${m.type === 'sticker' && m.hasStickerSound ? `<button type="button" class="hck-sticker-sound" data-sticker-sound="${esc(m.id)}" aria-label="تشغيل صوت الملصق">🔊 تشغيل الصوت</button>` : ''}`;
     if (isVideo(m)) return `<video controls preload="metadata" class="hck-media" data-media="1" data-kind="video" src="${esc(src)}"></video>`;
     return `<div class="hck-file"><span>📄</span><div class="fi"><b>${esc(m.fileName || 'ملف مرفق')}</b><span>${esc(m.mimetype || 'ملف')}</span></div><button class="hck-dl" data-dl="${esc(m.id)}">تيليجرام</button></div>`;
   }
@@ -791,6 +794,18 @@
     }
   }
 
+  let stickerSoundPlayer=null,stickerSoundKey='';
+  function stopStickerSound(){if(stickerSoundPlayer){try{stickerSoundPlayer.pause();stickerSoundPlayer.removeAttribute('src');stickerSoundPlayer.load()}catch{}}stickerSoundPlayer=null;stickerSoundKey='';}
+  async function playStickerSound(message,button){
+    if(stickerSoundPlayer && stickerSoundKey===message.id && !stickerSoundPlayer.paused){stopStickerSound();button.textContent='🔊 تشغيل الصوت';return;}
+    stopStickerSound();
+    const query=new URLSearchParams({jid:state.jid,id:message.id,sourceNumberId:state.sourceNumberId});if(tokenOf())query.set('token',tokenOf());
+    const path='/api/wa/chat/sticker-audio?'+query;const url=typeof window.BOT_API_URL==='function'?window.BOT_API_URL(path):path;
+    const audio=new Audio(url);stickerSoundPlayer=audio;stickerSoundKey=message.id;button.textContent='⏸ إيقاف الصوت';
+    audio.onended=()=>{if(stickerSoundPlayer===audio){stopStickerSound();if(button.isConnected)button.textContent='🔊 تشغيل الصوت'}};
+    audio.onerror=()=>{if(stickerSoundPlayer===audio){stopStickerSound();if(button.isConnected)button.textContent='🔊 تشغيل الصوت';setNote('الصوت لم يعد متاحاً محلياً','warn')}};
+    try{await audio.play()}catch{stopStickerSound();button.textContent='🔊 تشغيل الصوت';setNote('تعذّر تشغيل صوت الملصق','warn')}
+  }
   function wireMessage(node, message) {
     longPress(node, message);
     wireVoice(node, message);
@@ -831,6 +846,7 @@
       event.stopPropagation();
       openLightbox(media.getAttribute('src'), media.dataset.kind);
     }));
+    node.querySelectorAll('[data-sticker-sound]').forEach(button=>button.addEventListener('click',event=>{event.stopPropagation();void playStickerSound(message,button)}));
     node.querySelectorAll('[data-dl]').forEach((button) => button.addEventListener('click', (event) => {
       event.stopPropagation();
       sendToTelegram(button, message.id);
@@ -1636,7 +1652,7 @@
     };
     (current || []).forEach(put);
     (incoming || []).forEach(put);
-    return [...map.values()].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+    return [...map.values()].sort((a,b)=>(Number(a.ts||0)-Number(b.ts||0))||String(a.id).localeCompare(String(b.id)));
   }
 
   /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
@@ -1646,7 +1662,7 @@
     const btn=el('hck-older');if(btn)btn.disabled=true;
     const oldHeight=body?.scrollHeight||0,oldTop=body?.scrollTop||0;
     try{
-      const query=new URLSearchParams({jid:state.jid,limit:'150',beforeId:String(first.id)});
+      const query=new URLSearchParams({jid:state.jid,limit:'50',beforeId:String(first.id)});
       if(tokenOf())query.set('token',tokenOf());
       const out=await api('/api/wa/chat/messages?'+query.toString());
       if(epoch!==state.scopeEpoch)return;
@@ -1666,7 +1682,7 @@
       if (body) body.innerHTML = '<div class="hck-empty"><b>// INITIALIZING</b>جارٍ تحميل سجل المجموعة…</div>';
     }
     try {
-      const query = new URLSearchParams({ jid: state.jid, limit: '150' });
+      const query = new URLSearchParams({ jid: state.jid, limit: '50' });
       if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
       if (tokenOf()) query.set('token', tokenOf());
       const out = await api('/api/wa/chat/messages?' + query.toString());
@@ -1831,10 +1847,23 @@
       return true;
     } catch (error) { if(epoch===state.scopeEpoch){setNote('❌ ' + error.message, 'err');toast(error.message);} return false; }
   }
-  async function uploadFile(file) {
-    if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return; }
-    await uploadBlob(file, kindOfFile(file), file.name || 'ملف');
+  async function uploadFile(file,kindOverride='') {
+    if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return false; }
+    return uploadBlob(file, kindOverride || kindOfFile(file), file.name || 'ملف');
   }
+  async function uploadSoundSticker(file){
+    if(file.size>16*1024*1024){toast('الفيديو أكبر من 16 ميجابايت');return;}
+    const epoch=state.scopeEpoch,source=state.sourceNumberId,replyId=state.reply?.id||'';
+    const query=new URLSearchParams({jid:state.jid,sourceNumberId:source,replyTo:replyId});
+    try{
+      setNote('⏳ جارٍ تحويل وإرسال الملصق بالصوت…','warn');
+      const r=await fetch('/api/wa/chat/send-sound-sticker?'+query,{method:'POST',headers:{'x-webapp-token':tokenOf(),'content-type':file.type||'application/octet-stream'},body:file});
+      const out=await r.json().catch(()=>({}));if(epoch!==state.scopeEpoch)return;
+      if(!r.ok||out.error)throw Error(out.error||'تعذّر إرسال الملصق');
+      if(replyId&&state.reply?.id===replyId)setReply(null);setNote('🟢 أُرسل الملصق بالصوت','ok');setTimeout(()=>catchUp(),700);
+    }catch(error){if(epoch===state.scopeEpoch){setNote('❌ '+error.message,'err');toast(error.message)}}
+  }
+
   const voiceChoices = [
     ['natural', '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/>', 'الطبيعي', 'صوتك الأصلي'],
     ['hacker', '<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>', 'هاكر', 'عميق وإلكتروني'],
@@ -2140,8 +2169,14 @@
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
         <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
-        <div class="hck-row">
-          <button class="hck-ico" id="hck-pic" title="صورة/فيديو/ملف">📎</button>
+        <div class="hck-attach" id="hck-attach" hidden role="group" aria-label="اختيار المرفقات">
+          <button type="button" data-attach="image"><span>▧</span><b>صورة</b></button>
+          <button type="button" data-attach="album"><span>▦</span><div><b>ألبوم صور</b><small>تُرسل الصور واحدة تلو الأخرى</small></div></button>
+          <button type="button" data-attach="video"><span>▷</span><b>فيديو</b></button>
+          <button type="button" data-attach="sound-sticker"><span>♫</span><div><b>ملصق بصوت</b><small>اختر فيديو فيه صوت، أول 5 ثوانٍ</small></div></button>
+          <button type="button" data-attach="document"><span>▤</span><b>ملف</b></button>
+        </div><div class="hck-row">
+          <button class="hck-ico" id="hck-pic" title="المرفقات" aria-label="المرفقات" aria-expanded="false">📎</button>
           <button class="hck-ico" id="hck-mic" title="رسالة صوتية" aria-label="فتح استوديو الصوت" aria-expanded="false">🎤</button>
           <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
           <button class="hck-send" id="hck-send">إرسال</button>
@@ -2151,6 +2186,7 @@
       </footer>
     </div>`;
     document.body.appendChild(bg);
+    el('hck-body').addEventListener('scroll', event => {const body=event.currentTarget;if(body.scrollTop<=60 && body.scrollHeight>body.clientHeight+8 && state.archiveHasMore && !state.archiveLoadingOlder)void loadOlder();},{passive:true});
     el('hck-close').onclick = close;
     // [CHAT-OPTIONS v8.62.0] أزرار الترويسة — ربط مباشر + مستمع على الحاوية
     // حتى لو أُعيد بناء الترويسة أو أُضيف الزر بعد البناء.
@@ -2173,11 +2209,19 @@
     el('hck-test').onclick = () => selftest(true);
     el('hck-replycancel').onclick = () => setReply(null);
     el('hck-send').onclick = send;
-    el('hck-pic').onclick = () => el('hck-file')?.click?.();
-    el('hck-file').onchange = (event) => {
-      const file = event.target.files && event.target.files[0];
-      event.target.value = '';
-      if (file) uploadFile(file);
+    let attachmentKind='document';
+    el('hck-pic').onclick = () => {const menu=el('hck-attach');menu.hidden=!menu.hidden;el('hck-pic').setAttribute('aria-expanded',String(!menu.hidden));};
+    el('hck-attach').querySelectorAll('[data-attach]').forEach(button=>button.addEventListener('click',()=>{
+      attachmentKind=button.dataset.attach;const input=el('hck-file');
+      input.accept=attachmentKind==='image'||attachmentKind==='album'?'image/*':attachmentKind==='video'||attachmentKind==='sound-sticker'?'video/*':'*/*';input.multiple=attachmentKind==='album';
+      el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');input.click();
+    }));
+    el('hck-file').onchange = async (event) => {
+      const files=Array.from(event.target.files||[]);event.target.value='';
+      if(attachmentKind==='sound-sticker'){if(files[0])await uploadSoundSticker(files[0]);return;}
+      if(files.length>10){toast('اختر حتى 10 صور في المرة الواحدة');return;}
+      const epoch=state.scopeEpoch;
+      for(let i=0;i<files.length;i++){if(epoch!==state.scopeEpoch || !(await uploadFile(files[i],attachmentKind==='document'?'document':'')))break;if(i<files.length-1)await new Promise(resolve=>setTimeout(resolve,800));}
     };
     el('hck-mic').onclick = openVoiceDraft;
     wireCurtain();
@@ -2259,7 +2303,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    discardVoiceDraft();stopVoice();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    discardVoiceDraft();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2301,7 +2345,7 @@
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
     discardVoiceDraft();
-    stopVoice();
+    stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
     closeStream(true);

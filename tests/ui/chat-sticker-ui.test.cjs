@@ -1,0 +1,16 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+test('small stickers, attachment choices, scoped sound sticker upload, playback and scroll for older messages',async()=>{
+ const dom=new JSDOM('<!doctype html><body></body>',{url:'https://site.example/',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window,calls=[];w.sessionStorage.setItem('fw_token','device-token');w.BOT_API_URL=url=>url;w.EventSource=function(){this.close=()=>{}};
+ const played=[];w.Audio=function(url){this.url=url;this.paused=true;this.play=()=>{this.paused=false;played.push(url);return Promise.resolve()};this.pause=()=>{this.paused=true};this.removeAttribute=()=>{};this.load=()=>{}};
+ const first=Array.from({length:50},(_,i)=>({id:'m'+String(i+10).padStart(2,'0'),jid:'123@s.whatsapp.net',type:i===49?'sticker':'text',hasMedia:i===49,hasStickerSound:i===49,fromMe:true,text:i===49?'':'msg',ts:1700000000000+i}));
+ w.fetch=async(url,opts={})=>{const u=String(url);calls.push({url:u,opts});if(u.includes('/wait?'))throw Error('mock');if(u.includes('send-sound-sticker'))return {ok:true,json:async()=>({sent:true,id:'new'})};if(u.includes('/messages?'))return {ok:true,json:async()=>u.includes('beforeId=')?{messages:Array.from({length:10},(_,i)=>({id:'m'+String(i).padStart(2,'0'),type:'text',text:'old',ts:1699999999000+i})),archiveHasMore:false,group:{connected:true}}:{messages:first,archiveHasMore:true,group:{connected:true}}};return {ok:true,json:async()=>({messages:[],numbers:[]})}};
+ try{
+  w.eval(fs.readFileSync(path.join(process.env.UI_ROOT||path.join(__dirname,'../../public'),'group-chat-web.js'),'utf8'));w.ChatUI.open({jid:'123@s.whatsapp.net',sourceNumberId:'n1'});await wait(40);const d=w.document;
+  assert.ok(calls.some(x=>x.url.includes('limit=50')));assert.ok(d.querySelector('.hck-media.sticker'));assert.match(d.querySelector('style').textContent,/\.hck-media\.sticker\{width:min\(160px/);
+  d.querySelector('[data-sticker-sound]').click();await wait(5);assert.equal(played.length,1);assert.match(played[0],/sourceNumberId=n1/);assert.match(played[0],/token=device-token/);
+  const body=d.querySelector('#hck-body');Object.defineProperties(body,{scrollHeight:{configurable:true,value:1000},clientHeight:{configurable:true,value:300}});body.scrollTop=0;body.dispatchEvent(new w.Event('scroll'));await wait(40);assert.ok(calls.some(x=>x.url.includes('beforeId=m10')&&x.url.includes('limit=50')));assert.equal(d.querySelectorAll('.hck-msg').length,60);
+  d.querySelector('#hck-pic').click();assert.equal(d.querySelector('#hck-attach').hidden,false);assert.equal(d.querySelectorAll('[data-attach]').length,5);d.querySelector('[data-attach="sound-sticker"]').click();const input=d.querySelector('#hck-file');assert.equal(input.accept,'video/*');
+  const video=new w.File(['video'],'clip.mp4',{type:'video/mp4'});Object.defineProperty(input,'files',{configurable:true,value:[video]});input.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(30);const request=calls.find(x=>x.url.includes('send-sound-sticker'));assert.ok(request);assert.match(request.url,/sourceNumberId=n1/);assert.equal(request.opts.headers['x-webapp-token'],'device-token');
+ }finally{w.ChatUI.close();w.close()}
+});

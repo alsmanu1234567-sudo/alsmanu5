@@ -229,9 +229,9 @@ export async function sendDirectText({ uid, jid, text, quoted = null, sock = nul
 }
 
 function mediaPayload({ buffer, kind = "image", caption = "", fileName = "", mime = "" }) {
-  const isVoice = kind === "ptt" || kind === "voice" || String(mime).startsWith("audio/");
-  const isVideo = kind === "video" || String(mime).startsWith("video/");
-  const isImage = kind === "image" || String(mime).startsWith("image/");
+  const isVoice = kind !== "document" && (kind === "ptt" || kind === "voice" || String(mime).startsWith("audio/"));
+  const isVideo = kind !== "document" && (kind === "video" || String(mime).startsWith("video/"));
+  const isImage = kind !== "document" && (kind === "image" || String(mime).startsWith("image/"));
   if (isVoice) return { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: true, caption: caption || undefined };
   if (isVideo) return { video: buffer, mimetype: mime || "video/mp4", caption: caption || undefined };
   if (isImage) return { image: buffer, mimetype: mime || "image/jpeg", caption: caption || undefined };

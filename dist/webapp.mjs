@@ -116,7 +116,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { privateChatArchive, privatePushNotifications, chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
+export function registerWebApp(app, { privateChatArchive, privatePushNotifications, chatAudioSticker, chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
   const replyUploadCache=createReplyUploadCache();
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
@@ -1169,6 +1169,10 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   };
   const sameLiveUid = makeSameBucket(_liveCanonUid, _liveOwnerIds());
   const liveHub = createLiveHub({ max: 1200, ttlMs: 10 * 60 * 1000 });
+  const addStickerSound=(uid,source,jid,message)=>{
+    if(!message || message.type!=='sticker')return message;
+    try{return {...message,hasStickerSound:Boolean(ChatMedia.getChatMedia(uid,source,jid,String(message.id)+':sound'))};}catch{return message;}
+  };
   let _liveAttached = false;
   const liveAttach = () => {
     if (_liveAttached) return;
@@ -1181,7 +1185,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
           // [CHAT-INTERACT v8.59.0] تحديث رسالة قائمة (تفاعل/حذف-لدي) يجب أن
           // يصل فوراً للواجهة بدل انتظار التحميل الكامل.
           const kind = payload.entry?.updated ? "update" : "message";
-          liveHub.push({ kind, uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), message: payload.entry });
+          liveHub.push({ kind, uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), message: addStickerSound(payload.uid,payload.sourceNumberId,canonChatJid(payload.jid),payload.entry) });
           if (privatePushNotifications) void privatePushNotifications.handleEntry(payload).catch(()=>{});
         } catch { }
       });
@@ -1233,11 +1237,14 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const sourceNumberId=context.numberId, scope={sourceNumberId};
     const limit=Math.min(150,Math.max(10,Number(req.query?.limit)||80)),since=Number(req.query?.since)||0;
     const info=CL().groupInfo(uid,jid,scope);
-    let messages=CL().listMessages(uid,jid,since>0?Math.min(150,Math.max(limit,60)):limit,scope);
+    let messages=CL().listMessages(uid,jid,since>0?Math.min(150,Math.max(limit,60)):Math.max(limit,CL().CHAT_LOG_LIMITS?.perChat||60),scope);
     const isDirect=chatKind(jid)==='direct';let archiveWarning='',archiveHasMore=false;
-    if(isDirect && !since && privateChatArchive && archiveOwner(uid,req)) {
-      const archive=await privateChatArchive.read(sourceNumberId,jid);archiveWarning=archive.warning;
-      const combined=new Map();for(const record of archive.records)if(record?.message?.id){const m=record.message;let time='';try{time=new Date(Number(m.ts)).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,time});}
+    if(!since) {
+      const combined=new Map();
+      if(isDirect && privateChatArchive && archiveOwner(uid,req)) {
+        const archive=await privateChatArchive.read(sourceNumberId,jid);archiveWarning=archive.warning;
+        for(const record of archive.records)if(record?.message?.id){const m=record.message;let time='';try{time=new Date(Number(m.ts)).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,time});}
+      }
       for(const message of messages)combined.set(String(message.id),message);
       const all=[...combined.values()].sort((a,b)=>((Number(a.ts)||0)-(Number(b.ts)||0))||String(a.id).localeCompare(String(b.id)));
       const before=String(req.query?.beforeId||'');let end=before?all.findIndex(x=>String(x.id)===before):all.length;
@@ -1245,6 +1252,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       const start=Math.max(0,end-limit);messages=all.slice(start,end);archiveHasMore=start>0;
     }
     if(since>0)messages=messages.filter(m=>Number(m.ts||0)>since);
+    messages=messages.map(m=>addStickerSound(uid,sourceNumberId,jid,m));
     const directNumber=isDirect&&!Contacts.isLidJid(jid)?Contacts.numberFromJid(jid):null;
     const contact=isDirect?Contacts.getContact(uid,jid,scope):null;
     const lastEntry=isDirect?(CL().listMessages(uid,jid,60,scope).reverse().find(m=>!m.fromMe && m.name)||null):null;
@@ -1756,6 +1764,45 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     res.end(result);
   }));
 
+  // Admit only one upload before buffering, not just one FFmpeg job: this keeps
+  // concurrent 16 MB request bodies from accumulating on small servers.
+  let stickerUploadActive=false;
+  app.post('/api/wa/chat/send-sound-sticker', (req,res,next)=>{
+    const uid=authUid(req);if(!uid)return res.status(401).json({error:'غير مصرح'});
+    try {
+      if(!isChatJid(canonChatJid(req.query?.jid)))throw Error('المحادثة غير صالحة');
+      chatContext(uid,req.query?.sourceNumberId,true);
+      if(Number(req.headers['content-length'])>16*1024*1024)return res.status(413).json({error:'الفيديو أكبر من 16 ميجابايت'});
+      if(stickerUploadActive)return res.status(429).json({error:'يوجد ملصق قيد الرفع أو التحويل؛ انتظر قليلاً'});
+      stickerUploadActive=true;let released=false;
+      const release=()=>{if(!released){released=true;stickerUploadActive=false}};
+      res.once('finish',release);res.once('close',release);req.once('aborted',release);
+      next();
+    } catch(e){res.status(e.status||400).json({error:e.message});}
+  },expressRaw,guard(async(uid,req)=>{
+    if(!chatAudioSticker)throw Error('خدمة الملصقات غير جاهزة؛ أعد تشغيل البوت');
+    const jid=canonChatJid(req.query?.jid),ctx=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.query?.sourceNumberId):chatContext(uid,req.query?.sourceNumberId,true);
+    const scope={sourceNumberId:ctx.numberId},replyId=String(req.query?.replyTo||'').trim();
+    const quoted=replyId?CL().getMessage(uid,jid,replyId,scope):null;
+    if(replyId&&!quoted)throw Error('الرسالة المقتبسة غير موجودة ضمن هذا الرقم');
+    const result=await chatAudioSticker({buffer:req.body,sock:ctx.socket,jid,replyToKey:quoted?.raw?.key||null,ensureSocket:async()=>{
+      if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر أثناء التحويل');
+      if(chatKind(jid)==='group')await chatGroupSocket(uid,jid,ctx.numberId);
+    }});
+    ChatMedia.putChatMedia(uid,ctx.numberId,jid,result.id,result.sticker);
+    ChatMedia.putChatMedia(uid,ctx.numberId,jid,result.id+':sound',result.audio);
+    CL().recordMessage(uid,jid,{key:{id:result.id,remoteJid:jid,fromMe:true},status:1,message:{stickerMessage:{mimetype:'image/webp',fileLength:result.sticker.length,isAnimated:true}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});
+    return {sent:true,id:result.id};
+  }));
+  app.get('/api/wa/chat/sticker-audio',guard(async(uid,req,res)=>{
+    const jid=canonChatJid(req.query?.jid);if(!isChatJid(jid))throw Error('المحادثة غير صالحة');
+    const ctx=chatContext(uid,req.query?.sourceNumberId,false),id=String(req.query?.id||'');
+    const entry=CL().getMessage(uid,jid,id,{sourceNumberId:ctx.numberId});
+    if(!entry||entry.type!=='sticker')throw Error('الملصق غير موجود');
+    const audio=ChatMedia.getChatMedia(uid,ctx.numberId,jid,id+':sound');if(!audio)throw Error('الصوت لم يعد متاحاً محلياً');
+    res.setHeader('Content-Type','audio/ogg; codecs=opus');res.setHeader('Cache-Control','no-store');res.end(audio);
+  }));
+
   // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
   app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
@@ -1788,9 +1835,9 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
     const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
     const mime = String(req.headers["x-mime"] || "").trim();
-    const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
-    const isVideo = kind === "video" || mime.startsWith("video/");
-    const isImage = kind === "image" || mime.startsWith("image/");
+    const isVoice = kind !== "document" && (kind === "ptt" || kind === "voice" || mime.startsWith("audio/"));
+    const isVideo = kind !== "document" && (kind === "video" || mime.startsWith("video/"));
+    const isImage = kind !== "document" && (kind === "image" || mime.startsWith("image/"));
     const isDocument = kind === "document" || (!isVoice && !isVideo && !isImage);
     const actualKind = isVoice ? (kind === "ptt" ? "ptt" : "audio") : isVideo ? "video" : isDocument ? "document" : "image";
     const payload = isVoice
@@ -4437,6 +4484,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=chatlive2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=voice14"></script>
+<script defer src="/group-chat-web.js?v=stickers50"></script>
 </body>
 </html>`;
