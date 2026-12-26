@@ -262,6 +262,27 @@
     background:#00000055;color:#b9a98f;font-size:11.5px;line-height:1.6;text-decoration:line-through;white-space:pre-wrap}
   .hck-orig span{display:block;margin-bottom:3px;font-family:ui-monospace,monospace;font-size:9px;
     letter-spacing:.5px;color:#ffd166;text-decoration:none}
+
+  .hck-typing-tray{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:3px 14px 8px;max-height:108px;overflow:auto;direction:rtl}
+  .hck-typing-tray[hidden]{display:none}
+  .hck-typing-person{display:flex;align-items:center;gap:7px;max-width:100%;font-size:11px;color:var(--mut,#b9c9bb)}
+  .hck-typing-avatar{width:32px;height:32px;flex:none;overflow:hidden;border-radius:50%;display:grid;place-items:center;background:var(--card2,#183128);color:var(--acc,#8bff3d);border:1px solid var(--line,#3c5e50)}
+  .hck-typing-avatar svg{width:20px;height:20px}.hck-typing-avatar img{grid-area:1/1;width:100%;height:100%;object-fit:cover}.hck-typing-avatar span{grid-area:1/1}
+  .hck-typing-bubble{height:30px;display:flex;align-items:center;gap:4px;padding:0 11px;border-radius:16px 16px 4px 16px;background:var(--card2,#24352e)}
+  .hck-typing-bubble i{width:6px;height:6px;border-radius:50%;background:var(--acc,#8bff3d);animation:hck-dot 1.15s ease-in-out infinite}.hck-typing-bubble i:nth-child(2){animation-delay:.15s}.hck-typing-bubble i:nth-child(3){animation-delay:.3s}
+  @keyframes hck-dot{0%,60%,100%{opacity:.35;transform:translateY(0)}30%{opacity:1;transform:translateY(-4px)}}
+  @media(prefers-reduced-motion:reduce){.hck-typing-bubble i{animation:none;opacity:.8}}
+  html #hck-member.hm-contact-overlay{background:#000a;backdrop-filter:blur(6px)}
+  html #hck-member.hm-contact-overlay::before,html #hck-member.hm-contact-overlay::after{display:none}
+  .hm-contact-shell{position:relative;z-index:2;display:flex;flex-direction:column;justify-content:center;max-width:470px;margin:auto;height:100%;padding:16px;box-sizing:border-box}
+  .hm-contact-card{max-height:90vh;overflow:auto;border:1px solid var(--line,#47665b);border-radius:20px;background:var(--card,#172e27);padding:18px;color:var(--txt,#f3fff7);box-shadow:0 24px 70px #0009}
+  .hm-contact-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}.hm-contact-head h3{margin:0;font-size:19px}
+  .hm-contact-person{display:flex;align-items:center;gap:12px;margin-bottom:14px}.hm-contact-face{width:64px;height:64px;border-radius:15px;overflow:hidden;display:grid;place-items:center;background:var(--card2,#28453a);flex:none}.hm-contact-face svg{width:30px;height:30px}.hm-contact-face img{grid-area:1/1;width:100%;height:100%;object-fit:cover}.hm-contact-face span{grid-area:1/1;font-size:26px}
+  .hm-contact-person strong,.hm-contact-person small{display:block;overflow-wrap:anywhere}.hm-contact-person small{color:var(--mut,#bed5c8);margin-top:4px}.hm-contact-label{display:block;font-size:13px;margin-bottom:7px}
+  .hm-contact-input{box-sizing:border-box;width:100%;padding:11px;border-radius:10px;border:1px solid var(--line,#47665b);color:var(--txt,#fff);background:var(--card2,#28453a);font:inherit}
+  .hm-contact-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:13px}.hm-contact-actions button{min-height:46px;padding:8px;border-radius:10px;border:1px solid var(--line,#47665b);background:var(--card2,#28453a);color:var(--txt,#fff);font:inherit;font-weight:700;cursor:pointer}.hm-contact-actions .primary{background:var(--acc,#9edbb4);color:var(--accD,#102b1d)}.hm-contact-actions .danger{grid-column:1/-1;border-color:#eb737c;color:#ff9aa2}.hm-contact-status{min-height:1.5em;margin-top:8px;font-size:12px;overflow-wrap:anywhere}
+  @media(max-width:350px){.hm-contact-actions{grid-template-columns:1fr}.hm-contact-actions .danger{grid-column:auto}}
+
   .hck-edited{font-family:ui-monospace,monospace;font-size:9px;color:#ffd166;opacity:.9}
   .hm-input{width:100%;margin:6px 0 10px;padding:10px 12px;border-radius:8px;background:#0b0409;
     border:1px solid #ff203855;color:#f5e9ec;font-family:inherit;font-size:13px;direction:rtl}
@@ -381,6 +402,27 @@
     if (typingClearTimer) clearTimeout(typingClearTimer);
     if (typingList.length) typingClearTimer = setTimeout(() => { typingList = []; paintTyping(); }, 7000);
   }
+
+  function typingPicture(id){
+    const query=new URLSearchParams({jid:state.kind==='group'?state.jid:id,sourceNumberId:state.sourceNumberId});
+    const endpoint=state.kind==='group'?'/api/wa/chat/member/pic':'/api/wa/chats/pic';
+    if(state.kind==='group')query.set('id',id);if(tokenOf())query.set('token',tokenOf());
+    const path=endpoint+'?'+query;return typeof window.BOT_API_URL==='function'?window.BOT_API_URL(path):path;
+  }
+  function paintTypingTray(){
+    const tray=el('hck-typing-tray');if(!tray)return;
+    const rows=typingList.slice(0,3);tray.hidden=!rows.length;
+    tray.innerHTML=rows.map(row=>{
+      const id=state.kind==='direct'?state.jid:String(row.id||'');
+      const known=state.messages.find(m=>!m.fromMe&&(m.participant===id||m.senderKey===id));
+      const name=String(row.name||known?.name||(state.kind==='direct'?state.name:'عضو')||'عضو');
+      const safeName=/@(?:lid|s\.whatsapp\.net)$/i.test(name)?'عضو':name;
+      const valid=/^[A-Za-z0-9_.-]{1,100}@(s\.whatsapp\.net|lid)$/i.test(id);
+      return `<div class="hck-typing-person"><div class="hck-typing-avatar"><span aria-hidden="true">${CHAT_AVATAR_ICON}</span>${valid?`<img src="${esc(typingPicture(id))}" alt="">`:''}</div><span class="hck-typing-bubble" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(safeName)} ${row.recording?'يسجّل صوتاً':'يكتب الآن'}</span></div>`;
+    }).join('');
+    tray.querySelectorAll('img').forEach(img=>img.addEventListener('error',()=>img.remove()));
+  }
+
   function setContactPresence(row){
     if(state.kind!=='direct' || !row || Number(row.at||0)<Number(state.presence?.at||0))return;
     state.presence=row;paintTyping();
@@ -396,7 +438,7 @@
     try{const out=await api('/api/wa/chat/presence',{jid:state.jid});if(epoch===state.scopeEpoch && out.presence)setContactPresence(out.presence);}catch{}
   }
   function paintTyping() {
-    const sub=el('hck-sub');if(!sub)return;
+    paintTypingTray();const sub=el('hck-sub');if(!sub)return;
     if(!typingList.length){sub.textContent=state.kind==='direct'?presenceLabel():'محادثة جماعية';sub.classList.remove('typing');sub.classList.toggle('is-online',state.kind==='direct' && sub.textContent==='متصل الآن');return;}
     sub.classList.remove('is-online');
     if(state.kind==='direct')sub.textContent=typingList.some(row=>row.recording)?'يسجّل رسالة صوتية…':'يكتب الآن…';
@@ -1416,7 +1458,40 @@
     }
   }
 
+
   async function openMemberSheet(message) {
+    if(state.kind==='direct'){
+      if(window.ChatsUI?.openSettings)Promise.resolve(window.ChatsUI.openSettings(state.jid,state.sourceNumberId)).catch(e=>toast(e.message||'تعذر فتح الإعدادات'));
+      else toast('واجهة إعدادات الشخص غير متاحة');return;
+    }
+    if(!message)return;
+    if(message.fromMe){toast('هذه رسالتك — افتح بطاقة عضو آخر');return;}
+    const id=String(message.participant||message.author||message.senderKey||'').trim();
+    if(!/^[A-Za-z0-9_.-]{1,100}@(s\.whatsapp\.net|lid)$/i.test(id)){toast('لا يمكن تحديد صاحب الرسالة');return;}
+    const request=++state.memberRequest,epoch=state.scopeEpoch,source=state.sourceNumberId;
+    const active=()=>request===state.memberRequest&&epoch===state.scopeEpoch&&source===state.sourceNumberId;
+    const hinted=String(message.name||'').trim(),display=hinted&&!/@(?:lid|s\.whatsapp\.net)$/i.test(hinted)?hinted:'عضو';
+    let bg=el('hck-member');if(!bg){bg=document.createElement('div');bg.id='hck-member';document.body.appendChild(bg)}
+    bg.className='open hm-contact-overlay';bg.style.display='block';document.body.classList.add('hck-sheet-open');
+    const path=typingPicture(id);
+    bg.innerHTML=`<div class="hm-contact-shell"><section class="hm-contact-card" role="dialog" aria-modal="true" aria-labelledby="hm-contact-title"><div class="hm-contact-head"><h3 id="hm-contact-title">⚙ إعدادات الشخص</h3><button type="button" class="hm-x" id="hm-contact-close" aria-label="إغلاق">✕</button></div><div class="hm-contact-person"><div class="hm-contact-face"><span aria-hidden="true">${CHAT_AVATAR_ICON}</span><img src="${esc(path)}" alt=""></div><div><strong id="hm-contact-name">${esc(display)}</strong><small id="hm-contact-number">${esc(id.endsWith('@lid')?'الرقم غير متاح':'+'+id.split('@')[0])}</small><small id="hm-contact-about">جارٍ تحميل الملف…</small></div></div><label class="hm-contact-label" for="hm-contact-input">الاسم الذي تريده (يتقدّم على اسم واتساب)</label><input id="hm-contact-input" class="hm-contact-input" maxlength="60" placeholder="${esc(display)}"><div class="hm-contact-actions"><button type="button" class="primary" id="hm-contact-save">💾 حفظ الاسم</button><button type="button" id="hm-contact-open">💬 فتح المحادثة</button><button type="button" id="hm-contact-download">⬇ تنزيل البروفايل</button><button type="button" id="hm-contact-clear">✕ مسح الاسم المخصّص</button><button type="button" id="hm-contact-details">⚙ إجراءات المجموعة</button><button type="button" class="danger" id="hm-contact-hide">🗑 إخفاء من قائمة المحادثات</button></div><div id="hm-contact-status" class="hm-contact-status" role="status"></div></section></div>`;
+    let nameChanged=false;el('hm-contact-input').addEventListener('input',()=>{nameChanged=true});
+    const status=text=>{if(active()&&el('hm-contact-status'))el('hm-contact-status').textContent=text};
+    bg.querySelector('img')?.addEventListener('error',e=>e.currentTarget.remove());
+    el('hm-contact-close').onclick=closeMemberSheet;
+    bg.onclick=e=>{if(e.target===bg||e.target.classList.contains('hm-contact-shell'))closeMemberSheet()};
+    el('hm-contact-open').onclick=()=>{if(!active())return;closeMemberSheet();open({jid:id,name:el('hm-contact-name')?.textContent||display,sourceNumberId:source})};
+    el('hm-contact-details').onclick=()=>{if(active())openMemberDetails(message)};
+    const changeName=async(name,button)=>{nameChanged=true;button.disabled=true;try{const out=await api('/api/wa/chats/name',{jid:id,name});if(!active())return;el('hm-contact-input').value=name;el('hm-contact-name').textContent=name||display;status((name?'✅ حُفظ الاسم':'✅ مسح الاسم المخصّص')+(out.archiveWarning?' · ⚠️ '+out.archiveWarning:''));window.ChatsUI?.refresh?.(false)}catch(e){status('❌ '+e.message)}finally{button.disabled=false}};
+    el('hm-contact-save').onclick=e=>{const name=el('hm-contact-input').value.trim();void changeName(name,e.currentTarget)};
+    el('hm-contact-clear').onclick=e=>{void changeName('',e.currentTarget)};
+    el('hm-contact-hide').onclick=async e=>{if(!window.confirm('إخفاء هذه المحادثة من القائمة؟ لن يُحظر الشخص أو يُطرد من المجموعة ولن تُمسح الرسائل.'))return;const button=e.currentTarget;button.disabled=true;try{const out=await api('/api/wa/chats/hide',{jid:id,hidden:true});if(!active())return;status('✅ أُخفيت من قائمة المحادثات'+(out.archiveWarning?' · ⚠️ '+out.archiveWarning:''));window.ChatsUI?.refresh?.(false)}catch(err){status('❌ '+err.message)}finally{button.disabled=false}};
+    el('hm-contact-download').onclick=async e=>{const button=e.currentTarget;button.disabled=true;try{const response=await fetch(path,{headers:{'x-webapp-token':tokenOf()}});if(!response.ok)throw Error('لا توجد صورة بروفايل ظاهرة');const blob=await response.blob();if(!active())return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='profile-'+(id.endsWith('@lid')?'contact':id.split('@')[0])+'.jpg';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);status('✅ جارٍ تنزيل الصورة')}catch(err){status('❌ '+err.message)}finally{button.disabled=false}};
+    try{const profile=await api('/api/wa/chats/profile?jid='+encodeURIComponent(id));if(!active())return;if(!nameChanged){el('hm-contact-input').value=profile.customName||'';el('hm-contact-name').textContent=profile.customName||((profile.name&&profile.name!=='جهة اتصال')?profile.name:display);}el('hm-contact-about').textContent=(profile.about||'لا يوجد وصف')+' · '+(profile.totalMessages||0)+' رسالة'}catch(e){if(active())el('hm-contact-about').textContent='تعذّر تحميل الملف؛ يمكنك استخدام الإعدادات'}
+  }
+
+  async function openMemberDetails(message) {
+    if(el('hck-member'))el('hck-member').onclick=null;
     // [CHATS v8.58.0] في المحادثة الفردية تُفتح بطاقة الشخص (اسم/بروفايل/تنزيل/إخفاء)
     if (state.kind === 'direct') {
       if (window.ChatsUI && window.ChatsUI.openSettings) { window.ChatsUI.openSettings(state.jid,state.sourceNumberId); return; }
@@ -1435,7 +1510,7 @@
       const card = await api('/api/wa/chat/member?' + query.toString());
       if (request !== state.memberRequest) return;
       memberShell(memberBody(card, id));
-      const acts = el('hm-acts');
+      const acts = el('hck-member-acts');
       if (acts) acts.innerHTML = memberActions(card);
       acts?.querySelectorAll('[data-act]').forEach((button) => {
         button.onclick = () => memberAction(card, button.dataset.act, button);
@@ -2295,6 +2370,7 @@
         <button type="button" class="hck-curtain-handle" id="hck-curtain-handle" aria-controls="hck-curtain-clip" aria-expanded="false" aria-label="أدوات المحادثة: اسحب للأسفل أو استخدم لوحة المفاتيح"><span></span><small>اسحب للأسفل لعرض الأدوات</small><b aria-hidden="true">⌄</b></button>
       </section>
       <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
+      <div class="hck-typing-tray" id="hck-typing-tray" role="status" aria-live="polite" hidden></div>
       <footer class="hck-foot">
         <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
         <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
@@ -2480,7 +2556,7 @@
     closeMemberSheet();
     closeStream(true);
     stopWatchdog();
-    if(state.presenceTimer){clearInterval(state.presenceTimer);state.presenceTimer=null;}state.presence=null;
+    if(state.presenceTimer){clearInterval(state.presenceTimer);state.presenceTimer=null;}state.presence=null;typingList=[];if(typingClearTimer){clearTimeout(typingClearTimer);typingClearTimer=null;}
     state.lpBusy = false;
     try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
     state.rec = null;
