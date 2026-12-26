@@ -1,3 +1,4 @@
+import {safeArchiveMedia} from '../services/private-chat-archive.mjs';
 import {createReplyUploadCache} from '../services/reply-upload-cache.mjs';
 import {registerNumberReplyRoutes} from '../services/number-reply-routes.mjs';
 import {importNewOwnedSession} from '../services/safe-session-import.mjs';
@@ -113,7 +114,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
+export function registerWebApp(app, { privateChatArchive, chatNumberResolver, numberReplyService, scheduleService, replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, replyBackupSend, sendSavedChatReply } = {}) {
   const replyUploadCache=createReplyUploadCache();
   const chatContext=(uid,sourceNumberId,requireConnected=false)=>{
     if(!chatNumberResolver || typeof chatNumberResolver.resolve !== 'function') {
@@ -139,6 +140,32 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
       });
     } else next();
   };
+
+  // Archive operations never accept the optional anonymous-owner mode.
+  const archiveOwner=(uid,req)=>{
+    const token=String(req?.query?.token||req?.headers?.['x-webapp-token']||(req?.headers?.authorization||'').replace(/^Bearer\s+/i,'')).trim();
+    return Boolean(token && String(userForToken(token)||'')===String(ownerUid()) && String(uid)===String(ownerUid()));
+  };
+  const archiveGuard=fn=>guard(async(uid,req,res)=>{
+    if(!archiveOwner(uid,req)){const e=Error('أرشيف الشات للمالك المصادق عليه فقط');e.status=403;throw e}
+    if(!privateChatArchive){const e=Error('أرشيف الشات غير جاهز؛ تحقق من سجل البوت');e.status=503;throw e}
+    res.setHeader('Cache-Control','no-store');return fn(uid,req,res);
+  });
+  app.get('/api/settings/chat-archive',archiveGuard(()=>privateChatArchive.status()));
+  app.post('/api/settings/chat-archive/enabled',parseJson,archiveGuard(async(_uid,req)=>{
+    if(typeof req.body?.enabled!=='boolean')throw Error('اختر تفعيل الأرشيف أو إيقافه');
+    const result=await privateChatArchive.setEnabled(req.body.enabled);
+    if(req.body.enabled)privateChatArchive.runSync().catch(()=>{});
+    return result;
+  }));
+  app.post('/api/settings/chat-archive/sync',parseJson,archiveGuard(()=>privateChatArchive.runSync()));
+  app.post('/api/settings/chat-archive/clear',parseJson,archiveGuard(async(uid,req)=>{
+    const target=req.body?.target;if(!['local','github','both'].includes(target))throw Error('اختر نسخة التنظيف');
+    const result={};if(target==='github'||target==='both')result.github=await privateChatArchive.clearRemote();
+    if(target==='local'||target==='both'){
+      result.local=await privateChatArchive.clearLocal();result.ram=CL().clearDirectMessages(uid);result.mediaCache=ChatMedia.clearDirectMedia(uid);
+    }return result;
+  }));
 
   // ─── صفحة تشخيص الرد (للمطور) ───────────────────────────────────
   if (devDiag) {
@@ -1185,15 +1212,25 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
     const limit=Math.min(150,Math.max(10,Number(req.query?.limit)||80)),since=Number(req.query?.since)||0;
     const info=CL().groupInfo(uid,jid,scope);
     let messages=CL().listMessages(uid,jid,since>0?Math.min(150,Math.max(limit,60)):limit,scope);
+    const isDirect=chatKind(jid)==='direct';let archiveWarning='',archiveHasMore=false;
+    if(isDirect && !since && privateChatArchive && archiveOwner(uid,req)) {
+      const archive=await privateChatArchive.read(sourceNumberId,jid);archiveWarning=archive.warning;
+      const combined=new Map();for(const record of archive.records)if(record?.message?.id){const m=record.message;let time='';try{time=new Date(Number(m.ts)).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit',timeZone:'Africa/Khartoum'})}catch{}combined.set(String(m.id),{...m,time});}
+      for(const message of messages)combined.set(String(message.id),message);
+      const all=[...combined.values()].sort((a,b)=>((Number(a.ts)||0)-(Number(b.ts)||0))||String(a.id).localeCompare(String(b.id)));
+      const before=String(req.query?.beforeId||'');let end=before?all.findIndex(x=>String(x.id)===before):all.length;
+      if(end<0)throw Error('تعذر تحديد موضع الرسائل القديمة؛ أعد فتح المحادثة');
+      const start=Math.max(0,end-limit);messages=all.slice(start,end);archiveHasMore=start>0;
+    }
     if(since>0)messages=messages.filter(m=>Number(m.ts||0)>since);
-    const isDirect=chatKind(jid)==='direct',directNumber=isDirect&&!Contacts.isLidJid(jid)?Contacts.numberFromJid(jid):null;
+    const directNumber=isDirect&&!Contacts.isLidJid(jid)?Contacts.numberFromJid(jid):null;
     const contact=isDirect?Contacts.getContact(uid,jid,scope):null;
     const lastEntry=isDirect?(CL().listMessages(uid,jid,60,scope).reverse().find(m=>!m.fromMe && m.name)||null):null;
     return {kind:chatKind(jid),sourceNumberId,group:{jid,
       name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:jid)):(info.name||null),
       customName:contact?.name || null,contactName:isDirect?(lastEntry?.name||null):null,number:directNumber,
       phoneNumber:isDirect?null:context.phone,sourceNumberId,count:info.count,connected:context.connected},
-      messages,since,cursor:liveHub.seq,lastTs:messages.reduce((max,m)=>Math.max(max,Number(m.ts||0)),0),
+      messages,since,archiveWarning,archiveHasMore,cursor:liveHub.seq,lastTs:messages.reduce((max,m)=>Math.max(max,Number(m.ts||0)),0),
       receipts:Receipts.snapshot(uid,jid,messages.map(m=>m.id),scope)};
   }));
   // ══════════ [CHAT-OPTIONS v8.60.0] ترجمة الرسائل + السبام ══════════
@@ -1736,10 +1773,17 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   }));
 
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
-  async function fetchChatMedia(uid, jid, id, requestedSourceNumberId) {
+  async function fetchChatMedia(uid, jid, id, requestedSourceNumberId, req) {
     jid=canonChatJid(jid);
     const context=chatContext(uid,requestedSourceNumberId,false),sourceNumberId=context.numberId;
-    const entry=CL().getMessage(uid,jid,id,{sourceNumberId});
+    let entry=CL().getMessage(uid,jid,id,{sourceNumberId});
+    const rawNode=entry?.raw?.message ? CL().classifyMessage(entry.raw.message)?.node : null;
+    if((!entry||!rawNode?.mediaKey) && privateChatArchive && chatKind(jid)==='direct' && archiveOwner(uid,req)) {
+      const archived=await privateChatArchive.read(sourceNumberId,jid);
+      const record=archived.records.find(x=>String(x?.message?.id)===String(id));
+      const ref=record?safeArchiveMedia(record.media,jid,id):null;
+      if(record)entry={...record.message,...(entry||{}),raw:ref||entry?.raw};
+    }
     if(!entry)return {error:'الرسالة غير مسجلة في سجل هذا الرقم'};
     let buffer=ChatMedia.getChatMedia(uid,sourceNumberId,jid,id);
     if(!buffer && entry.raw?.message) {
@@ -1756,7 +1800,7 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const id = String(req.query?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id, req.query?.sourceNumberId);
+    const out = await fetchChatMedia(uid, jid, id, req.query?.sourceNumberId, req);
     if (out.error) { res.status(404).json({ error: out.error }); return; }
     const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
     res.setHeader("Content-Type", mime);
@@ -1769,7 +1813,7 @@ export function registerWebApp(app, { chatNumberResolver, numberReplyService, sc
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id, req.body?.sourceNumberId);
+    const out = await fetchChatMedia(uid, jid, id, req.body?.sourceNumberId, req);
     if (out.error) throw new Error(out.error);
     const bridge = globalThis.__ALSMANU_TG__;
     if (!bridge?.sendMedia) throw new Error("جسر تيليجرام غير جاهز — أعد تشغيل البوت");
@@ -2098,7 +2142,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
-<script defer src="/settings-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
+<script defer src="/settings-web.js?v=archive10" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
@@ -4334,6 +4378,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=curtain9"></script>
+<script defer src="/group-chat-web.js?v=archive10"></script>
 </body>
 </html>`;

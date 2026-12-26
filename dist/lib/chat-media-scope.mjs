@@ -18,3 +18,6 @@ export function getChatMedia(uid,sourceNumberId,jid,id) {
   const k=key(uid,sourceNumberId,jid,id);prune();const entry=entries.get(k);return entry?Buffer.from(entry.buffer):null;
 }
 export function _resetChatMediaForTest(){entries.clear();bytes=0;}
+
+// Remove volatile cached media only for the owner's direct chats.
+export function clearDirectMedia(uid){let count=0;for(const k of [...entries.keys()]){let scope;try{scope=JSON.parse(k)}catch{continue}if(scope[0]===String(uid)&&/^[A-Za-z0-9_.-]+@(s\.whatsapp\.net|lid)$/.test(scope[2])){drop(k);count++}}return count;}

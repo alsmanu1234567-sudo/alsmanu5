@@ -729,5 +729,16 @@ export function detachSocket(sock) {
   return detached;
 }
 
+/** Remove only this owner's direct-chat RAM history; group logs are untouched. */
+export function clearDirectMessages(uid) {
+  const scopes=_chats.get(canonUid(uid)); let chats=0, messages=0;
+  if(!scopes)return {chats,messages};
+  for(const bucket of scopes.values())for(const [jid,chat] of bucket){
+    if(!/^[A-Za-z0-9_.-]+@(s\.whatsapp\.net|lid)$/.test(jid))continue;
+    chats++;messages+=(chat.msgs||[]).length;bucket.delete(jid);
+  }
+  return {chats,messages};
+}
+
 /** لأغراض الاختبارات. */
 export function _resetChatLog() { _chats.clear(); }

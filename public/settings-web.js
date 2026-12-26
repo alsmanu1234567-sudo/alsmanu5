@@ -35,10 +35,40 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
   view.innerHTML=`<div class="settings-home"><div class="settings-intro"><span class="eyebrow">مساحتك الشخصية</span><h2>⚙️ الإعدادات</h2><p>اختَر المظهر المناسب، وأدر النسخ الاحتياطية من مكان واحد.</p></div>
    <section class="settings-section"><div class="section-head"><span class="section-icon">◐</span><div><h3>مظهر الموقع</h3><p>يُحفظ اختيارك على هذا الجهاز والمتصفح. في الثيم الفاتح تبقى بعض الأقسام داكنة لحماية وضوح النصوص.</p></div></div>
     <div class="theme-options">${(window.AppTheme?.list?.()||[{id:'dark',label:'الداكن',preview:['#18142e','#433659','#b8a1ff']}]).map(t=>`<button type="button" class="theme-option" data-theme-choice="${esc(t.id)}"><span class="theme-preview dynamic" style="--preview-bg:${esc(t.preview[0])};--preview-panel:${esc(t.preview[1])};--preview-accent:${esc(t.preview[2])}"></span><span class="theme-label">${esc(t.label)} <span class="theme-state"></span></span></button>`).join('')}</div>
-   </section><button type="button" class="settings-link" id="settings-open-backup"><span class="settings-link-icon">☁️</span><span class="settings-link-copy"><strong>النسخ الاحتياطي و GitHub</strong><small>الرفع، الاستعادة، والنسخ المجدول</small></span><span class="arrow" aria-hidden="true">‹</span></button></div>`;
+   </section><button type="button" class="settings-link" id="settings-open-backup"><span class="settings-link-icon">☁️</span><span class="settings-link-copy"><strong>النسخ الاحتياطي و GitHub</strong><small>الرفع، الاستعادة، والنسخ المجدول</small></span><span class="arrow" aria-hidden="true">‹</span></button><button type="button" class="settings-link" id="settings-open-chat-archive"><span class="settings-link-icon">💬</span><span class="settings-link-copy"><strong>أرشيف المحادثات الخاصة</strong><small>حفظ معلومات الرسائل في مستودع خاص، والتحكم بالتنظيف</small></span><span class="arrow" aria-hidden="true">‹</span></button></div>`;
   const update=()=>{const selected=window.AppTheme?.get?.()||'dark';view.querySelectorAll('[data-theme-choice]').forEach(button=>{const on=button.dataset.themeChoice===selected;button.setAttribute('aria-pressed',String(on));button.querySelector('.theme-state').textContent=on?'المحدد':''})};
   view.querySelectorAll('[data-theme-choice]').forEach(button=>button.onclick=()=>{window.AppTheme?.set?.(button.dataset.themeChoice);update()});
-  update();el('settings-open-backup').onclick=()=>backupPage();
+  update();el('settings-open-backup').onclick=()=>backupPage();el('settings-open-chat-archive').onclick=()=>archivePage();
+ }
+ const archiveApi=async(path='',body)=>{const r=await fetch('/api/settings/chat-archive'+path,{method:body?'POST':'GET',headers:{'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||'',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||'تعذر تنفيذ الطلب');return d};
+ async function archivePage(){
+  section='chatArchive';const current=++generation;
+  const activeArchive=()=>section==='chatArchive'&&generation===current&&(typeof TAB==='undefined'||TAB==='settings');
+  view.innerHTML=`<div class="settings-page">${backButton}<section class="card">جارٍ تحميل حالة أرشيف الشات…</section></div>`;el('settings-back').onclick=renderHome;
+  let state;try{state=await archiveApi()}catch(e){if(activeArchive())view.querySelector('.card').textContent=e.message;return}if(!activeArchive())return;
+  view.innerHTML=`<div class="settings-page">${backButton}<section class="card"><h2>💬 أرشيف المحادثات الخاصة</h2>
+   <p class="note">اختياري وللمالك فقط. يحفظ رسائل الخاص بحسب الرقم، ولا يحفظ محادثات المجموعات. تُحفظ نصوص الرسائل ومعلومات الوسائط ومراجع تنزيلها، <b>ولا تُرفع ملفات الصور والفيديو أو مصغراتها</b>.</p>
+   <p class="note">المستودع خاص لكنه غير مشفّر بواسطة البوت: يمكن لمن لديه صلاحية المستودع قراءة الرسائل ومراجع الوسائط الحساسة. قد يتعذر تنزيل الوسيط إذا انتهت صلاحيته أو انقطع الرقم.</p>
+   <p class="note">عند الإيقاف تتوقف إضافة ورفع الرسائل الجديدة دون حذف الموجود، ويمكن قراءة المحفوظ. أثناء توقف البوت لا تُسجّل رسائل؛ عند إعادة التفعيل تُستعاد الرسائل المتاحة فقط في ذاكرة البوت المؤقتة، ثم يُتابع الجديد. قد تضيع بعض الرسائل عند إعادة التشغيل.</p>
+   <p class="note">تُحفظ البيانات محلياً أولاً ثم تُزامن دورياً؛ عند تعذر الشبكة تبقى المزامنة معلّقة ويظهر الخطأ. حد ملف المحادثة في GitHub نحو 900 كيلوبايت؛ إن تجاوزه تبقى البيانات محلياً ويظهر خطأ.</p>
+   <div class="row"><b>الحالة: ${state.enabled?'🟢 مفعّل':'⏸ متوقف'}</b><span class="note">${esc(state.repo||'المستودع لم يُربط بعد')}</span></div>
+   <div class="note">محادثات تنتظر المزامنة: ${esc(state.pending||0)} · آخر نجاح: ${esc(state.lastSuccess||'لم تحدث بعد')}</div>
+   ${state.lastError?`<p class="note" role="alert">⚠️ ${esc(state.lastError)}</p>`:''}
+   <div class="row"><button class="primary" id="archive-toggle">${state.enabled?'إيقاف الأرشفة':'تفعيل الأرشفة'}</button><button id="archive-sync" ${state.enabled?'':'disabled'}>مزامنة الآن</button><button id="archive-refresh">تحديث الحالة</button></div>
+   </section><section class="card"><h3>🗑 تنظيف السجل</h3>
+   <p class="note">التنظيف المحلي يحذف الأرشيف المحلي وذاكرة الخاص وكاش وسائطه، دون المساس بالمجموعات أو نسخة GitHub؛ قد تظهر نسخة GitHub عند فتح المحادثة مجدداً. تنظيف GitHub يوقف الأرشفة ويحذف ملفاتها الحالية فقط، ويبقي المحلي. إعادة التفعيل قد ترفع المتاح محلياً مجدداً.</p>
+   <p class="note"><b>تنبيه:</b> حذف الملفات الحالية من GitHub لا يمحو بالضرورة النسخ السابقة من سجل commits أو نسخ الآخرين.</p>
+   <div class="row"><button id="archive-clear-local">تنظيف المحلي</button><button id="archive-clear-github">تنظيف GitHub</button><button id="archive-clear-both">تنظيف الاثنين</button></div><div class="note" id="archive-result" role="status"></div></section></div>`;
+  el('settings-back').onclick=renderHome;el('archive-refresh').onclick=archivePage;
+  el('archive-toggle').onclick=e=>action(e.currentTarget,async()=>{
+   if(!state.enabled&&!confirm('تفعيل رفع نصوص ورسائل الخاص ومراجع الوسائط إلى مستودع GitHub الخاص؟ البيانات غير مشفرة بواسطة البوت.'))return;
+   await archiveApi('/enabled',{enabled:!state.enabled});if(activeArchive())await archivePage();
+  });
+  el('archive-sync').onclick=e=>action(e.currentTarget,async()=>{await archiveApi('/sync',{});if(activeArchive())await archivePage()});
+  for(const [id,target,label] of [['archive-clear-local','local','السجل المحلي وذاكرة الخاص'],['archive-clear-github','github','النسخة الحالية في GitHub وإيقاف الأرشفة'],['archive-clear-both','both','المحلي والنسخة الحالية في GitHub وإيقاف الأرشفة']])el(id).onclick=e=>action(e.currentTarget,async()=>{
+   if(!confirm('تأكيد حذف '+label+'؟ قد تبقى بيانات GitHub في سجل commits.'))return;
+   const result=await archiveApi('/clear',{target});if(activeArchive()){await archivePage();if(el('archive-result'))el('archive-result').textContent='تم تنفيذ التنظيف. قد تبقى نسخ GitHub في السجل السابق.';}
+  });
  }
  function backupShell(message){view.innerHTML=`<div class="settings-page">${backButton}<section class="card">${esc(message)}</section></div>`;el('settings-back').onclick=renderHome;}
  let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin','persons'],repos:[],result:''};

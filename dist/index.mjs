@@ -335810,7 +335810,14 @@ try {
   const _replyNumberResolver=createWhatsAppNumberResolver({getUserNumbers,sessions:inMemoryDB.sessions});
   const _numberReplyStore=createNumberReplyStore({root:__botRootJoin(BOT_DATA_DIR,"number-replies"),numberResolver:_replyNumberResolver});
   const _numberReplyWebService=createNumberReplyWebService({store:_numberReplyStore,numberResolver:_replyNumberResolver,inMemoryDB,getUserNumbers,updateNumber,getUser,saveUser});
-  registerWebApp(app, { chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService,
+  let privateChatArchive=null;
+  try {
+    const {createPrivateChatArchive}=await import('../services/private-chat-archive.mjs');
+    const {ownerUid:archiveOwner}=await import('./webapp-auth.mjs');
+    privateChatArchive=createPrivateChatArchive({root:__botRootJoin(BOT_DATA_DIR,'private-chat-archive'),owner:archiveOwner(),log:globalThis.__CHATLOG__,numberResolver:_replyNumberResolver,
+      github:{fetch:(...args)=>{init_github();globalThis.__ghLoadToken?.();return ghFetch(...args)}}});
+  } catch(error) {logger.warn({error:String(error?.message||error)},'[CHAT-ARCHIVE] unavailable');}
+  registerWebApp(app, { privateChatArchive, chatNumberResolver:_replyNumberResolver, numberReplyService:_numberReplyWebService,
     sendSavedChatReply:async ({sock,originalSocket,uid,jid,reply,item})=>{
       const {dispatchScheduledReply}=await import("../services/scheduled-reply-dispatch.mjs");
       return dispatchScheduledReply({sock,userId:uid,recipient:jid,reply,item,senderName:'المستلم',manualChat:true,findDispatcher:()=>_replyDiagnosticDispatchers.get(originalSocket)});

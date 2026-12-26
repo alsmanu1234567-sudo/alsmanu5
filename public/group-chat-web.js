@@ -33,6 +33,7 @@
 
   const state = {
     jid: '', name: '', phoneNumber: '', sourceNumberId: '', scopeEpoch: 0, kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
+    archiveHasMore: false, archiveLoadingOlder: false,
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
@@ -534,7 +535,8 @@
     }
     const counter = el('hck-hidden-count');
     if (counter) counter.textContent = String(hiddenCount());
-    body.innerHTML = list.map(bubble).join('');
+    body.innerHTML = (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + list.map(bubble).join('');
+    el('hck-older')?.addEventListener('click',loadOlder);
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
@@ -1473,6 +1475,23 @@
   }
 
   /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
+  async function loadOlder() {
+    if(state.archiveLoadingOlder||!state.messages.length)return;
+    const epoch=state.scopeEpoch,first=state.messages[0],body=el('hck-body');state.archiveLoadingOlder=true;
+    const btn=el('hck-older');if(btn)btn.disabled=true;
+    const oldHeight=body?.scrollHeight||0,oldTop=body?.scrollTop||0;
+    try{
+      const query=new URLSearchParams({jid:state.jid,limit:'150',beforeId:String(first.id)});
+      if(tokenOf())query.set('token',tokenOf());
+      const out=await api('/api/wa/chat/messages?'+query.toString());
+      if(epoch!==state.scopeEpoch)return;
+      state.archiveHasMore=out.archiveHasMore===true;
+      render(mergeLists(out.messages||[],state.messages),true);
+      requestAnimationFrame(()=>{if(body)body.scrollTop=oldTop+(body.scrollHeight-oldHeight)});
+      if(out.archiveWarning)setNote('⚠️ '+out.archiveWarning,'warn');
+    }catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED')setNote('⚠️ '+error.message,'warn');}
+    finally{if(epoch===state.scopeEpoch){state.archiveLoadingOlder=false;const b=el('hck-older');if(b)b.disabled=false;}}
+  }
   async function load(force) {
     if (!state.jid || state.loading) return;
     const epoch=state.scopeEpoch;
@@ -1495,8 +1514,10 @@
       mergeReceipts(out.receipts);
       if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
       const live = state.messages.slice();
+      state.archiveHasMore=out.archiveHasMore===true;
       render(mergeLists(live, out.messages || []), Boolean(live.length && !force));
-      if (out.group?.connected === false) { setState('غير متصل', 'bad'); setNote('⚠️ المجموعة محفوظة لكن الرقم غير متصل', 'warn'); }
+      if (out.group?.connected === false) { setState('غير متصل', 'bad'); setNote('⚠️ الرقم غير متصل؛ قد يتعذر جلب الوسائط', 'warn'); }
+      if(out.archiveWarning)setNote('⚠️ '+out.archiveWarning,'warn');
     } catch (error) {
       if(error?.code==='CHAT_SCOPE_CHANGED')return;
       const body = el('hck-body');
@@ -1855,7 +1876,7 @@
     state.name = String(name || jid);
     state.sourceNumberId=String(sourceNumberId);
     state.phoneNumber = ''; // only the server-verified source may populate this
-    state.messages = [];
+    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
