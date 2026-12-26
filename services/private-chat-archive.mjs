@@ -66,15 +66,15 @@ function mediaReference(log,raw,jid,id) {
 }
 function safeError(e){return String(e?.message||'تعذر الاتصال أو الحفظ').replace(/github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+/g,'[محجوب]').slice(0,240)}
 
-export function createPrivateChatArchive({root,owner,log,numberResolver,github,contacts,intervalMs=90000}={}) {
+export function createPrivateChatArchive({root,owner,log,numberResolver,github,contacts,intervalMs=90000,syncDelayMs=20000,retryInitialMs=15000}={}) {
   if(!root||!/^\d{1,20}$/.test(String(owner))||!log||!numberResolver||!github?.fetch)throw TypeError('archive dependencies required');
-  owner=String(owner);mkdirSync(root,{recursive:true,mode:0o700});
+  owner=String(owner);syncDelayMs=Math.max(5,Number(syncDelayMs)||20000);retryInitialMs=Math.max(5,Number(retryInitialMs)||15000);mkdirSync(root,{recursive:true,mode:0o700});
   const cfgFile=join(root,'config.json'), files=join(root,'chats');mkdirSync(files,{recursive:true,mode:0o700});
   // Clean orphaned atomic-write temporaries after a crash; they may contain chat text.
   for(const dir of [root,files])for(const name of readdirSync(dir))if(/^(?:config|[a-f0-9]{64})\.json\.tmp-[a-f0-9]{12}$/.test(name))try{unlinkSync(join(dir,name))}catch{}
-  let state={enabled:false,repo:'',lastError:'',captureError:'',lastSuccess:null};
+  let state={enabled:false,repo:'',lastError:'',captureError:'',lastSuccess:null,lastAttempt:null,nextRetryAt:null};
   if(existsSync(cfgFile)) {try {const x=parse(readFileSync(cfgFile,'utf8'));if(!x||typeof x!=='object')throw Error();state={...state,...x,enabled:x.enabled===true};}catch{throw Error('ملف إعداد أرشيف الشات تالف؛ لم تُفعّل الأرشفة');}}
-  const ownerDir=hash(owner);let running=Promise.resolve(),cacheGeneration=0;const remoteCache=new Map(), discoveryCache=new Map(), remoteSummaries=new Map(), localSummaries=new Map(), contactSnapshots=new Map();
+  const ownerDir=hash(owner);let running=Promise.resolve(),cacheGeneration=0;const remoteCache=new Map(), discoveryCache=new Map(), remoteSummaries=new Map(), localSummaries=new Map(), contactSnapshots=new Map();let syncTimer=null,retryDelayMs=0,closed=false,syncing=false;
   function invalidateCache(){cacheGeneration++;remoteCache.clear();discoveryCache.clear()}
   function atomic(file,obj){const tmp=file+'.tmp-'+randomBytes(6).toString('hex');try{writeFileSync(tmp,json(obj),{mode:0o600,flag:'wx'});renameSync(tmp,file)}finally{try{unlinkSync(tmp)}catch{}}}
   function saveConfig(){atomic(cfgFile,state)}
@@ -93,7 +93,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     const media=mediaReference(log,saved?.raw,jid,message.id)|| previous?.media||null;
     const record={message,media};
     if(idx>=0)data.records[idx]=record;else data.records.push(record);
-    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);return true;
+    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);scheduleSync(syncDelayMs);return true;
   }
   // A manually added contact can have no messages; persist it separately in the same scoped archive file.
   function captureContact(source,jid,contact){
@@ -105,7 +105,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     if(data.contact && JSON.stringify(safeContact(data.contact))===signature){contactSnapshots.set(file,signature);return false;}
     // Never let an older local snapshot replace a newer archived contact.
     if(data.contact && (Number(data.contact.updatedAt)||0)>(Number(clean.updatedAt)||0))return false;
-    data.contact=clean;data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);contactSnapshots.set(file,signature);return true;
+    data.contact=clean;data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);contactSnapshots.set(file,signature);scheduleSync(syncDelayMs);return true;
   }
   const onEntry=payload=>{if(String(payload?.uid)!==owner)return;try{capture(payload.sourceNumberId,String(payload.jid||''),payload.entry)}catch(e){state.captureError='فشل تسجيل رسالة محلياً: '+safeError(e);try{saveConfig()}catch{}}};
   log.chatEvents.on('entry',onEntry);
@@ -138,10 +138,10 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
   }
   const merge=(remote,local)=>{const map=new Map();for(const r of [...remote,...local])if(r?.message?.id){const id=String(r.message.id),old=map.get(id),message={...r.message},previous=old?.message;if(previous){if(!message.transcript&&previous.transcript){message.transcript=previous.transcript;message.transcriptAt=previous.transcriptAt}if(previous.messageOrder)message.messageOrder=previous.messageOrder;if((previous.timestampSource==='wa'&&message.timestampSource!=='wa')||(!chatTimestamp(message.ts)&&chatTimestamp(previous.ts))){message.ts=previous.ts;message.timestampSource=previous.timestampSource;}}map.set(id,{...r,message,media:r.media||old?.media||null})}return [...map.values()].sort((a,b)=>compareChatMessages(a.message,b.message))};
   async function syncNow(){
-    if(!state.enabled)return {pending:pending(),disabled:true};
+    if(!state.enabled||closed)return {pending:pending(),disabled:true};
     const repo=await privateRepo(false);let count=0;const failures=[];
     for(const file of localFiles()){
-      if(!state.enabled)break;
+      if(!state.enabled||closed)break;
       try {
         const data=load(file);if(!data.dirty)continue;
         const remote=await remoteRead(repo,data.source,data.jid), records=merge(remote.records,data.records);
@@ -151,12 +151,14 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
         const body={message:'Update private chat metadata',content:Buffer.from(bodyText).toString('base64')};if(remote.sha)body.sha=remote.sha;
         // Re-check before each upload; a repository may have been made public.
         await privateRepo(false);
+        if(!state.enabled||closed)break;
         await github.fetch(`/repos/${repo}/contents/${cloudPath(data.source,data.jid)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
         const current=load(file);if(current&&current.revision===data.revision){current.dirty=false;atomic(file,current)}
         count++;invalidateCache();
       }catch(e){failures.push(safeError(e));}
     }
     if(failures.length)throw Error(`تعذرت مزامنة ${failures.length} محادثة؛ بقيت البيانات محلياً. ${failures[0]}`);
+    if(closed||!state.enabled)return {synced:count,pending:pending(),disabled:true};
     state.lastError='';state.lastSuccess=new Date().toISOString();saveConfig();return {synced:count,pending:pending()};
   }
   function pending(){let n=0;for(const file of localFiles())try{if(load(file)?.dirty)n++}catch{n++}return n}
@@ -164,21 +166,34 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     if(!state.enabled||!contacts?.listContacts)return 0;
     let count=0;for(const n of numberResolver.list(owner)){if(!num(n?.id))continue;for(const c of contacts.listContacts(owner,{sourceNumberId:n.id}))if(captureContact(n.id,String(c.jid||''),c))count++;}return count;
   }
+  function scheduleSync(delay=syncDelayMs){
+    if(!state.enabled||closed||syncTimer||syncing)return;
+    // A failure's backoff takes precedence over newly arriving messages.
+    const wait=Math.max(delay,Math.max(0,Number(state.nextRetryAt||0)-Date.now()));
+    syncTimer=setTimeout(()=>{syncTimer=null;runSync().catch(()=>{})},wait);syncTimer.unref?.();
+  }
   async function runSync(){return serialized(async()=>{
-    try{captureKnownContacts();if(String(state.captureError||'').startsWith('تعذر أرشفة بعض الجهات:')){state.captureError='';saveConfig()}}catch(e){state.captureError='تعذر أرشفة بعض الجهات: '+safeError(e);try{saveConfig()}catch{}}
-    try{return await syncNow()}catch(e){state.lastError=safeError(e);saveConfig();throw e}
+    if(syncTimer){clearTimeout(syncTimer);syncTimer=null;}
+    if(!state.enabled||closed)return {pending:pending(),disabled:true};
+    syncing=true;
+    try{
+      state.lastAttempt=new Date().toISOString();state.nextRetryAt=null;saveConfig();
+      try{captureKnownContacts();if(String(state.captureError||'').startsWith('تعذر أرشفة بعض الجهات:')){state.captureError='';saveConfig()}}catch(e){state.captureError='تعذر أرشفة بعض الجهات: '+safeError(e);try{saveConfig()}catch{}}
+      try{const result=await syncNow();retryDelayMs=0;state.nextRetryAt=null;saveConfig();return result;}
+      catch(e){retryDelayMs=Math.min(300000,retryDelayMs?retryDelayMs*2:retryInitialMs);state.nextRetryAt=Date.now()+retryDelayMs;state.lastError=safeError(e);saveConfig();throw e}
+    } finally{syncing=false;if(state.enabled&&!closed&&pending())scheduleSync(retryDelayMs||syncDelayMs);}
   })}
   async function setEnabled(enabled){return serialized(async()=>{
-    if(!enabled){state.enabled=false;saveConfig();return status()}
+    if(!enabled){state.enabled=false;state.nextRetryAt=null;retryDelayMs=0;if(syncTimer){clearTimeout(syncTimer);syncTimer=null;}saveConfig();return status()}
     await privateRepo(true);
     const numbers=numberResolver.list(owner); // Fail before enabling if ownership cannot be verified.
     state.enabled=true;state.lastError='';saveConfig();let restored=0,failed=0;
     for(const n of numbers){
       const source=n.id;for(const jid of log.chatsOf(owner,{sourceNumberId:source}))if(direct(jid))for(const msg of log.listMessages(owner,jid,60,{sourceNumberId:source}))try{if(capture(source,jid,msg))restored++}catch(e){failed++;state.captureError='تعذر استرجاع بعض السجل المحلي: '+safeError(e)}
     }
-    if(failed)saveConfig();return {...status(),restored,failed};
+    if(failed)saveConfig();if(pending())scheduleSync(syncDelayMs);return {...status(),restored,failed};
   })}
-  function status(){return {enabled:state.enabled,repo:state.repo,pending:pending(),lastError:[state.captureError,state.lastError].filter(Boolean).join(' · '),lastSuccess:state.lastSuccess}}
+  function status(){return {enabled:state.enabled,repo:state.repo,pending:pending(),lastError:[state.captureError,state.lastError].filter(Boolean).join(' · '),lastSuccess:state.lastSuccess,lastAttempt:state.lastAttempt||null,nextRetryAt:state.enabled?state.nextRetryAt||null:null}}
   async function read(source,jid){
     if(!num(source)||!supported(jid))return {records:[],warning:''};
     const local=load(localPath(source,jid))?.records||[];if(!state.repo)return {records:local,warning:''};
@@ -211,7 +226,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     const message={...publicMessage(entry,jid,source),transcript:text,transcriptAt:Date.now()};
     const item={message,media:mediaReference(log,raw?.raw,jid,id)||previous?.media||null};
     if(index>=0)data.records[index]=item;else data.records.push(item);
-    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);invalidateCache();
+    data.revision=(Number(data.revision)||0)+1;data.dirty=true;atomic(file,data);localSummaries.delete(file);invalidateCache();scheduleSync(syncDelayMs);
     return {text,transcriptAt:message.transcriptAt};
   })}
   // Legacy GitHub archives have opaque file names and no index. Discover each
@@ -279,6 +294,7 @@ export function createPrivateChatArchive({root,owner,log,numberResolver,github,c
     for(const f of localFiles()){const data=load(f);data.dirty=false;atomic(f,data)}
     state.lastError='';saveConfig();invalidateCache();return {removed,enabled:false};
   })}
-  const timer=setInterval(()=>{if(state.enabled)runSync().catch(()=>{})},intervalMs);timer.unref?.();
-  return {status,setEnabled,read,list,captureContact,setTranscript,runSync,isPending:(source,jid)=>Boolean(load(localPath(source,jid))?.dirty),clearLocal,clearRemote,close(){clearInterval(timer);log.chatEvents.off('entry',onEntry);invalidateCache();remoteSummaries.clear();localSummaries.clear();contactSnapshots.clear()}};
+  const timer=setInterval(()=>{if(!state.enabled||closed)return;try{captureKnownContacts();if(String(state.captureError||'').startsWith('تعذر أرشفة بعض الجهات:')){state.captureError='';saveConfig()}}catch(e){state.captureError='تعذر أرشفة بعض الجهات: '+safeError(e);try{saveConfig()}catch{}}if(pending()&&Number(state.nextRetryAt||0)<=Date.now())scheduleSync(syncDelayMs)},intervalMs);timer.unref?.();
+  if(state.enabled&&pending())scheduleSync(syncDelayMs);
+  return {status,setEnabled,read,list,captureContact,setTranscript,runSync,isPending:(source,jid)=>Boolean(load(localPath(source,jid))?.dirty),clearLocal,clearRemote,close(){closed=true;clearInterval(timer);if(syncTimer)clearTimeout(syncTimer);syncTimer=null;log.chatEvents.off('entry',onEntry);invalidateCache();remoteSummaries.clear();localSummaries.clear();contactSnapshots.clear()}};
 }

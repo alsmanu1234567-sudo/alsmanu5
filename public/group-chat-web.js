@@ -34,7 +34,7 @@
 
   const state = {
     jid: '', name: '', phoneNumber: '', sourceNumberId: '', scopeEpoch: 0, kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
-    archiveHasMore: false, archiveLoadingOlder: false, presence:null, presenceTimer:null, lastPresenceSubscribe:0,
+    archiveHasMore: false, archiveLoadingOlder: false, searchContext:false, presence:null, presenceTimer:null, lastPresenceSubscribe:0,
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
@@ -744,8 +744,9 @@
     }
     const counter = el('hck-hidden-count');
     if (counter) counter.textContent = String(hiddenCount());
-    body.innerHTML = (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + list.map(bubble).join('');
+    body.innerHTML = (state.searchContext ? '<div class="hck-archive-gap">عرض نتيجة قديمة؛ قد لا تكون الرسائل بينها وبين الأحدث محمّلة. <button type="button" id="hck-return-latest">العودة للأحدث</button></div>' : '') + (state.archiveHasMore ? '<button type="button" class="hck-older" id="hck-older">تحميل الرسائل الأقدم</button>' : '') + list.map(bubble).join('');
     el('hck-older')?.addEventListener('click',loadOlder);
+    el('hck-return-latest')?.addEventListener('click',()=>{state.searchContext=false;state.messages=state.messages.filter(m=>m.pending);state.archiveHasMore=false;void load(true)});
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
@@ -1713,6 +1714,36 @@
     return [...map.values()].sort(compareMessages);
   }
 
+  // Archive search stays inside the selected direct chat and does not send WhatsApp messages.
+  function openArchiveSearch(){
+    if(state.kind!=='direct')return;
+    el('hck-archive-dialog')?.remove();const epoch=state.scopeEpoch,host=el('hck-bg');if(!host)return;
+    const overlay=document.createElement('div');overlay.className='hck-archive-overlay';overlay.id='hck-archive-dialog';
+    overlay.innerHTML=`<section class="hck-archive-panel" role="dialog" aria-modal="true" aria-labelledby="hck-archive-title"><div class="hck-archive-head"><div><small>أرشيف المحادثة</small><h2 id="hck-archive-title">البحث في الرسائل</h2></div><button type="button" class="hck-archive-close" aria-label="إغلاق البحث">×</button></div><p>ابحث في الرسائل المحفوظة لهذه المحادثة والرقم المحدد.</p><form class="hck-archive-form"><input type="search" maxlength="100" minlength="2" aria-label="كلمة البحث" placeholder="اكتب كلمة للبحث…" required><button type="submit">بحث</button></form><div class="hck-archive-status" role="status">اكتب حرفين على الأقل.</div><div class="hck-archive-results"></div></section>`;
+    host.appendChild(overlay);const input=overlay.querySelector('input'),status=overlay.querySelector('.hck-archive-status'),results=overlay.querySelector('.hck-archive-results');let request=0;
+    const closeDialog=()=>{request++;overlay.remove();if(epoch===state.scopeEpoch)el('hck-archive-search')?.focus()};
+    overlay.addEventListener('click',ev=>{if(ev.target===overlay||ev.target.closest('.hck-archive-close'))closeDialog();});
+    overlay.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.preventDefault();closeDialog();return;}if(ev.key==='Tab'){const nodes=[...overlay.querySelectorAll('button,input')].filter(n=>!n.disabled&&n.offsetParent!==null);if(!nodes.length)return;const first=nodes[0],last=nodes[nodes.length-1];if(ev.shiftKey&&document.activeElement===first){ev.preventDefault();last.focus()}else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first.focus()}}});
+    overlay.querySelector('form').addEventListener('submit',async ev=>{
+      ev.preventDefault();const query=input.value.trim();if(query.length<2){status.textContent='اكتب حرفين على الأقل.';return;}
+      const seq=++request;status.textContent='جارٍ البحث في الأرشيف…';results.innerHTML='';
+      try{
+        const out=await api('/api/wa/chat/archive-search',{jid:state.jid,query});if(seq!==request||epoch!==state.scopeEpoch||!overlay.isConnected)return;
+        status.textContent=(out.warning?'⚠️ '+out.warning+' · ':'')+(out.total?`${out.total} نتيجة${out.limited?' · تظهر أحدث 40 نتيجة':''}`:'لم نجد رسائل مطابقة.');
+        results.innerHTML=(out.matches||[]).map(m=>{let date='وقت غير متاح';try{if(m.ts)date=new Date(m.ts).toLocaleString('ar',{timeZone:'Africa/Khartoum',dateStyle:'medium',timeStyle:'short'})}catch{}return `<button type="button" class="hck-archive-result" data-search-id="${esc(m.id)}"><span>${m.fromMe?'أنت':'الطرف الآخر'} · ${esc(date)}</span><b>${esc(m.text||'رسالة')}</b><small>عرض في المحادثة ←</small></button>`}).join('');
+      }catch(error){if(seq===request&&epoch===state.scopeEpoch&&overlay.isConnected)status.textContent='⚠️ '+String(error.message||'تعذر البحث');}
+    });
+    results.addEventListener('click',async ev=>{const button=ev.target.closest('[data-search-id]');if(!button)return;const id=button.dataset.searchId,seq=++request;status.textContent='جارٍ فتح الرسالة…';button.disabled=true;
+      try{const query=new URLSearchParams({jid:state.jid,limit:'50',aroundId:id});const out=await api('/api/wa/chat/messages?'+query.toString());if(seq!==request||epoch!==state.scopeEpoch||!overlay.isConnected)return;
+        state.archiveHasMore=out.archiveHasMore===true;state.searchContext=out.archiveHasNewer===true;state.filter='';
+        render(mergeLists(out.messages||[],state.messages),true);closeDialog();
+        const message=[...el('hck-body').querySelectorAll('.hck-msg')].find(node=>node.dataset.id===id);message?.scrollIntoView?.({block:'center'});if(message){message.classList.add('hck-archive-highlight');setTimeout(()=>message.classList.remove('hck-archive-highlight'),3000)}
+        if(out.archiveWarning)setNote('⚠️ '+out.archiveWarning,'warn');
+      }catch(error){if(seq===request&&epoch===state.scopeEpoch&&overlay.isConnected){status.textContent='⚠️ '+String(error.message||'تعذر فتح الرسالة');button.disabled=false;}}
+    });
+    input.focus();
+  }
+
   /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
   async function loadOlder() {
     if(state.archiveLoadingOlder||!state.messages.length)return;
@@ -2250,6 +2281,7 @@
         <div class="hck-av" id="hck-av">${CHAT_AVATAR_ICON}</div>
         <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub" aria-live="polite">حالة الاتصال غير متاحة</small></div>
         <span class="hck-pill" id="hck-state" title="حالة اتصال الشات بالبوت"><i></i><span>جارٍ الاتصال</span></span>
+        <button class="hck-ico" id="hck-archive-search" title="البحث في أرشيف المحادثة" aria-label="البحث في أرشيف المحادثة">⌕</button>
         <button class="hck-ico" id="hck-close" title="إغلاق" aria-label="إغلاق">✕</button>
       </header>
       <section class="hck-curtain" id="hck-curtain" data-open="false">
@@ -2285,6 +2317,7 @@
     document.body.appendChild(bg);
     el('hck-body').addEventListener('scroll', event => {const body=event.currentTarget;if(body.scrollTop<=60 && body.scrollHeight>body.clientHeight+8 && state.archiveHasMore && !state.archiveLoadingOlder)void loadOlder();},{passive:true});
     el('hck-close').onclick = close;
+    el('hck-archive-search').onclick = openArchiveSearch;
     // [CHAT-OPTIONS v8.62.0] أزرار الترويسة — ربط مباشر + مستمع على الحاوية
     // حتى لو أُعيد بناء الترويسة أو أُضيف الزر بعد البناء.
     bindHeaderButton('hck-chatopts-btn', () => openChatOptions());
@@ -2400,7 +2433,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    el('hck-archive-dialog')?.remove();discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2409,7 +2442,7 @@
     state.name = String(name || jid);
     state.sourceNumberId=String(sourceNumberId);
     state.phoneNumber = ''; // only the server-verified source may populate this
-    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
+    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.searchContext=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
@@ -2425,6 +2458,7 @@
     paintAvatar(isDirect);
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
+    if(el('hck-archive-search'))el('hck-archive-search').style.display=isDirect?'':'none';
     state.filter='';
     setCurtain(false, true);
     el('hck-bg')?.classList?.add?.('open');

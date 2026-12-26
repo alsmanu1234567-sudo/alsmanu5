@@ -116,12 +116,12 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
   view.innerHTML=`<div class="settings-page">${backButton}<section class="card">جارٍ تحميل حالة أرشيف الشات…</section></div>`;el('settings-back').onclick=renderHome;
   let state;try{state=await archiveApi()}catch(e){if(activeArchive())view.querySelector('.card').textContent=e.message;return}if(!activeArchive())return;
   view.innerHTML=`<div class="settings-page">${backButton}<section class="card"><h2>💬 أرشيف المحادثات الخاصة</h2>
-   <p class="note">اختياري وللمالك فقط. يحفظ رسائل الخاص بحسب الرقم، ولا يحفظ محادثات المجموعات. تُحفظ نصوص الرسائل ومعلومات الوسائط ومراجع تنزيلها، <b>ولا تُرفع ملفات الصور والفيديو أو مصغراتها</b>.</p>
+   <p class="note">اختياري وللمالك فقط. يحفظ رسائل الخاص بحسب الرقم، ولا يحفظ سجل المجموعات تلقائياً؛ قد تُحفظ رسالة صوتية من مجموعة عند اختيار تفريغها. تُحفظ نصوص الرسائل ومعلومات الوسائط ومراجع تنزيلها، <b>ولا تُرفع ملفات الصور والفيديو أو مصغراتها</b>.</p>
    <p class="note">المستودع خاص لكنه غير مشفّر بواسطة البوت: يمكن لمن لديه صلاحية المستودع قراءة الرسائل ومراجع الوسائط الحساسة. قد يتعذر تنزيل الوسيط إذا انتهت صلاحيته أو انقطع الرقم.</p>
    <p class="note">عند الإيقاف تتوقف إضافة ورفع الرسائل الجديدة دون حذف الموجود، ويمكن قراءة المحفوظ. أثناء توقف البوت لا تُسجّل رسائل؛ عند إعادة التفعيل تُستعاد الرسائل المتاحة فقط في ذاكرة البوت المؤقتة، ثم يُتابع الجديد. قد تضيع بعض الرسائل عند إعادة التشغيل.</p>
-   <p class="note">تُحفظ البيانات محلياً أولاً ثم تُزامن دورياً؛ عند تعذر الشبكة تبقى المزامنة معلّقة ويظهر الخطأ. حد ملف المحادثة في GitHub نحو 900 كيلوبايت؛ إن تجاوزه تبقى البيانات محلياً ويظهر خطأ.</p>
+   <p class="note">تُحفظ البيانات محلياً أولاً، ثم تبدأ المزامنة تلقائياً بعد وقت قصير. عند الفشل تبقى معلّقة وتُعاد المحاولة بتدرّج؛ لا يُعد الحفظ مؤكداً في GitHub حتى تنجح المزامنة. حد ملف المحادثة في GitHub نحو 900 كيلوبايت؛ إن تجاوزه تبقى البيانات محلياً ويظهر خطأ.</p>
    <div class="row"><b>الحالة: ${state.enabled?'🟢 مفعّل':'⏸ متوقف'}</b><span class="note">${esc(state.repo||'المستودع لم يُربط بعد')}</span></div>
-   <div class="note">محادثات تنتظر المزامنة: ${esc(state.pending||0)} · آخر نجاح: ${esc(state.lastSuccess||'لم تحدث بعد')}</div>
+   <div class="note">محادثات تنتظر المزامنة: <b>${esc(state.pending||0)}</b> · آخر نجاح سابق: ${esc(state.lastSuccess||'لم تحدث بعد')}<br>آخر محاولة: ${esc(state.lastAttempt||'لم تحدث بعد')} ${state.nextRetryAt?'· إعادة المحاولة تلقائياً بعد تعذّر المزامنة':''}</div>
    ${state.lastError?`<p class="note" role="alert">⚠️ ${esc(state.lastError)}</p>`:''}
    <div class="row"><button class="primary" id="archive-toggle">${state.enabled?'إيقاف الأرشفة':'تفعيل الأرشفة'}</button><button id="archive-sync" ${state.enabled?'':'disabled'}>مزامنة الآن</button><button id="archive-refresh">تحديث الحالة</button></div>
    </section><section class="card"><h3>🗑 تنظيف السجل</h3>

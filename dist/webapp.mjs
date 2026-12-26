@@ -1258,7 +1258,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const limit=Math.min(150,Math.max(10,Number(req.query?.limit)||80)),since=Number(req.query?.since)||0;
     const info=CL().groupInfo(uid,jid,scope);
     let messages=CL().listMessages(uid,jid,since>0?Math.min(150,Math.max(limit,60)):Math.max(limit,CL().CHAT_LOG_LIMITS?.perChat||60),scope);
-    const isDirect=chatKind(jid)==='direct';let archiveWarning='',archiveHasMore=false;
+    const isDirect=chatKind(jid)==='direct';let archiveWarning='',archiveHasMore=false,archiveHasNewer=false;
     if(!since) {
       const combined=new Map();
       if(privateChatArchive && archiveOwner(uid,req)) {
@@ -1276,9 +1276,12 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
         combined.set(String(message.id),merged);
       }
       const all=[...combined.values()].sort(compareChatMessages);
-      const before=String(req.query?.beforeId||'');let end=before?all.findIndex(x=>String(x.id)===before):all.length;
-      if(end<0)throw Error('تعذر تحديد موضع الرسائل القديمة؛ أعد فتح المحادثة');
-      const start=Math.max(0,end-limit);messages=all.slice(start,end);archiveHasMore=start>0;
+      const before=String(req.query?.beforeId||''),around=String(req.query?.aroundId||'');
+      if(before&&around)throw Error('اختر موضعاً واحداً للرسائل');if(before.length>256||around.length>256)throw Error('معرّف الرسالة غير صالح');
+      let start=0,end=all.length;
+      if(around){const anchor=all.findIndex(x=>String(x.id)===around);if(anchor<0)throw Error('تعذر العثور على الرسالة في الأرشيف');start=Math.max(0,anchor-Math.floor(limit/2));end=Math.min(all.length,start+limit);}
+      else {end=before?all.findIndex(x=>String(x.id)===before):all.length;if(end<0)throw Error('تعذر تحديد موضع الرسائل القديمة؛ أعد فتح المحادثة');start=Math.max(0,end-limit);}
+      messages=all.slice(start,end);archiveHasMore=start>0;archiveHasNewer=end<all.length;
     }
     if(since>0)messages=messages.map(m=>({...m,ts:chatTimestamp(m.ts)})).filter(m=>m.ts>since).sort(compareChatMessages);
     messages=messages.map(m=>addStickerSound(uid,sourceNumberId,jid,m));
@@ -1289,8 +1292,22 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       name:isDirect?(contact?.name || lastEntry?.name || (directNumber?'+'+directNumber:'جهة اتصال')):(info.name||null),
       customName:contact?.name || null,contactName:isDirect?(lastEntry?.name||null):null,number:directNumber,
       phoneNumber:isDirect?null:context.phone,sourceNumberId,count:info.count,connected:context.connected},
-      messages,since,archiveWarning,archiveHasMore,cursor:snapshotCursor,lastTs:messages.reduce((max,m)=>Math.max(max,chatTimestamp(m.ts)),0),
+      messages,since,archiveWarning,archiveHasMore,archiveHasNewer,cursor:snapshotCursor,lastTs:messages.reduce((max,m)=>Math.max(max,chatTimestamp(m.ts)),0),
       receipts:Receipts.snapshot(uid,jid,messages.map(m=>m.id),scope)};
+  }));
+  // Search only the authenticated owner's selected private chat and number.
+  // Queries are POST bodies, not written to URLs, search history, or the archive.
+  app.post('/api/wa/chat/archive-search',parseJson,archiveGuard(async(uid,req)=>{
+    const jid=canonChatJid(req.body?.jid);if(!/^[A-Za-z0-9_.-]{1,100}@(s\.whatsapp\.net|lid)$/.test(jid))throw Error('البحث في الأرشيف متاح للمحادثات الفردية فقط');
+    const {numberId:sourceNumberId}=chatContext(uid,req.body?.sourceNumberId,false);
+    const normalize=value=>String(value||'').toLowerCase().normalize('NFKD').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي');
+    const query=normalize(req.body?.query).trim();if(query.length<2||query.length>100)throw Error('اكتب كلمتين أو حرفين على الأقل (حتى 100 حرف)');
+    const archive=await privateChatArchive.read(sourceNumberId,jid),map=new Map();
+    for(const row of archive.records||[])if(row?.message?.id)map.set(String(row.message.id),row.message);
+    for(const m of CL().listMessages(uid,jid,CL().CHAT_LOG_LIMITS?.perChat||60,{sourceNumberId})){const old=map.get(String(m.id));map.set(String(m.id),{...old,...m,transcript:m.transcript||old?.transcript});}
+    chatContext(uid,sourceNumberId,false);
+    const matches=[...map.values()].filter(m=>!m.revoked&&!m.viewOnce&&!m.silent && [m.text,m.transcript,m.fileName].some(value=>normalize(value).includes(query))).sort(compareChatMessages).reverse();
+    return {matches:matches.slice(0,40).map(m=>{const text=[m.text,m.transcript,m.fileName].find(x=>normalize(x).includes(query))||'';const index=normalize(text).indexOf(query),start=Math.max(0,index-100);return {id:String(m.id),ts:chatTimestamp(m.ts),text:(start?'…':'')+String(text).slice(start,start+300),fromMe:Boolean(m.fromMe),type:m.type||'text'};}),total:matches.length,limited:matches.length>40,warning:archive.warning||''};
   }));
   // ══════════ [CHAT-OPTIONS v8.60.0] ترجمة الرسائل + السبام ══════════
   const chatJidOf = (value) => {
@@ -2357,7 +2374,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
-<script defer src="/settings-web.js?v=fonts2" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
+<script defer src="/settings-web.js?v=archive2" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
@@ -4595,6 +4612,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=chatorder1"></script>
+<script defer src="/group-chat-web.js?v=archive2"></script>
 </body>
 </html>`;
