@@ -4396,7 +4396,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
-<script defer src="/chats-web.js?v=8.94.2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=voice13"></script>
+<script defer src="/chats-web.js?v=chatstudio1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=voice14"></script>
 </body>
 </html>`;

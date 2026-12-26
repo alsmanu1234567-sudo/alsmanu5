@@ -107,16 +107,12 @@
 
   const CSS = `
   .ch-wrap{display:grid;gap:12px;padding-bottom:26px}
-  .ch-head{display:flex;align-items:center;gap:10px;padding:15px 16px;border:1px solid #ff203833;border-radius:18px;
-    background:linear-gradient(135deg,rgba(30,4,12,.95),rgba(6,4,8,.95));box-shadow:0 16px 40px #00000066}
-  .ch-head .skull{width:46px;height:46px;flex:none;display:grid;place-items:center;font-size:23px;border-radius:12px;
-    background:radial-gradient(circle at 30% 20%,#ff2038,#32040d 70%);border:1px solid #ff203866;box-shadow:0 0 20px #ff203855}
-  .ch-head .tt{flex:1;min-width:0}
-  .ch-head b{display:block;font-size:16px;color:#ffe3e7;text-shadow:0 0 14px #ff203888}
-  .ch-head small{display:block;margin-top:3px;font-family:ui-monospace,monospace;font-size:10.5px;color:#ff8b99;direction:ltr;text-align:right}
-  .ch-add{border:1px solid #8bff3d55;background:#0a1805;color:#a9ff7a;border-radius:10px;padding:10px 13px;
-    font:inherit;font-size:12px;font-weight:900;cursor:pointer;white-space:nowrap}
-  .ch-add:hover{background:#12290a}
+  .ch-head{display:flex;align-items:center;gap:12px;padding:16px;border:1px solid var(--line,#574150);border-radius:20px;background:var(--card,#1a1018);color:var(--txt,#fff);box-shadow:0 12px 30px #0002}
+  .ch-head .ch-emblem{width:48px;height:48px;flex:none;display:grid;place-items:center;border-radius:15px;background:var(--card2,#281c29);border:1px solid var(--line,#574150);color:var(--acc,#ff8294)}
+  .ch-emblem svg{width:25px;height:25px;display:block}.ch-head .tt{flex:1;min-width:0;display:grid;gap:4px}.ch-head .tt b{font-size:16px;color:var(--txt,#fff);text-shadow:none;line-height:1.3}.ch-head .tt small{font-size:11px;font-weight:500;color:var(--mut,#aaa);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ch-add{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;border:1px solid var(--acc,#ff8294);background:var(--acc,#ff8294);color:var(--accD,#211);border-radius:12px;padding:9px 13px;font:inherit;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}.ch-add svg{width:16px;height:16px;flex:none}.ch-add:active{transform:scale(.97)}
+  .ch-account{display:grid;gap:8px;padding:13px 15px;border:1px solid var(--line,#574150);border-radius:16px;background:var(--card,#1a1018);color:var(--txt,#fff)}.ch-account>span{font-size:11px;font-weight:700;color:var(--mut,#aaa)}.ch-account select{width:100%;min-height:43px;box-sizing:border-box;direction:ltr;text-align:right}
+  @media(max-width:360px){.ch-head{gap:8px;padding:12px}.ch-head .ch-emblem{width:40px;height:40px;border-radius:12px}.ch-add{padding:8px;font-size:11px}}
   .ch-tools{display:flex;gap:8px}
   .ch-find{flex:1;min-width:0;padding:10px 12px;border-radius:10px;border:1px solid #ff203830;background:#08050a;
     color:#f4ece8;font:inherit;font-size:12.5px;font-family:ui-monospace,monospace;outline:none}
@@ -197,11 +193,11 @@
     ensureStyle();
     view.innerHTML = `<div class="ch-wrap">
       <div class="ch-head">
-        <div class="skull">💀</div>
-        <div class="tt"><b>الشات</b><small>// DIRECT_CHANNELS · ${state.chats.length}</small></div>
-        <button class="ch-add" id="ch-add">＋ إضافة رقم</button>
+        <div class="ch-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3h-5l-3.5 2.5v-2.5H7a3 3 0 0 1-3-3z"/><path d="M20 9.5a3 3 0 0 1 1 2.25v3a3 3 0 0 1-3 3h-.5v2l-2.7-2"/><path d="M8 10.5h7M8 12.5h4"/></svg></div>
+        <div class="tt"><b>الشات</b><small>${state.chats.length} محادثة · رسائلك</small></div>
+        <button class="ch-add" id="ch-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>إضافة رقم</span></button>
       </div>
-      <label class="ch-field"><span>رقم واتساب لهذا القسم</span><select id="ch-source" class="ch-find"><option value="">اختر رقمك</option>${state.numbers.map(n=>`<option value="${esc(n.id)}" ${state.sourceNumberId===n.id?'selected':''}>${esc(n.label || n.number)} · ${n.connected?'متصل':'غير متصل'}</option>`).join('')}</select></label>
+      <label class="ch-account"><span>رقم واتساب لهذا القسم</span><select id="ch-source" class="ch-find" dir="ltr"><option value="">اختر رقمك</option>${state.numbers.map(n=>`<option value="${esc(n.id)}" ${state.sourceNumberId===n.id?'selected':''}>${esc(n.label || n.number)} · ${n.connected?'متصل':'غير متصل'}</option>`).join('')}</select></label>
       <div class="ch-tools"><input class="ch-find" id="ch-find" type="search" placeholder="// ابحث باسم أو رقم أو نص رسالة…" value="${esc(state.filter)}"></div>
       <div class="ch-list" id="ch-list">${listHTML()}</div>
       ${state.message ? `<div class="ch-msg">${esc(state.message)}</div>` : ''}
@@ -210,6 +206,8 @@
   }
 
   function repaintList() {
+    const summary = root?.querySelector('.ch-head .tt small');
+    if (summary) summary.textContent = `${state.chats.length} محادثة · رسائلك`;
     const box = el('ch-list');
     if (box) box.innerHTML = listHTML();
     wire();

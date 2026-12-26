@@ -7,6 +7,7 @@
   if (window.ChatUI) return;
 
   const BG_IMAGE = '/hacker-bg.jpg';
+  const CHAT_AVATAR_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3-6 7-6s6.5 2 7 6"/></svg>';
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tokenOf = () => {
     try { return new URLSearchParams(location.search).get('token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
@@ -72,7 +73,7 @@
   .hck-pill.live{color:#a9ff7a;border-color:#8bff3d4d;background:#0a1805}.hck-pill.live i{background:var(--acid);box-shadow:0 0 8px var(--acid)}
   .hck-pill.bad{color:#ffb3b3;border-color:#ff20388c;background:#25040a}
   @keyframes hck-pulse{0%,100%{opacity:1}50%{opacity:.25}}
-  .hck-av img{width:100%;height:100%;object-fit:cover;border-radius:11px}
+  .hck-av img{width:100%;height:100%;object-fit:cover;border-radius:11px}.hck-av svg{width:24px;height:24px}
   .hck-title{cursor:pointer}
   .hck-ico{width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:10px;cursor:pointer;font-size:16px;
     border:1px solid #ff203833;background:#14040988;color:#ffd9de}
@@ -151,13 +152,15 @@
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hck-note.ok{color:#a9ff7a}.hck-note.err{color:#ff9aa6}.hck-note.warn{color:#ffd166}
 
-  .hck-vdraft{margin:0 0 10px;padding:13px;border:1px solid var(--line,#744);border-radius:19px;background:var(--card,#1a1018);color:var(--txt,#fff);box-shadow:0 15px 36px #0005;animation:voiceStudioIn .32s cubic-bezier(.2,.8,.2,1) both;max-height:min(55vh,420px);overflow:auto;overscroll-behavior:contain}
+  .hck-vdraft{margin:0 0 10px;padding:14px;border:1px solid var(--line,#744);border-radius:20px;background:var(--card,#1a1018);color:var(--txt,#fff);box-shadow:0 16px 44px #0004;animation:voiceStudioIn .38s cubic-bezier(.2,.8,.2,1) both;max-height:min(60vh,480px);overflow:auto;overscroll-behavior:contain}
   @keyframes voiceStudioIn{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
-  .hck-vdraft-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.hck-vdraft-head b,.hck-vdraft-head small{display:block}.hck-vdraft-head b{font-size:15px}.hck-vdraft-head small{color:var(--acc,#ff8294);font:700 9px ui-monospace,monospace;letter-spacing:1.2px;margin-bottom:3px}
-  .hck-vdraft-head button{width:32px;height:32px;border:1px solid var(--line,#744);border-radius:10px;background:var(--card2,#271b25);color:var(--txt,#fff);cursor:pointer}
-  .hck-vdraft-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.hck-vdraft-choices button{min-width:0;text-align:right;padding:9px 8px;border:1px solid var(--line,#744);border-radius:13px;background:var(--card2,#271b25);color:var(--txt,#fff);font:inherit;cursor:pointer;transition:transform .18s,border-color .18s,box-shadow .18s}.hck-vdraft-choices button:active{transform:scale(.96)}.hck-vdraft-choices button.selected{border-color:var(--acc,#ff8294);box-shadow:inset 0 0 0 1px var(--acc,#ff8294),0 4px 15px #0002}.hck-vdraft-choices button:disabled{opacity:.65;cursor:wait}.hck-vdraft-choices span,.hck-vdraft-choices b,.hck-vdraft-choices small{display:block}.hck-vdraft-choices span{font-size:19px}.hck-vdraft-choices b{font-size:11px;margin-top:3px}.hck-vdraft-choices small{font-size:9px;color:var(--mut,#aaa);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .hck-vdraft-status{font-size:11px;color:var(--mut,#bbb);margin:10px 1px 7px;min-height:16px}.hck-vdraft audio{width:100%;height:34px;margin:0 0 8px}.hck-vdraft audio[hidden],.hck-vdraft [hidden]{display:none!important}.hck-vdraft-actions{display:flex;gap:7px}.hck-vdraft-actions button{flex:1;min-height:39px;border:1px solid var(--line,#744);border-radius:11px;background:var(--card2,#271b25);color:var(--txt,#fff);font:700 12px inherit;cursor:pointer}.hck-vdraft-actions [data-voice-send]{background:var(--acc,#ff8294);border-color:var(--acc,#ff8294);color:var(--accD,#19060a)}
-  @media(prefers-reduced-motion:reduce){.hck-vdraft{animation:none}.hck-vdraft-choices button{transition:none}}
+  .hck-vdraft-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}.hck-vdraft-head b,.hck-vdraft-head small{display:block}.hck-vdraft-head b{font-size:15px;line-height:1.35}.hck-vdraft-head small{color:var(--acc,#ff8294);font:700 9px ui-monospace,monospace;letter-spacing:1.3px;margin-bottom:4px}
+  .hck-vdraft-head button{width:34px;height:34px;border:1px solid var(--line,#744);border-radius:11px;background:var(--card2,#271b25);color:var(--txt,#fff);font-size:17px;cursor:pointer}
+  .hck-vdraft-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.hck-vdraft-choices button{min-width:0;text-align:right;padding:9px;border:1px solid var(--line,#744);border-radius:13px;background:var(--card2,#271b25);color:var(--txt,#fff);font:inherit;cursor:pointer;transition:transform .18s,border-color .18s,box-shadow .18s}.hck-vdraft-choices button:active{transform:scale(.96)}.hck-vdraft-choices button.selected{border-color:var(--acc,#ff8294);box-shadow:inset 0 0 0 1px var(--acc,#ff8294),0 4px 15px #0002}.hck-vdraft-choices button:disabled{opacity:.65;cursor:wait}.hck-vdraft-choices span,.hck-vdraft-choices b,.hck-vdraft-choices small{display:block}.hck-vdraft-choices span{width:22px;height:22px;color:var(--acc,#ff8294)}.hck-vdraft-choices svg{width:100%;height:100%}.hck-vdraft-choices b{font-size:11px;margin-top:4px}.hck-vdraft-choices small{font-size:9px;color:var(--mut,#aaa);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hck-vdraft-live{padding:12px;border:1px solid var(--line,#744);border-radius:15px;background:var(--card2,#271b25);animation:voiceStudioIn .24s ease-out both}.hck-vdraft-live-top{display:flex;align-items:center;gap:7px}.hck-vdraft-live-top i{width:8px;height:8px;border-radius:50%;background:var(--acc,#ff8294);box-shadow:0 0 0 4px color-mix(in srgb,var(--acc,#ff8294) 15%,transparent);animation:voiceStudioPulse 1.5s ease-in-out infinite}.hck-vdraft-live-top b{font-size:11px;flex:1}.hck-vdraft-clock{direction:ltr;font:700 15px ui-monospace,monospace;letter-spacing:1px;font-variant-numeric:tabular-nums;color:var(--txt,#fff)}
+  @keyframes voiceStudioPulse{50%{opacity:.45;box-shadow:0 0 0 7px transparent}}.hck-vdraft-wave{display:flex;direction:ltr;align-items:center;justify-content:center;gap:3px;height:54px;overflow:hidden;margin:5px 0}.hck-vdraft-wave i{width:3px;height:42px;flex:1;max-width:5px;border-radius:5px;background:var(--acc,#ff8294);opacity:.82;transform:scaleY(.08);transition:transform .08s linear;will-change:transform}.hck-vdraft-live-foot{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--mut,#aaa)}.hck-vdraft[data-phase="paused"] .hck-vdraft-wave i{opacity:.45}.hck-vdraft[data-phase="paused"] .hck-vdraft-live-top i{animation:none;opacity:.5}
+  .hck-vdraft-status{font-size:11px;color:var(--mut,#bbb);margin:10px 1px 7px;min-height:16px}.hck-vdraft audio{width:100%;height:34px;margin:0 0 8px}.hck-vdraft [hidden]{display:none!important}.hck-vdraft-actions{display:flex;gap:7px}.hck-vdraft-actions button{flex:1;min-width:0;min-height:42px;border:1px solid var(--line,#744);border-radius:12px;background:var(--card2,#271b25);color:var(--txt,#fff);font:inherit;font-size:11px;font-weight:800;cursor:pointer;transition:transform .16s,opacity .16s}.hck-vdraft-actions button:active{transform:scale(.96)}.hck-vdraft-actions [data-voice-send]{background:var(--acc,#ff8294);border-color:var(--acc,#ff8294);color:var(--accD,#19060a)}.hck-vdraft-actions [data-voice-cancel-inline]{flex:0 0 44px;font-size:17px}.hck-vdraft-actions button:focus-visible,.hck-vdraft-choices button:focus-visible,.hck-vdraft-head button:focus-visible{outline:2px solid var(--acc,#ff8294);outline-offset:2px}
+  @media(prefers-reduced-motion:reduce){.hck-vdraft,.hck-vdraft-live,.hck-vdraft-live-top i{animation:none}.hck-vdraft-choices button,.hck-vdraft-wave i,.hck-vdraft-actions button{transition:none}}
 
   /* توست */
   .hck-toast{position:fixed;right:50%;bottom:22px;z-index:10020;max-width:calc(100% - 28px);transform:translate(50%,18px);opacity:0;
@@ -1833,44 +1836,96 @@
     await uploadBlob(file, kindOfFile(file), file.name || 'ملف');
   }
   const voiceChoices = [
-    ['natural', '🎙️', 'الطبيعي', 'صوتك الأصلي'],
-    ['hacker', '🎭', 'هاكر', 'عميق وإلكتروني'],
-    ['scary', '👻', 'مرعب', 'غليظ مع صدى'],
-    ['robot', '🤖', 'روبوت', 'معدني وآلي'],
-    ['funny', '😂', 'مضحك', 'كرتوني ورفيع'],
-    ['radio', '📻', 'راديو', 'جهاز اتصال'],
+    ['natural', '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/>', 'الطبيعي', 'صوتك الأصلي'],
+    ['hacker', '<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>', 'هاكر', 'عميق وإلكتروني'],
+    ['scary', '<path d="M5 20V10a7 7 0 0 1 14 0v10l-2.3-1.7L14.4 20 12 18.3 9.6 20l-2.3-1.7Z"/><path d="M9 11h.01M15 11h.01M10 14c1.2 1 2.8 1 4 0"/>', 'مرعب', 'غليظ مع صدى'],
+    ['robot', '<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6M2 12h2m16 0h2"/>', 'روبوت', 'معدني وآلي'],
+    ['funny', '<circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M8 14c1.5 3 6.5 3 8 0"/>', 'مضحك', 'كرتوني ورفيع'],
+    ['radio', '<rect x="3" y="8" width="18" height="12" rx="3"/><path d="m5 8 11-5M7 12h7m-7 3h4m6-3h.01m-.01 3h.01"/>', 'راديو', 'جهاز اتصال'],
   ];
   let voiceDraft = null;
+  function closeVoiceMeter(d) {
+    clearInterval(d.clockTimer); cancelAnimationFrame(d.waveFrame);
+    try { d.meterSource?.disconnect(); } catch {}
+    try { d.meterContext?.close()?.catch?.(() => {}); } catch {}
+    d.meterSource = null; d.meterContext = null; d.analyser = null;
+  }
   function discardVoiceDraft() {
     const draft = voiceDraft; voiceDraft = null;
     if (!draft) return;
-    clearTimeout(draft.timer); draft.abort?.abort();
+    closeVoiceMeter(draft); draft.abort?.abort();
     if (draft.url) URL.revokeObjectURL(draft.url);
-    try { if (draft.recorder?.state === 'recording') draft.recorder.stop(); } catch {}
+    try { if (draft.recorder && draft.recorder.state !== 'inactive') draft.recorder.stop(); } catch {}
     try { draft.stream?.getTracks().forEach(t => t.stop()); } catch {}
     state.rec = null;
     el('hck-voice-panel')?.remove();
     const mic = el('hck-mic'); if (mic) { mic.classList.remove('rec'); mic.setAttribute('aria-expanded', 'false'); }
   }
+  function voiceElapsed(d) {
+    return Math.max(0, (d.elapsedMs || 0) + (d.phase === 'recording' ? performance.now() - d.segmentStart : 0));
+  }
+  function voiceClock(ms) {
+    const seconds = Math.min(120, Math.floor(ms / 1000));
+    return String(Math.floor(seconds / 60)).padStart(2,'0') + ':' + String(seconds % 60).padStart(2,'0');
+  }
   function paintVoiceDraft() {
     const d = voiceDraft, panel = el('hck-voice-panel'); if (!d || !panel) return;
+    const live = d.phase === 'recording' || d.phase === 'paused';
+    panel.dataset.phase = d.phase;
+    panel.querySelector('.hck-vdraft-choices').hidden = live || d.phase === 'finishing' || d.phase === 'sending';
     panel.querySelectorAll('[data-voice-choice]').forEach(b => {
       const selected = b.dataset.voiceChoice === d.effect;
       b.classList.toggle('selected', selected); b.setAttribute('aria-pressed', String(selected));
-      b.disabled = d.phase === 'recording' || d.phase === 'starting' || d.phase === 'processing' || d.phase === 'sending';
+      b.disabled = live || d.phase === 'starting' || d.phase === 'processing' || d.phase === 'finishing' || d.phase === 'sending';
     });
+    panel.querySelector('.hck-vdraft-head b').textContent = live ? 'رسالتك الصوتية' : 'اختار صوتك';
+    panel.querySelector('.hck-vdraft-live').hidden = !live;
+    panel.querySelector('.hck-vdraft-live-top b').textContent = d.phase === 'paused' ? 'متوقف مؤقتاً' : 'جارٍ التسجيل';
+    panel.querySelector('.hck-vdraft-clock').textContent = voiceClock(voiceElapsed(d));
+    panel.querySelector('.hck-vdraft-live-foot span').textContent = voiceChoices.find(v => v[0] === d.effect)?.[2] || 'الطبيعي';
+    panel.querySelector('.hck-vdraft-meter-note').textContent = d.meterUnavailable ? 'الموجة غير مدعومة في المتصفح' : 'الموجة تتفاعل مع صوتك';
     const msg = panel.querySelector('.hck-vdraft-status');
-    msg.textContent = ({choose:'اختار الصوت، ثم ابدأ التسجيل · الحد دقيقتان', starting:'جارٍ فتح الميكروفون…', recording:'🔴 جارٍ التسجيل · اضغط إيقاف للمعاينة', processing:'جارٍ تجهيز المعاينة…', ready:d.passthrough ? 'تعذّرت المعالجة · المعاينة الأصلية' : 'اسمع التسجيل قبل الإرسال، أو جرّب صوتاً آخر', sending:'جارٍ تجهيز وإرسال الصوت…', error:d.error || 'تعذّر تجهيز الصوت'})[d.phase] || '';
+    msg.textContent = ({choose:'اختار الصوت، ثم ابدأ التسجيل · الحد دقيقتان', starting:'جارٍ فتح الميكروفون…', recording:'تقدر توقف مؤقتاً أو تعاين قبل الإرسال', paused:'التسجيل محفوظ مؤقتاً · اضغط متابعة', finishing:'جارٍ إنهاء التسجيل…', processing:'جارٍ تجهيز الصوت…', ready:d.passthrough ? 'تعذّرت المعالجة · المعاينة الأصلية' : 'اسمع التسجيل قبل الإرسال، أو جرّب صوتاً آخر', sending:'جارٍ تجهيز وإرسال الصوت…', error:d.error || 'تعذّر تجهيز الصوت'})[d.phase] || '';
     const start = panel.querySelector('[data-voice-start]');
-    start.hidden = !['choose','recording','ready','error'].includes(d.phase);
-    start.textContent = d.phase === 'recording' ? '⏹ إيقاف ومعاينة' : d.raw ? '↻ تسجيل جديد' : '🎤 بدء التسجيل';
-    const send = panel.querySelector('[data-voice-send]');
-    send.hidden = d.phase !== 'ready';
+    start.hidden = !['choose','ready','error'].includes(d.phase);
+    start.textContent = d.raw ? 'تسجيل جديد' : 'بدء التسجيل';
+    const pause = panel.querySelector('[data-voice-pause]'); pause.hidden = !live;
+    pause.textContent = d.phase === 'paused' ? '▶ متابعة' : 'Ⅱ إيقاف مؤقت';
+    pause.setAttribute('aria-label', d.phase === 'paused' ? 'متابعة التسجيل' : 'إيقاف التسجيل مؤقتاً');
+    panel.querySelector('[data-voice-review]').hidden = !live;
+    panel.querySelector('[data-voice-cancel-inline]').hidden = !live;
+    panel.querySelector('[data-voice-send]').hidden = !(live || d.phase === 'ready');
     panel.querySelector('[data-voice-retry]').hidden = d.phase !== 'error' || !d.raw;
     const audio = panel.querySelector('audio');
     audio.hidden = d.phase !== 'ready';
     if (d.phase === 'ready' && audio.src !== d.url) audio.src = d.url;
     panel.querySelector('[data-voice-cancel]').disabled = d.phase === 'sending';
+  }
+  function startVoiceMeter(d, stream) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) { d.meterUnavailable = true; return; }
+    try {
+      const context = new Context(); d.meterContext = context;
+      const analyser = context.createAnalyser(); analyser.fftSize = 512;
+      const source = context.createMediaStreamSource(stream); source.connect(analyser);
+      d.meterSource = source; d.analyser = analyser; d.meterUnavailable = false;
+      context.resume?.().catch?.(() => {});
+      const samples = new Uint8Array(analyser.fftSize); let last = 0;
+      const draw = (now) => {
+        if (voiceDraft !== d || !d.analyser) return;
+        if (d.phase === 'recording' && now - last >= 65) {
+          last = now; analyser.getByteTimeDomainData(samples);
+          const bars = el('hck-voice-panel')?.querySelectorAll('.hck-vdraft-wave i') || [];
+          bars.forEach((bar, index) => {
+            const start = Math.floor(index * samples.length / bars.length), end = Math.floor((index + 1) * samples.length / bars.length);
+            let peak = 0; for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(samples[i] - 128) / 128);
+            bar.style.transform = `scaleY(${Math.max(.08, Math.min(1, Math.pow(peak, .65) * 2.8)).toFixed(3)})`;
+          });
+        }
+        d.waveFrame = requestAnimationFrame(draw);
+      };
+      d.waveFrame = requestAnimationFrame(draw);
+    } catch { d.meterUnavailable = true; try { d.meterContext?.close(); } catch {} d.meterContext=null; d.analyser=null; }
   }
   async function voiceEffectRequest(blob, effect, format, d, signal) {
     const query = new URLSearchParams({jid:d.jid,sourceNumberId:d.source, effect, format});
@@ -1900,11 +1955,26 @@
       } else { d.phase = 'error'; d.error = error.message; }
       paintVoiceDraft();
     }
+    if (voiceDraft === d && d.phase === 'ready' && d.intent === 'send') { d.intent = ''; void sendVoiceDraft(d); }
+    else if (d.phase === 'error') d.intent = '';
+  }
+  function finishVoiceDraft(d, intent = 'review') {
+    if (voiceDraft !== d || !['recording','paused'].includes(d.phase)) return;
+    d.elapsedMs = voiceElapsed(d); d.intent = intent; d.phase = 'finishing'; paintVoiceDraft();
+    try { d.recorder.stop(); }
+    catch (error) { closeVoiceMeter(d); d.stream?.getTracks().forEach(t=>t.stop()); state.rec=null; d.phase='error'; d.error='تعذّر إنهاء التسجيل'; paintVoiceDraft(); }
+  }
+  function togglePauseVoiceDraft(d) {
+    if (voiceDraft !== d) return;
+    try {
+      if (d.phase === 'recording') { d.recorder.pause(); d.elapsedMs = voiceElapsed(d); d.phase='paused'; }
+      else if (d.phase === 'paused') { d.recorder.resume(); d.segmentStart=performance.now(); d.phase='recording'; }
+      paintVoiceDraft();
+    } catch { toast('الإيقاف المؤقت غير مدعوم في هذا المتصفح'); }
   }
   async function beginVoiceDraft(d) {
-    if (d.phase === 'recording') { try { d.recorder.stop(); } catch {} return; }
     if (!navigator?.mediaDevices?.getUserMedia || !window.MediaRecorder) { d.phase='error'; d.error='التسجيل غير مدعوم في هذا المتصفح'; paintVoiceDraft(); return; }
-    d.abort?.abort(); if (d.url) { URL.revokeObjectURL(d.url); d.url = ''; } d.raw = null; d.preview = null;
+    d.abort?.abort(); if (d.url) { URL.revokeObjectURL(d.url); d.url = ''; } d.raw = null; d.preview = null; d.intent=''; d.elapsedMs=0; d.failed=false;
     d.phase = 'starting'; paintVoiceDraft();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({audio:true});
@@ -1915,21 +1985,27 @@
       const recorder = new MediaRecorder(stream, mime ? {mimeType:mime} : undefined), chunks = [];
       d.recorder = recorder; state.rec = recorder;
       recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
-      recorder.onerror = () => { if (voiceDraft === d) { d.error='تعذّر تسجيل الصوت'; d.phase='error'; paintVoiceDraft(); } };
+      recorder.onerror = () => { if (voiceDraft === d) { d.failed=true; closeVoiceMeter(d); stream.getTracks().forEach(t=>t.stop()); state.rec=null; d.error='تعذّر تسجيل الصوت'; d.phase='error'; paintVoiceDraft(); } };
       recorder.onstop = () => {
-        clearTimeout(d.timer); stream.getTracks().forEach(t=>t.stop());
+        closeVoiceMeter(d); stream.getTracks().forEach(t=>t.stop());
         if (state.rec === recorder) state.rec = null;
-        if (voiceDraft !== d || d.epoch !== state.scopeEpoch) return;
+        if (voiceDraft !== d || d.epoch !== state.scopeEpoch || d.failed) return;
         el('hck-mic')?.classList.remove('rec');
         d.raw = new Blob(chunks, {type:recorder.mimeType || mime || 'audio/webm'});
-        if (d.raw.size < 900 || d.raw.size > 10 * 1024 * 1024) { d.phase='error'; d.error='التسجيل قصير جداً أو أكبر من 10 ميجابايت'; paintVoiceDraft(); return; }
+        if (d.raw.size < 900 || d.raw.size > 10 * 1024 * 1024) { d.intent=''; d.phase='error'; d.error='التسجيل قصير جداً أو أكبر من 10 ميجابايت'; paintVoiceDraft(); return; }
         void previewVoiceDraft(d);
       };
-      recorder.start(); d.phase='recording'; el('hck-mic')?.classList.add('rec'); paintVoiceDraft();
-      d.timer = setTimeout(() => { if (voiceDraft === d && recorder.state === 'recording') recorder.stop(); }, 120000);
-    } catch (error) { d.stream?.getTracks().forEach(t=>t.stop()); if (voiceDraft === d) { d.phase='error'; d.error='تعذّر فتح الميكروفون: '+error.message; paintVoiceDraft(); } }
+      recorder.start(); d.segmentStart=performance.now(); d.phase='recording'; startVoiceMeter(d,stream); el('hck-mic')?.classList.add('rec'); paintVoiceDraft();
+      d.clockTimer = setInterval(() => {
+        if (voiceDraft !== d) return;
+        const elapsed = voiceElapsed(d), clock = el('hck-voice-panel')?.querySelector('.hck-vdraft-clock');
+        if (clock) clock.textContent = voiceClock(elapsed);
+        if (d.phase === 'recording' && elapsed >= 120000) finishVoiceDraft(d, 'review');
+      }, 120);
+    } catch (error) { closeVoiceMeter(d); d.stream?.getTracks().forEach(t=>t.stop()); if (state.rec === d.recorder) state.rec=null; if (voiceDraft === d) { d.phase='error'; d.error='تعذّر فتح الميكروفون: '+error.message; paintVoiceDraft(); } }
   }
   async function sendVoiceDraft(d) {
+    if (['recording','paused'].includes(d.phase)) { finishVoiceDraft(d,'send'); return; }
     if (d.phase !== 'ready' || !d.preview) return;
     d.phase='sending'; paintVoiceDraft();
     const controller = new AbortController(); d.abort=controller;
@@ -1943,18 +2019,22 @@
     } catch (error) { if (voiceDraft === d && error.name !== 'AbortError') { d.phase='error'; d.error=error.message; paintVoiceDraft(); } }
   }
   function openVoiceDraft() {
-    if (voiceDraft) { if (voiceDraft.phase === 'recording') void beginVoiceDraft(voiceDraft); else if (voiceDraft.phase !== 'sending') discardVoiceDraft(); return; }
+    if (voiceDraft) { if (['recording','paused'].includes(voiceDraft.phase)) togglePauseVoiceDraft(voiceDraft); else if (!['sending','finishing'].includes(voiceDraft.phase)) discardVoiceDraft(); return; }
     if (!state.jid || !state.sourceNumberId) { toast('اختر محادثة أولاً'); return; }
     const d = voiceDraft = {effect:'natural', phase:'choose', epoch:state.scopeEpoch, source:state.sourceNumberId, jid:state.jid};
     const panel = document.createElement('section');
     panel.id='hck-voice-panel'; panel.className='hck-vdraft'; panel.setAttribute('aria-label','تسجيل رسالة صوتية');
-    panel.innerHTML = `<div class="hck-vdraft-head"><div><small>VOICE STUDIO</small><b>اختار صوتك</b></div><button type="button" data-voice-cancel aria-label="إلغاء التسجيل">✕</button></div>
-      <div class="hck-vdraft-choices">${voiceChoices.map(([id,icon,name,description])=>`<button type="button" data-voice-choice="${id}" aria-pressed="false"><span>${icon}</span><b>${name}</b><small>${description}</small></button>`).join('')}</div>
+    panel.innerHTML = `<div class="hck-vdraft-head"><div><small>VOICE STUDIO</small><b>اختار صوتك</b></div><button type="button" data-voice-cancel aria-label="إلغاء التسجيل">×</button></div>
+      <div class="hck-vdraft-choices">${voiceChoices.map(([id,icon,name,description])=>`<button type="button" data-voice-choice="${id}" aria-pressed="false"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span><b>${name}</b><small>${description}</small></button>`).join('')}</div>
+      <div class="hck-vdraft-live" hidden><div class="hck-vdraft-live-top"><i></i><b>جارٍ التسجيل</b><time class="hck-vdraft-clock" aria-label="مدة التسجيل">00:00</time></div><div class="hck-vdraft-wave" aria-label="موجة الصوت">${'<i></i>'.repeat(34)}</div><div class="hck-vdraft-live-foot"><span>الطبيعي</span><span class="hck-vdraft-meter-note">الموجة تتفاعل مع صوتك</span></div></div>
       <div class="hck-vdraft-status" role="status" aria-live="polite"></div><audio controls preload="metadata" hidden aria-label="معاينة التسجيل"></audio>
-      <div class="hck-vdraft-actions"><button type="button" data-voice-start></button><button type="button" data-voice-retry hidden>↻ إعادة المحاولة</button><button type="button" data-voice-send hidden>➤ إرسال الصوت</button></div>`;
+      <div class="hck-vdraft-actions"><button type="button" data-voice-cancel-inline hidden aria-label="إلغاء التسجيل">×</button><button type="button" data-voice-start></button><button type="button" data-voice-pause hidden></button><button type="button" data-voice-review hidden>معاينة</button><button type="button" data-voice-retry hidden>إعادة المحاولة</button><button type="button" data-voice-send hidden>إرسال</button></div>`;
     el('hck-saved').hidden = true; el('hck-saved').before(panel); el('hck-mic').setAttribute('aria-expanded','true');
     panel.querySelector('[data-voice-cancel]').onclick = discardVoiceDraft;
+    panel.querySelector('[data-voice-cancel-inline]').onclick = discardVoiceDraft;
     panel.querySelector('[data-voice-start]').onclick = () => void beginVoiceDraft(d);
+    panel.querySelector('[data-voice-pause]').onclick = () => togglePauseVoiceDraft(d);
+    panel.querySelector('[data-voice-review]').onclick = () => finishVoiceDraft(d,'review');
     panel.querySelector('[data-voice-send]').onclick = () => void sendVoiceDraft(d);
     panel.querySelector('[data-voice-retry]').onclick = () => void previewVoiceDraft(d);
     panel.querySelectorAll('[data-voice-choice]').forEach(b => b.onclick = () => { if (d.effect === b.dataset.voiceChoice) return; d.effect=b.dataset.voiceChoice; paintVoiceDraft(); if (d.raw) void previewVoiceDraft(d); });
@@ -2041,7 +2121,7 @@
     bg.id = 'hck-bg';
     bg.innerHTML = `<div class="hck-layer">
       <header class="hck-head">
-        <div class="hck-av" id="hck-av">☠</div>
+        <div class="hck-av" id="hck-av">${CHAT_AVATAR_ICON}</div>
         <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
         <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
         <button class="hck-ico" id="hck-close" title="إغلاق" aria-label="إغلاق">✕</button>
@@ -2132,7 +2212,7 @@
   }
 
   // [GROUP-PROFILE v8.59.0] صورة المجموعة (أو الشخص) في الرأس فوق «الهيك».
-  // الجمجمة تبقى احتياطاً فقط عند غياب الصورة أو فشل تحميلها.
+  // رمز محايد احتياطي عند غياب الصورة أو فشل تحميلها.
   function paintAvatar(isDirect) {
     const avatar = el('hck-av');
     if (!avatar) return;
@@ -2141,14 +2221,14 @@
     const key = (isDirect ? 'dm:' : 'group:') + sourceNumberId + ':' + jid;
     if (state.avatarKey === key) return;
     state.avatarKey = key;
-    avatar.textContent = '☠';
+    avatar.innerHTML = CHAT_AVATAR_ICON;
     const pic = (isDirect ? '/api/wa/chats/pic?jid=' : '/api/wa/chat/group/pic?jid=') + encodeURIComponent(jid) +
       '&sourceNumberId=' + encodeURIComponent(sourceNumberId) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
     if (typeof Image !== 'function') return;
     const image = new Image();
     image.alt = 'بروفايل';
     image.onload = () => { try { if (state.jid === jid && state.scopeEpoch===epoch) { avatar.textContent = ''; avatar.appendChild(image); } } catch { } };
-    image.onerror = () => { try { if (state.jid === jid && state.scopeEpoch===epoch) avatar.textContent = '☠'; } catch { } };
+    image.onerror = () => { try { if (state.jid === jid && state.scopeEpoch===epoch) avatar.innerHTML = CHAT_AVATAR_ICON; } catch { } };
     image.src = pic;
   }
 
