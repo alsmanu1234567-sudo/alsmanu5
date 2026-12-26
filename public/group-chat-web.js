@@ -173,6 +173,22 @@
   .hck-send{height:44px;padding:0 18px;border:0;border-radius:10px;cursor:pointer;font:inherit;font-size:13px;font-weight:900;
     color:#0a0507;background:linear-gradient(135deg,#ff2038,#ff5a3c);box-shadow:0 8px 22px #ff203855}
   .hck-send:disabled{opacity:.5;cursor:wait}
+  /* WhatsApp-like arrangement, but retains the selected application theme. */
+  #hck-bg .hck-row{display:flex;direction:rtl;align-items:flex-end;gap:8px;min-width:0}
+  #hck-bg .hck-compose-box{display:flex;direction:rtl;align-items:flex-end;flex:1;min-width:0;min-height:48px;padding:2px 3px;box-sizing:border-box;border:1px solid var(--line,#526f5c);border-radius:26px;background:var(--card2,#202c2d)}
+  #hck-bg .hck-compose-box:focus-within{border-color:var(--acc,#25d366)}
+  #hck-bg .hck-row .hck-compose-tool{box-sizing:border-box;display:grid;place-items:center;flex:none;width:42px;height:42px;padding:9px;border:0;border-radius:50%;background:transparent;color:var(--mut,#9da8aa);cursor:pointer}
+  #hck-bg .hck-row .hck-compose-tool:focus-visible,#hck-bg .hck-row .hck-compose-action:focus-visible{outline:2px solid var(--acc,#25d366);outline-offset:2px}
+  #hck-bg .hck-row .hck-compose-tool svg,#hck-bg .hck-row .hck-compose-action svg{width:100%;height:100%;display:block}
+  #hck-bg .hck-row .hck-in{box-sizing:border-box;flex:1;min-width:0;min-height:42px;max-height:120px;padding:10px 4px;resize:none;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--txt,#fff);font:inherit;font-size:14px;line-height:1.45}
+  #hck-bg .hck-row .hck-in:focus{border:0;outline:0;box-shadow:none;background:transparent}
+  #hck-bg .hck-action-slot{display:flex;flex:none;align-items:flex-end}
+  #hck-bg .hck-row .hck-compose-action{box-sizing:border-box;display:grid;place-items:center;flex:none;width:48px;min-width:48px;height:48px;min-height:48px;padding:12px;border:0;border-radius:50%;background:var(--acc,#25d366);color:var(--accD,#102018);box-shadow:none;cursor:pointer}
+  #hck-bg #hck-send svg{transform:scaleX(-1)}
+  #hck-bg .hck-row .hck-compose-action:disabled{opacity:.5;cursor:wait}
+  #hck-bg .hck-row [hidden]{display:none!important}
+  #hck-bg .hck-attach{left:10px;right:auto}
+  @media(max-width:360px){#hck-bg .hck-row{gap:6px}#hck-bg .hck-row .hck-compose-tool{width:38px;height:42px;padding:8px}#hck-bg .hck-row .hck-compose-action{width:46px;min-width:46px;height:46px;min-height:46px;padding:11px}}
   #hck-sub.is-online::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin-inline-end:6px;background:var(--ok,#8bff3d);vertical-align:middle}
   #hck-sub.typing{color:#8bff3d;font-weight:800;animation:hck-typing 1.4s ease-in-out infinite}
   @keyframes hck-typing{0%,100%{opacity:.65}50%{opacity:1}}
@@ -1962,6 +1978,13 @@
     el('hck-in')?.focus?.();
   }
 
+  function syncComposer(){
+    const input=el('hck-in'),mic=el('hck-mic'),sendButton=el('hck-send'),camera=el('hck-camera');
+    if(!input||!mic||!sendButton)return;
+    const hasText=String(input.value||'').trim().length>0;
+    mic.hidden=hasText;mic.disabled=!!state.sending;sendButton.hidden=!hasText;if(camera)camera.hidden=hasText;
+  }
+
   let imageCommandTimer=null;
   function activateImageCommand(){
     const input=el('hck-in');if(!input || !state.jid || el('hck-image-overlay') || el('hck-adult-overlay'))return false;
@@ -1970,7 +1993,7 @@
     const re=/(^|\s)(?:\/[\u200e\u200f\u061c]*(?:صور|سكس)|(?:صور|سكس)[\u200e\u200f\u061c]*\/)(?=$|[\s\u200e\u200f\u061c])/gu;
     let chosen=null,match;while((match=re.exec(value))){const start=match.index+match[1].length,end=match.index+match[0].length;if(end<=cursor && /^[\s\u200e\u200f\u061c]*$/u.test(value.slice(end,cursor)))chosen={start,end};}
     if(!chosen)return false;
-    const adult=value.slice(chosen.start,chosen.end).includes('سكس');input.value=value.slice(0,chosen.start)+value.slice(chosen.end);
+    const adult=value.slice(chosen.start,chosen.end).includes('سكس');input.value=value.slice(0,chosen.start)+value.slice(chosen.end);syncComposer();
     const next=Math.max(chosen.start,cursor-(chosen.end-chosen.start));input.setSelectionRange(next,next);
     if(adult)openAdultImageSearch();else openImageSearch();return true;
   }
@@ -2081,7 +2104,7 @@
       let token='@'+m.name.replace(/[@\r\n]/g,' ').trim().slice(0,60);if(token==='@')token='@عضو';
       let suffix=2,base=token;while(state.mentionSelected.some(x=>x.id!==m.id&&x.token===token))token=base+' ['+(suffix++)+']';
       state.mentionSelected=state.mentionSelected.filter(x=>x.id!==m.id);state.mentionSelected.push({id:m.id,token});
-      input.value=q.value.slice(0,q.start)+token+' '+q.value.slice(q.end);const cursor=q.start+token.length+1;input.focus();input.setSelectionRange(cursor,cursor);box.hidden=true;
+      input.value=q.value.slice(0,q.start)+token+' '+q.value.slice(q.end);const cursor=q.start+token.length+1;input.focus();input.setSelectionRange(cursor,cursor);syncComposer();box.hidden=true;
     }));
   }
   async function updateMentions(){
@@ -2134,17 +2157,17 @@
     const q=savedQuery(),input=el('hck-in');if(!reply || !q || !input || state.sending)return;
     if(reply.type==='reaction' && !state.reply?.id){setNote('اختر الرسالة المراد التفاعل معها أولاً', 'warn');return;}
     const epoch=state.scopeEpoch,button=el('hck-send'),original=q.value;
-    state.sending=true;if(button)button.disabled=true;
+    state.sending=true;if(button)button.disabled=true;syncComposer();
     el('hck-saved').hidden=true;setNote('⏳ جارٍ إرسال الرد المحفوظ…','warn');
     try{
       await api('/api/wa/chat/send-saved-reply',{jid:state.jid,id:reply.id,replyTo:state.reply?.id||''});
       if(epoch!==state.scopeEpoch)return;
-      if(input.value===original)input.value=original.slice(0,q.start)+original.slice(q.end);
+      if(input.value===original)input.value=original.slice(0,q.start)+original.slice(q.end);syncComposer();
       if(reply.type==='reaction')setReply(null);
       state.savedReplies=null;renderSavedReplies();playSendSound();setNote('🟢 أُرسل الرد · قد يتأخر ظهوره في السجل','ok');
       setTimeout(()=>catchUp(),900);
     }catch(error){if(epoch===state.scopeEpoch){setNote('❌ '+error.message,'err');toast('تعذّر الإرسال: '+error.message+'؛ تحقّق من المحادثة قبل إعادة المحاولة.');renderSavedReplies();}}
-    finally{if(epoch===state.scopeEpoch){state.sending=false;if(button)button.disabled=false;}}
+    finally{if(epoch===state.scopeEpoch){state.sending=false;if(button)button.disabled=false;syncComposer();}}
   }
 
   async function send() {
@@ -2166,7 +2189,7 @@
     state.messages.push(temp);
     state.pending.set(tempId, temp);
     render(state.messages, true);
-    if (input) input.value = '';state.mentionSelected=[];if(el('hck-mentions'))el('hck-mentions').hidden=true;
+    if (input) input.value = '';syncComposer();state.mentionSelected=[];if(el('hck-mentions'))el('hck-mentions').hidden=true;
     const replyId = state.reply?.id || null;
     setReply(null);
     try {
@@ -2184,12 +2207,12 @@
       const index = state.messages.findIndex((m) => m.id === tempId);
       if (index >= 0) state.messages.splice(index, 1);
       state.pending.delete(tempId);
-      if(input && !input.value){input.value=original;state.mentionSelected=selected;}
+      if(input){input.value=original+(input.value?'\n'+input.value:'');state.mentionSelected=[...selected,...state.mentionSelected.filter(m=>!selected.some(old=>old.id===m.id))];}syncComposer();
       render(state.messages, true);
       toast('تعذّر الإرسال: ' + error.message);
       setNote('❌ ' + error.message, 'err');
     } finally {
-      if(epoch===state.scopeEpoch){state.sending = false;if (button) button.disabled = false;}
+      if(epoch===state.scopeEpoch){state.sending = false;if (button) button.disabled = false;syncComposer();}
     }
   }
 
@@ -2674,12 +2697,17 @@
           <button type="button" data-attach="sound-sticker"><span>♫</span><div><b>ملصق بصوت</b><small>صورة أو فيديو مع صوت حتى 15 ثانية</small></div></button>
           <button type="button" data-attach="document"><span>▤</span><b>ملف</b></button>
         </div><div class="hck-row">
-          <button class="hck-ico" id="hck-pic" title="المرفقات" aria-label="المرفقات" aria-expanded="false">📎</button>
-          <button class="hck-ico" id="hck-mic" title="رسالة صوتية" aria-label="فتح استوديو الصوت" aria-expanded="false">🎤</button>
-          <textarea class="hck-in" id="hck-in" rows="1" placeholder="اكتب رسالة…" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
-          <button class="hck-send" id="hck-send">إرسال</button>
+          <div class="hck-compose-box">
+            <button type="button" class="hck-compose-tool" id="hck-open-stickers" title="الملصقات" aria-expanded="false" aria-label="فتح الملصقات المحفوظة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9a6 6 0 0 1 6 6v4.5a4 4 0 0 1-1.2 2.8l-3.5 3.5A4 4 0 0 1 13.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z"/><path d="M14 20v-3a3 3 0 0 1 3-3h3M8 9h.01M15 9h.01M8 13c1.2 1.7 3.8 1.7 5 0"/></svg></button>
+            <textarea class="hck-in" id="hck-in" rows="1" dir="auto" placeholder="رسالة" aria-label="اكتب رسالة" title="Enter لسطر جديد، واضغط إرسال لإرسال الرسالة"></textarea>
+            <button type="button" class="hck-compose-tool" id="hck-pic" title="المرفقات" aria-label="المرفقات" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5 12.1 20.4a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.9 1.9 0 0 1-2.7-2.7l8.3-8.3"/></svg></button>
+            <button type="button" class="hck-compose-tool" id="hck-camera" title="التقاط صورة" aria-label="التقاط صورة بالكاميرا"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+          </div>
+          <div class="hck-action-slot">
+            <button type="button" class="hck-compose-action" id="hck-mic" title="رسالة صوتية" aria-label="فتح استوديو الصوت" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6-4a1 1 0 0 0-2 0 4 4 0 0 1-8 0 1 1 0 0 0-2 0 6 6 0 0 0 5 5.92V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-3.08A6 6 0 0 0 18 11Z"/></svg></button>
+            <button type="button" class="hck-send hck-compose-action" id="hck-send" title="إرسال" aria-label="إرسال الرسالة" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.6 3.5a1 1 0 0 0-1.02-.06L3.1 11.1a1 1 0 0 0 .1 1.85l7 2.3 2.3 5.65a1 1 0 0 0 1.84.03l6.6-16.3a1 1 0 0 0-.34-1.13ZM12 13.1l-5.1-1.7 10.3-4.8-5.2 6.5Zm1.4 4.4-1.1-2.7 5-6.3-3.9 9Z"/></svg></button>
+          </div>
         </div>
-        <div class="hck-sticker-launch"><button type="button" id="hck-open-stickers" aria-expanded="false" aria-label="فتح الملصقات المحفوظة">◈ ملصقاتي</button></div>
         <input type="file" id="hck-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none">
         <div class="hck-note" id="hck-note">🟡 جارٍ الاتصال…</div>
       </footer>
@@ -2713,10 +2741,12 @@
     el('hck-send').onclick = send;
     el('hck-open-stickers').onclick = openStickerShelf;
     let attachmentKind='document';
+    el('hck-camera').onclick=()=>{attachmentKind='image';const input=el('hck-file');input.accept='image/*';input.multiple=false;input.setAttribute('capture','environment');el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');input.click()};
     el('hck-pic').onclick = () => {const menu=el('hck-attach');menu.hidden=!menu.hidden;el('hck-pic').setAttribute('aria-expanded',String(!menu.hidden));};
     el('hck-open-image-search').onclick=()=>{el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');openImageSearch()};
     el('hck-attach').querySelectorAll('[data-attach]').forEach(button=>button.addEventListener('click',()=>{
       attachmentKind=button.dataset.attach;const input=el('hck-file');
+      input.removeAttribute('capture');
       input.accept=attachmentKind==='image'||attachmentKind==='album'?'image/*':attachmentKind==='video'?'video/*':attachmentKind==='sound-sticker'?'image/*,video/*':'*/*';input.multiple=attachmentKind==='album';
       el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');input.click();
     }));
@@ -2743,13 +2773,14 @@
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
       if(event.isComposing)scheduleImageCommand(650);else {clearTimeout(imageCommandTimer);activateImageCommand();}
+      syncComposer();
       updateSavedReplies();void updateMentions();
     });
     // Android input methods can delay or omit the final non-composing input.
-    el('hck-in').addEventListener('compositionend',()=>scheduleImageCommand(0));
-    el('hck-in').addEventListener('change',()=>scheduleImageCommand(0));
+    el('hck-in').addEventListener('compositionend',()=>{syncComposer();scheduleImageCommand(0)});
+    el('hck-in').addEventListener('change',()=>{syncComposer();scheduleImageCommand(0)});
     el('hck-in').addEventListener('click', ()=>{renderSavedReplies();renderMentions()});
-    el('hck-in').addEventListener('keyup', event=>{if(!event.isComposing)activateImageCommand();renderSavedReplies();renderMentions()});
+    el('hck-in').addEventListener('keyup', event=>{if(!event.isComposing)activateImageCommand();syncComposer();renderSavedReplies();renderMentions()});
     el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
@@ -2825,7 +2856,7 @@
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
-    const sendButton=el('hck-send');if(sendButton)sendButton.disabled=false;
+    const sendButton=el('hck-send');if(sendButton)sendButton.disabled=false;syncComposer();
     state.filter = '';
     state.cursor = 0;
     state.lastEventAt = Date.now();
