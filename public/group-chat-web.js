@@ -97,8 +97,8 @@
     background:linear-gradient(165deg,rgba(38,6,14,.9),rgba(9,5,9,.93));
     box-shadow:0 8px 22px #00000066,inset 0 1px 0 #ff20381f;user-select:none;touch-action:pan-y;transition:transform .12s,border-color .12s}
   .hck-img-overlay{position:fixed;inset:0;z-index:10020;background:#000b;display:flex;align-items:flex-end;justify-content:center;animation:imgfade .2s ease}
-  .hck-img-overlay[hidden]{display:none}.hck-img-panel{width:min(700px,100%);height:min(78dvh,700px);background:#111b19;color:#edf7ef;border:1px solid #4f6a58;border-radius:24px 24px 0 0;display:flex;flex-direction:column;padding:16px;gap:12px;box-shadow:0 -16px 60px #0009;animation:imgup .25s ease}
-  .hck-img-head,.hck-img-form{display:flex;align-items:center;gap:8px}.hck-img-head b{flex:1;font-size:18px}.hck-img-panel button,.hck-img-panel input{font:inherit;border:1px solid #526f5c;border-radius:12px;padding:10px;color:inherit;background:#1e3026}.hck-img-panel button{cursor:pointer}.hck-img-form input{flex:1;min-width:0}.hck-img-results{overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start;flex:1}.hck-img-results button{padding:0;overflow:hidden;aspect-ratio:1;border-radius:9px;background:#283a2e}.hck-img-results img{width:100%;height:100%;object-fit:cover}.hck-img-status{font-size:13px;min-height:18px;color:#b3ccb9}@keyframes imgup{from{transform:translateY(40px);opacity:.3}to{transform:translateY(0);opacity:1}}@keyframes imgfade{from{opacity:0}to{opacity:1}}@media(prefers-reduced-motion:reduce){.hck-img-panel,.hck-img-overlay{animation:none}}
+  .hck-img-overlay[hidden]{display:none}.hck-img-panel{box-sizing:border-box;width:min(700px,100%);height:min(78dvh,700px);background:#111b19;color:#edf7ef;border:1px solid #4f6a58;border-radius:24px 24px 0 0;display:flex;flex-direction:column;padding:16px;gap:12px;box-shadow:0 -16px 60px #0009;animation:imgup .25s ease}
+  .hck-img-head,.hck-img-form{display:flex;align-items:center;gap:8px}.hck-img-head b{flex:1;font-size:18px}.hck-img-panel button,.hck-img-panel input{font:inherit;border:1px solid #526f5c;border-radius:12px;padding:10px;color:inherit;background:#1e3026}.hck-img-panel button{cursor:pointer}.hck-img-form input{flex:1;min-width:0}.hck-img-results{min-height:0;overflow-x:hidden;overflow-y:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:max-content;gap:6px;align-content:start;flex:1 1 0;overscroll-behavior:contain}.hck-img-cell{position:relative;min-width:0;width:100%}.hck-img-cell::before{content:'';display:block;padding-top:100%}.hck-img-panel .hck-img-results .hck-img-cell button{position:absolute;inset:0;display:block;box-sizing:border-box;width:100%;height:100%;min-width:0;min-height:0;padding:0;overflow:hidden;border-radius:9px;background:#283a2e}.hck-img-results .hck-img-cell img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}.hck-img-source{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#b3ccb9;font-size:12px}.hck-img-source button{white-space:nowrap;padding:7px 10px}.hck-img-status{font-size:13px;min-height:18px;color:#b3ccb9}@keyframes imgup{from{transform:translateY(40px);opacity:.3}to{transform:translateY(0);opacity:1}}@keyframes imgfade{from{opacity:0}to{opacity:1}}@media(prefers-reduced-motion:reduce){.hck-img-panel,.hck-img-overlay{animation:none}}
   .hck-mention{color:var(--acc,#89e6b1);font-weight:800;unicode-bidi:isolate}
   .hck-mention-list{max-height:180px;overflow:auto;margin-bottom:8px;padding:7px;border:1px solid var(--line,#466459);border-radius:14px;background:var(--card,#172e27);color:var(--txt,#fff)}
   .hck-mention-list[hidden]{display:none}.hck-mention-list small{display:block;padding:5px;color:var(--mut,#bcd5c8)}
@@ -1953,15 +1953,49 @@
   function closeImageSearch(){imageSearchGeneration++;imageSearchState=null;const overlay=el('hck-image-overlay');if(overlay)overlay.remove();}
   function openImageSearch(){
     closeImageSearch();const generation=imageSearchGeneration,epoch=state.scopeEpoch,overlay=document.createElement('div');overlay.id='hck-image-overlay';overlay.className='hck-img-overlay';
-    overlay.innerHTML=`<section class="hck-img-panel" role="dialog" aria-modal="true" aria-label="بحث الصور"><div class="hck-img-head"><b>✦ ابحث عن صورة</b><button type="button" id="hck-img-close" aria-label="إغلاق">✕</button></div><form class="hck-img-form"><input id="hck-img-query" type="search" maxlength="150" placeholder="اكتب ما تبحث عنه…" autocomplete="off"><button type="submit">بحث</button></form><div class="hck-img-status" role="status">نتائج البحث من خدمة الصور في رسائلي</div><div class="hck-img-results"></div></section>`;
+    overlay.innerHTML=`<section class="hck-img-panel" role="dialog" aria-modal="true" aria-label="بحث الصور"><div class="hck-img-head"><b>✦ ابحث عن صورة</b><button type="button" id="hck-img-close" aria-label="إغلاق">✕</button></div><form class="hck-img-form"><input id="hck-img-query" type="search" maxlength="150" placeholder="اكتب ما تبحث عنه…" autocomplete="off"><button type="submit">بحث</button></form><div class="hck-img-source"><span>النتائج هنا من بحث الصور في رسائلي</span><button type="button" id="hck-img-google">Google ↗</button></div><div class="hck-img-status" role="status">اكتب موضوعاً واضغط بحث</div><div class="hck-img-results"></div></section>`;
     el('hck-bg').appendChild(overlay);const form=overlay.querySelector('form'),input=overlay.querySelector('input'),grid=overlay.querySelector('.hck-img-results'),status=overlay.querySelector('.hck-img-status');
     const active=()=>generation===imageSearchGeneration&&epoch===state.scopeEpoch&&overlay.isConnected;
     overlay.querySelector('#hck-img-close').onclick=closeImageSearch;overlay.addEventListener('click',e=>{if(e.target===overlay)closeImageSearch()});
     overlay.addEventListener('keydown',e=>{if(e.key==='Escape')closeImageSearch()});
-    const add=items=>{for(const item of items){let url;try{url=new URL(item.url);if(!['https:','http:'].includes(url.protocol))continue}catch{continue}const button=document.createElement('button'),img=document.createElement('img');button.type='button';button.setAttribute('aria-label','إرسال الصورة');img.loading='lazy';img.referrerPolicy='no-referrer';img.alt='';img.src=url.href;button.appendChild(img);grid.appendChild(button);button.onclick=async()=>{if(!active()||imageSearchState?.sending)return;imageSearchState.sending=true;button.disabled=true;status.textContent='جارٍ إرسال الصورة…';try{await api('/api/wa/chat/image-search/send',{jid:state.jid,searchId:imageSearchState.id,index:item.index});if(active()){closeImageSearch();setNote('🟢 أُرسلت الصورة','ok');setTimeout(()=>catchUp(),900)}}catch(error){if(active()){status.textContent='تعذّر الإرسال: '+error.message;button.disabled=false;imageSearchState.sending=false}}};}};
-    async function loadPage(first){if(!active()||imageSearchState?.loading)return;const local=imageSearchState;local.loading=true;status.textContent='جارٍ البحث عن الصور…';try{const out=await api('/api/wa/chat/image-search',first?{jid:state.jid,query:local.query}:{jid:state.jid,searchId:local.id,offset:local.next});if(!active()||local!==imageSearchState)return;local.id=out.searchId;local.next=out.next;add(out.items||[]);status.textContent=grid.children.length?(local.next!==null?'اسحب للأسفل للمزيد · اضغط صورة لإرسالها':'اضغط صورة لإرسالها'):'لم نجد صوراً؛ جرّب بحثاً آخر';}catch(error){if(active()&&local===imageSearchState)status.textContent='تعذّر البحث: '+error.message}finally{local.loading=false}}
-    form.onsubmit=e=>{e.preventDefault();const query=input.value.trim();if(!query)return;grid.innerHTML='';imageSearchState={query,id:null,next:null,loading:false,sending:false};void loadPage(true)};
-    grid.addEventListener('scroll',()=>{if(imageSearchState?.next!==null&&imageSearchState?.id&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-180)void loadPage(false)});
+    overlay.querySelector('#hck-img-google').onclick=()=>{
+      const query=input.value.trim();if(!query){status.textContent='اكتب موضوع البحث أولاً';input.focus();return}
+      const url=new URL('https://www.google.com/search');url.searchParams.set('q',query);url.searchParams.set('udm','2');
+      const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';document.body.appendChild(link);link.click();link.remove();
+      status.textContent='فُتح Google في تبويب آخر؛ اختر الصورة هناك ثم أرفقها في الشات';
+    };
+    const keyOf=url=>{const copy=new URL(url.href);copy.hash='';for(const k of [...copy.searchParams.keys()])if(/^utm_/i.test(k)||/^(fbclid|gclid)$/i.test(k))copy.searchParams.delete(k);return copy.href};
+    function scheduleMore(){
+      const local=imageSearchState;if(!active()||!local||local.loading||local.next==null)return;
+      if(grid.scrollHeight<=grid.clientHeight+120)setTimeout(()=>{if(active()&&local===imageSearchState&&!local.loading&&local.next!=null&&grid.scrollHeight<=grid.clientHeight+120)void loadPage(false)},80);
+    }
+    function add(items,local){
+      for(const item of items){
+        let url;try{url=new URL(item.url);if(!['https:','http:'].includes(url.protocol)||url.username||url.password)continue}catch{continue}
+        const key=keyOf(url);if(local.seen.has(key))continue;local.seen.add(key);
+        const cell=document.createElement('div'),button=document.createElement('button'),img=document.createElement('img');
+        cell.className='hck-img-cell';button.type='button';button.setAttribute('aria-label','إرسال الصورة');img.loading='lazy';img.referrerPolicy='no-referrer';img.alt='';
+        img.onerror=()=>{cell.remove();if(active()&&local===imageSearchState){if(!grid.children.length&&local.next==null&&!local.loading)status.textContent='تعذّر تحميل الصور؛ جرّب بحثاً آخر';scheduleMore()}};
+        img.src=url.href;button.appendChild(img);cell.appendChild(button);grid.appendChild(cell);
+        button.onclick=async()=>{
+          if(!active()||local!==imageSearchState||local.sending)return;local.sending=true;button.disabled=true;status.textContent='جارٍ إرسال الصورة…';
+          try{await api('/api/wa/chat/image-search/send',{jid:state.jid,searchId:local.id,index:item.index});if(active()&&local===imageSearchState){closeImageSearch();setNote('🟢 أُرسلت الصورة','ok');setTimeout(()=>catchUp(),900)}}
+          catch(error){if(active()&&local===imageSearchState){status.textContent='تعذّر الإرسال: '+error.message;button.disabled=false;local.sending=false}}
+        };
+      }
+    }
+    async function loadPage(first){
+      if(!active()||!imageSearchState||imageSearchState.loading)return;const local=imageSearchState,offset=first?0:local.next;let success=false;local.loading=true;status.textContent='جارٍ البحث عن الصور…';
+      try{
+        const out=await api('/api/wa/chat/image-search',first?{jid:state.jid,query:local.query}:{jid:state.jid,searchId:local.id,offset});
+        if(!active()||local!==imageSearchState)return;local.id=out.searchId;
+        local.next=Number.isInteger(out.next)&&out.next>offset?out.next:null;add(Array.isArray(out.items)?out.items:[],local);success=true;
+        status.textContent=grid.children.length?(local.next!==null?'اسحب للأسفل للمزيد · اضغط صورة لإرسالها':'اضغط صورة لإرسالها'):(local.next!==null?'جارٍ تحميل المزيد…':'لم نجد صوراً؛ جرّب بحثاً آخر');
+      }catch(error){if(active()&&local===imageSearchState)status.textContent='تعذّر البحث: '+error.message}
+      finally{local.loading=false;if(success&&active()&&local===imageSearchState)scheduleMore()}
+    }
+    form.onsubmit=e=>{e.preventDefault();const query=input.value.trim();if(!query)return;grid.innerHTML='';imageSearchState={query,id:null,next:null,loading:false,sending:false,seen:new Set()};void loadPage(true)};
+    grid.addEventListener('scroll',()=>{if(imageSearchState?.next!=null&&imageSearchState?.id&&grid.scrollTop+grid.clientHeight>=grid.scrollHeight-180)void loadPage(false)});
     input.focus();
   }
 
