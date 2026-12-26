@@ -1933,6 +1933,22 @@
     el('hck-in')?.focus?.();
   }
 
+  let imageCommandTimer=null;
+  function activateImageCommand(){
+    const input=el('hck-in');if(!input || !state.jid || el('hck-image-overlay'))return false;
+    const value=input.value,cursor=input.selectionStart??value.length;
+    // Some Arabic keyboards insert direction marks or put the slash after the word.
+    const re=/(^|\s)(?:\/[\u200e\u200f\u061c]*صور|صور[\u200e\u200f\u061c]*\/)(?=$|[\s\u200e\u200f\u061c])/gu;
+    let chosen=null,match;while((match=re.exec(value))){const start=match.index+match[1].length,end=match.index+match[0].length;if(end<=cursor && /^[\s\u200e\u200f\u061c]*$/u.test(value.slice(end,cursor)))chosen={start,end};}
+    if(!chosen)return false;
+    input.value=value.slice(0,chosen.start)+value.slice(chosen.end);
+    const next=Math.max(chosen.start,cursor-(chosen.end-chosen.start));input.setSelectionRange(next,next);
+    openImageSearch();return true;
+  }
+  function scheduleImageCommand(delay=0){
+    clearTimeout(imageCommandTimer);const epoch=state.scopeEpoch,field=el('hck-in');
+    imageCommandTimer=setTimeout(()=>{imageCommandTimer=null;if(epoch===state.scopeEpoch && field===el('hck-in'))activateImageCommand();},delay);
+  }
   let imageSearchGeneration=0,imageSearchState=null;
   function closeImageSearch(){imageSearchGeneration++;imageSearchState=null;const overlay=el('hck-image-overlay');if(overlay)overlay.remove();}
   function openImageSearch(){
@@ -2035,6 +2051,8 @@
     if (state.sending || !state.jid) return;
     const epoch=state.scopeEpoch;
     const input = el('hck-in');
+    // Never send the command as a chat message if an IME delayed its input event.
+    if(activateImageCommand())return;
     const original = (input?.value || '').trim();
     if (!original) return;
     const selected=state.mentionSelected.slice(),prepared=prepareMentions(original),text=prepared.wire,mentions=prepared.ids;
@@ -2475,6 +2493,7 @@
         <section class="hck-mention-list" id="hck-mentions" hidden role="listbox" aria-label="اختر شخصاً للذكر"></section>
         <section class="hck-saved" id="hck-saved" hidden aria-label="الردود المحفوظة"><div class="hck-saved-head"><b>الردود المحفوظة</b><span>اختر رداً لإرساله</span></div><div id="hck-saved-status" class="hck-saved-status" role="status"></div><div id="hck-saved-list" class="hck-saved-list"></div></section>
         <div class="hck-attach" id="hck-attach" hidden role="group" aria-label="اختيار المرفقات">
+          <button type="button" id="hck-open-image-search"><span>⌕</span><div><b>بحث عن صور</b><small>ابحث واختر صورة لإرسالها</small></div></button>
           <button type="button" data-attach="image"><span>▧</span><b>صورة</b></button>
           <button type="button" data-attach="album"><span>▦</span><div><b>ألبوم صور</b><small>تُرسل الصور واحدة تلو الأخرى</small></div></button>
           <button type="button" data-attach="video"><span>▷</span><b>فيديو</b></button>
@@ -2517,6 +2536,7 @@
     el('hck-send').onclick = send;
     let attachmentKind='document';
     el('hck-pic').onclick = () => {const menu=el('hck-attach');menu.hidden=!menu.hidden;el('hck-pic').setAttribute('aria-expanded',String(!menu.hidden));};
+    el('hck-open-image-search').onclick=()=>{el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');openImageSearch()};
     el('hck-attach').querySelectorAll('[data-attach]').forEach(button=>button.addEventListener('click',()=>{
       attachmentKind=button.dataset.attach;const input=el('hck-file');
       input.accept=attachmentKind==='image'||attachmentKind==='album'?'image/*':attachmentKind==='video'?'video/*':attachmentKind==='sound-sticker'?'image/*,video/*':'*/*';input.multiple=attachmentKind==='album';
@@ -2544,16 +2564,19 @@
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
-      const field=el('hck-in'),cursor=field.selectionStart??field.value.length,command='/صور',start=cursor-command.length;
-      if(!event.isComposing && start>=0 && field.value.slice(start,cursor)===command && (start===0 || /\s/.test(field.value[start-1]))){field.value=field.value.slice(0,start)+field.value.slice(cursor);field.setSelectionRange(start,start);openImageSearch();}
+      if(event.isComposing)scheduleImageCommand(650);else {clearTimeout(imageCommandTimer);activateImageCommand();}
       updateSavedReplies();void updateMentions();
     });
+    // Android input methods can delay or omit the final non-composing input.
+    el('hck-in').addEventListener('compositionend',()=>scheduleImageCommand(0));
+    el('hck-in').addEventListener('change',()=>scheduleImageCommand(0));
     el('hck-in').addEventListener('click', ()=>{renderSavedReplies();renderMentions()});
-    el('hck-in').addEventListener('keyup', ()=>{renderSavedReplies();renderMentions()});
+    el('hck-in').addEventListener('keyup', event=>{if(!event.isComposing)activateImageCommand();renderSavedReplies();renderMentions()});
     el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        if(el('hck-image-overlay')){event.preventDefault();event.stopPropagation();closeImageSearch();return;}
         const groupSheet = el('hck-group');
         if (groupSheet?.classList?.contains('open')) { event.preventDefault(); closeGroupSheet(); return; }
         const sheet = el('hck-member');
@@ -2652,7 +2675,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();
+    clearTimeout(imageCommandTimer);closeImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();

@@ -4639,6 +4639,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=voice-local1"></script>
+<script defer src="/group-chat-web.js?v=image-command-2"></script>
 </body>
 </html>`;
