@@ -176,3 +176,11 @@ test("sendAudioSticker: أخطاء واضحة عند نقص المتطلبات",
   await assert.rejects(() => sendAudioSticker({ sock: {} }), /relayMessage/);
   await assert.rejects(() => sendAudioSticker({ sock: { relayMessage() { } } }), /prepareWAMessageMedia/);
 });
+
+test('opt-in experimental sound sticker keeps a 15 second audio metadata duration',async()=>{
+ const {sendAudioSticker}=await import('../../dist/lib/audio-sticker.mjs');_resetAudioSticker();let audioNode;
+ const proto={Message:{encode:(_m,writer)=>writer||fakeWriter(),StickerMessage:{encode:()=>({finish:()=>STICKER})},AudioMessage:{encode:()=>({finish:()=>AUDIO})}}};
+ const prepareWAMessageMedia=async payload=>{if(payload.sticker)return {stickerMessage:{fileSha256:Buffer.from('unique-15')}};audioNode={};return {audioMessage:audioNode}};
+ await sendAudioSticker({sock:{waUploadToServer(){},relayMessage:async()=>{}},jid:'123@g.us',stickerBuffer:STICKER,audioBuffer:AUDIO,prepareWAMessageMedia,proto,converter:{audioSeconds:15,maxAudioSeconds:15}});
+ assert.equal(audioNode.seconds,15);
+});

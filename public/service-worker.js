@@ -1,10 +1,14 @@
-// Network-only PWA: never cache responses, credentials, sessions, or API data.
+// Cache only explicitly named public font files; never cache API data or credentials.
 self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()); });
 self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
 self.addEventListener('fetch', event => {
   const request = event.request;
-  if (request.mode !== 'navigate') return;
   const url = new URL(request.url);
+  const scope = new URL(self.registration.scope);
+  if (request.method === 'GET' && url.origin === scope.origin && url.pathname.startsWith(scope.pathname+'fonts/') && /^[a-z0-9-]+\.woff2$/.test(url.pathname.slice((scope.pathname+'fonts/').length)) && !url.search) {
+    event.respondWith((async()=>{const cache=await caches.open('app-fonts-v1');const hit=await cache.match(request);if(hit)return hit;const response=await fetch(request);if(response.ok)await cache.put(request,response.clone());return response;})());return;
+  }
+  if (request.mode !== 'navigate') return;
   if (url.origin !== self.location.origin || !url.pathname.startsWith(new URL(self.registration.scope).pathname)) return;
   event.respondWith(fetch(request).catch(() => new Response(
     '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غير متصل</title><body style="font-family:system-ui;background:#171331;color:white;padding:2rem;line-height:1.8"><h1>مافي اتصال بالإنترنت</h1><p>اتصل بالإنترنت وافتح التطبيق مجدداً. البوت يحتاج إلى أن يكون شغالاً أيضاً.</p></body></html>',

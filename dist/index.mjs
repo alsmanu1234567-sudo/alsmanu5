@@ -297389,6 +297389,7 @@ function registerMessageHandler(sock, userId) {
             const mod = globalThis.__TYPING_MOD__;
             const sourceNumberId=_chatNumberIdForSocket(userId,sock);
             if(!sourceNumberId)continue;
+            globalThis.__CHATLOG__?.chatEvents?.emit?.('presence',{uid:String(userId),sourceNumberId,jid,participant:who,status:state,lastSeen:presence?.lastSeen});
             mod?.notePresence?.({ uid: String(userId), jid, participant: who, state, sourceNumberId });
             list = mod?.typingIn ? mod.typingIn(String(userId), jid, Date.now(), {sourceNumberId}) : [];
           } catch { }

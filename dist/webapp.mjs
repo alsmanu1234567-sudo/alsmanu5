@@ -1,3 +1,4 @@
+import {createChatPresence} from '../services/chat-presence.mjs';
 import {createHash} from 'node:crypto';
 import {convertVoice} from '../services/voice-effects.mjs';
 import {safeArchiveMedia} from '../services/private-chat-archive.mjs';
@@ -235,6 +236,12 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   const siteWeb = () => {if(!siteGenService)throw Error('الأداة غير جاهزة');return siteGenService;};
   app.get('/sitegen-web.js',(_req,res)=>{ servePublicJs(res, 'sitegen-web.js'); });
   app.get('/settings-web.js',(_req,res)=>{ servePublicJs(res, 'settings-web.js'); });
+  app.get('/fonts.js',(_req,res)=>{servePublicJs(res,'fonts.js');});
+  app.get('/sticker-codec/:part/:name',(req,res)=>{const part=String(req.params.part),name=String(req.params.name);const allowed=part==='client'?['index.js','classes.js','const.js','errors.js','utils.js','worker.js']:part==='core'?['ffmpeg-core.js','ffmpeg-core.wasm']:[];if(!allowed.includes(name))return res.status(404).end();try{res.setHeader('Content-Type',name.endsWith('.wasm')?'application/wasm':'text/javascript; charset=utf-8');res.setHeader('Cache-Control','public, max-age=31536000, immutable');res.sendFile(fileURLToPath(new URL('../public/sticker-codec/'+part+'/'+name,import.meta.url)));}catch{res.status(404).end();}});
+  app.get('/sticker-codec/convert.js',(_req,res)=>{res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('Cache-Control','public, max-age=3600');res.sendFile(fileURLToPath(new URL('../public/sticker-codec/convert.js',import.meta.url)));});
+
+  app.get('/fonts.css',(_req,res)=>{res.setHeader('Content-Type','text/css; charset=utf-8');res.setHeader('Cache-Control','public, max-age=3600');res.end(readFileSync(fileURLToPath(new URL('../public/fonts.css',import.meta.url))));});
+  app.get('/fonts/:name',(req,res)=>{const name=String(req.params?.name||'');if(!/^[a-z0-9-]+\.woff2$/.test(name))return res.status(404).end();try{const file=fileURLToPath(new URL('../public/fonts/'+name,import.meta.url));res.setHeader('Content-Type','font/woff2');res.setHeader('Cache-Control','public, max-age=31536000, immutable');res.end(readFileSync(file));}catch{res.status(404).end();}});
   app.get('/service-worker.js',(_req,res)=>{ res.setHeader('Service-Worker-Allowed','/');servePublicJs(res, 'service-worker.js'); });
   app.get('/push-icon.png',(_req,res)=>{res.setHeader('Content-Type','image/png');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/apple-icon.png',import.meta.url))));});
   app.get('/theme.js',(_req,res)=>{ servePublicJs(res, 'theme.js'); });
@@ -1169,6 +1176,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   };
   const sameLiveUid = makeSameBucket(_liveCanonUid, _liveOwnerIds());
   const liveHub = createLiveHub({ max: 1200, ttlMs: 10 * 60 * 1000 });
+  const presenceStore=createChatPresence();
   const addStickerSound=(uid,source,jid,message)=>{
     if(!message || message.type!=='sticker')return message;
     try{return {...message,hasStickerSound:Boolean(ChatMedia.getChatMedia(uid,source,jid,String(message.id)+':sound'))};}catch{return message;}
@@ -1193,6 +1201,9 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
         try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
       });
       // [TYPING v8.63.0] «فلان يكتب…» يصل فوراً بدون إعادة تحميل
+      events.on('presence',(payload={})=>{
+        try{const jid=canonChatJid(payload.jid),participant=canonChatJid(payload.participant);const status=presenceStore.note({...payload,jid,participant});if(status)liveHub.push({kind:'presence',uid:String(payload.uid||''),sourceNumberId:payload.sourceNumberId,jid,presence:status});}catch{}
+      });
       events.on("typing", (payload = {}) => {
         try {
           liveHub.push({ kind: "typing", uid: String(payload.uid || ""), sourceNumberId:payload.sourceNumberId ?? null, jid: canonChatJid(payload.jid), typing: payload.typing || [] });
@@ -1220,12 +1231,13 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if (event.kind === "receipt") return { type: "receipt", id: event.id, receipt: event.receipt, seq: event.seq };
     if (event.kind === "update") return { type: "update", message: event.message, seq: event.seq };
     if (event.kind === "typing") return { type: "typing", typing: event.typing || [], seq: event.seq };
+    if (event.kind === "presence") return {type:'presence',presence:event.presence,seq:event.seq};
     return { type: "message", message: event.message, seq: event.seq };
   };
   // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
   const liveCatch = (uid, jid, sourceNumberId, afterSeq, limit = 80) => liveHub
     .since(Number(afterSeq) || 0, liveMatch(uid, jid, sourceNumberId))
-    .filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt")
+    .filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt" || event.kind === "presence")
     .slice(-limit)
     .map(liveEncode);
 
@@ -1536,6 +1548,16 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     throw new Error("إجراء غير معروف: " + action);
   }));
 
+  // Ask only the selected WhatsApp connection; the network may withhold presence.
+  app.post('/api/wa/chat/presence',parseJson,guard(async(uid,req)=>{
+    const jid=canonChatJid(req.body?.jid);if(!/^[^@\s]+@(s\.whatsapp\.net|lid)$/i.test(jid))throw Error('اختر محادثة خاصة');
+    const ctx=chatContext(uid,req.body?.sourceNumberId,true),sock=ctx.socket;
+    if(typeof sock?.presenceSubscribe==='function' && presenceStore.maySubscribe(uid,ctx.numberId,jid)) {
+      try { Promise.resolve(sock.presenceSubscribe(jid)).catch(()=>{}); } catch {}
+    }
+    return {presence:presenceStore.get(uid,ctx.numberId,jid),available:typeof sock?.presenceSubscribe==='function'};
+  }));
+
   // ══════════ [LIVE-HUB v8.55.0] بثّ لحظي لا يضيع رسالة (SSE + long-poll) ══════════
   // لكل حدث seq؛ والعميل يرسل آخر seq رآه (?since= أو Last-Event-ID) فيُعاد إليه
   // ما فاته قبل الالتحاق بالبث الحي ⇒ لا فجوة عند إعادة الاتصال ولا عند انقطاع النفق.
@@ -1622,7 +1644,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
       const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid, sourceNumberId), timeoutMs });
-      const events = out.events.filter((event) => ["message", "update", "ack", "receipt", "typing"].includes(event.kind)).map(liveEncode);
+      const events = out.events.filter((event) => ["message", "update", "ack", "receipt", "typing", "presence"].includes(event.kind)).map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {
       if (!res.headersSent) res.status(500).json({ error: String(error?.message || error) });
@@ -1772,7 +1794,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     try {
       if(!isChatJid(canonChatJid(req.query?.jid)))throw Error('المحادثة غير صالحة');
       chatContext(uid,req.query?.sourceNumberId,true);
-      if(Number(req.headers['content-length'])>16*1024*1024)return res.status(413).json({error:'الفيديو أكبر من 16 ميجابايت'});
+      if(req.headers['x-sticker-format']!=='v3')return res.status(426).json({error:'حدّث الصفحة لتحويل الملصق على جهازك'});
+      if(Number(req.headers['content-length'])>2*1024*1024)return res.status(413).json({error:'الملصق المحوّل أكبر من المسموح'});
       if(stickerUploadActive)return res.status(429).json({error:'يوجد ملصق قيد الرفع أو التحويل؛ انتظر قليلاً'});
       stickerUploadActive=true;let released=false;
       const release=()=>{if(!released){released=true;stickerUploadActive=false}};
@@ -1785,13 +1808,22 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const scope={sourceNumberId:ctx.numberId},replyId=String(req.query?.replyTo||'').trim();
     const quoted=replyId?CL().getMessage(uid,jid,replyId,scope):null;
     if(replyId&&!quoted)throw Error('الرسالة المقتبسة غير موجودة ضمن هذا الرقم');
-    const result=await chatAudioSticker({buffer:req.body,sock:ctx.socket,jid,replyToKey:quoted?.raw?.key||null,ensureSocket:async()=>{
+    let buffer=req.body,audioBuffer=null,duration=5,start=0,audioStart=0,prepared=false,animated=false;
+    if(req.headers['x-sticker-format']==='v3'){
+      if(!Buffer.isBuffer(buffer)||buffer.length<5||buffer.length>2*1024*1024)throw Error('بيانات الملصق ناقصة أو كبيرة جداً');
+      const head=buffer.readUInt32BE(0);if(head<2||head>2048||4+head>buffer.length)throw Error('بيانات الملصق غير صالحة');
+      let options;try{options=JSON.parse(buffer.subarray(4,4+head).toString('utf8'));}catch{throw Error('بيانات الملصق غير صالحة');}
+      const visual=Number(options.visualBytes),audio=Number(options.audioBytes||0),pos=4+head;
+      if(!Number.isSafeInteger(visual)||visual<=0||!Number.isSafeInteger(audio)||audio<0||pos+visual+audio!==buffer.length)throw Error('أحجام الوسائط غير متطابقة');
+      audioBuffer=audio?buffer.subarray(pos+visual):null;buffer=buffer.subarray(pos,pos+visual);duration=options.duration;start=options.start;audioStart=options.audioStart;prepared=req.headers['x-sticker-format']==='v3';animated=options.animated===true;
+    }
+    const result=await chatAudioSticker({buffer,audioBuffer,duration,start,audioStart,prepared,animated,sock:ctx.socket,jid,replyToKey:quoted?.raw?.key||null,ensureSocket:async()=>{
       if(chatContext(uid,ctx.numberId,true).socket!==ctx.socket)throw Error('اتصال الرقم تغيّر أثناء التحويل');
       if(chatKind(jid)==='group')await chatGroupSocket(uid,jid,ctx.numberId);
     }});
     ChatMedia.putChatMedia(uid,ctx.numberId,jid,result.id,result.sticker);
     ChatMedia.putChatMedia(uid,ctx.numberId,jid,result.id+':sound',result.audio);
-    CL().recordMessage(uid,jid,{key:{id:result.id,remoteJid:jid,fromMe:true},status:1,message:{stickerMessage:{mimetype:'image/webp',fileLength:result.sticker.length,isAnimated:true}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});
+    CL().recordMessage(uid,jid,{key:{id:result.id,remoteJid:jid,fromMe:true},status:1,message:{stickerMessage:{mimetype:'image/webp',fileLength:result.sticker.length,isAnimated:result.animated!==false}},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},{sock:ctx.socket,sourceNumberId:ctx.numberId});
     return {sent:true,id:result.id};
   }));
   app.get('/api/wa/chat/sticker-audio',guard(async(uid,req,res)=>{
@@ -2240,13 +2272,15 @@ const HTML_PAGE = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#171331">
 <script src="/theme.js"></script>
+<script src="/fonts.js?v=1"></script>
+<link rel="stylesheet" href="/fonts.css?v=1">
 <link rel="stylesheet" href="/theme.css">
 <title>لوحة البوت</title>
 <script>window.__TG_READY__=0;</script>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
 <link rel="stylesheet" href="/auto-replies.css">
 <script defer src="/sitegen-web.js"></script>
-<script defer src="/settings-web.js?v=push1" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
+<script defer src="/settings-web.js?v=fonts2" onload="if (typeof TAB !== 'undefined' && TAB === 'settings') render()"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/schedule-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'schedule') render()"></script>
 <script defer src="/messages-web.js?v=compact9" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
@@ -4484,6 +4518,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=chatlive2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=stickers50"></script>
+<script defer src="/group-chat-web.js?v=editor15"></script>
 </body>
 </html>`;

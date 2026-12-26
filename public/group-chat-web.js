@@ -34,7 +34,7 @@
 
   const state = {
     jid: '', name: '', phoneNumber: '', sourceNumberId: '', scopeEpoch: 0, kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
-    archiveHasMore: false, archiveLoadingOlder: false,
+    archiveHasMore: false, archiveLoadingOlder: false, presence:null, presenceTimer:null, lastPresenceSubscribe:0,
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
@@ -65,7 +65,7 @@
   .hck-title{flex:1;min-width:0}
   .hck-title b{display:block;font-size:15.5px;font-weight:900;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
     text-shadow:0 0 12px #ff203899,0 0 26px #ff203844}
-  .hck-title small{display:block;margin-top:3px;font-family:ui-monospace,Consolas,monospace;font-size:10px;color:#ff8b99;
+  .hck-title small{display:block;margin-top:3px;font-family:inherit;font-size:11px;color:var(--mut,#c8b6b2);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;text-align:right}
   .hck-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border-radius:8px;font-size:10px;font-weight:900;
     border:1px solid #ff20384d;background:#1a0308;color:#ff9aa6;white-space:nowrap}
@@ -134,6 +134,7 @@
   .hck-dl:disabled{opacity:.5;cursor:wait}
 
   /* الإدخال */
+  .hck-sticker-editor{position:fixed;inset:0;z-index:10050;display:grid;place-items:center;padding:12px;background:#09060ada;direction:rtl}.hck-sticker-editor>section{box-sizing:border-box;width:min(460px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:16px;border:1px solid var(--line,#78675a);border-radius:20px;background:var(--card,#251e21);color:var(--txt,#fff);box-shadow:0 18px 60px #0009}.sticker-head{display:flex;align-items:start;justify-content:space-between;gap:8px}.sticker-head b,.sticker-head small{display:block}.sticker-head small,.sticker-help,.sticker-audio-choice small{color:var(--mut,#bbb);font-size:11px}.sticker-head button,.sticker-actions button{border:1px solid var(--line,#78675a);border-radius:12px;background:var(--card2,#443b38);color:var(--txt,#fff);padding:10px 14px;font:inherit;cursor:pointer}.sticker-preview{display:grid;place-items:center;height:175px;margin:10px 0;border-radius:14px;background:#0005;overflow:hidden}.sticker-preview img,.sticker-preview video{max-width:100%;max-height:175px}.sticker-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hck-sticker-editor label{display:block;font-size:12px;font-weight:700;margin:8px 0}.hck-sticker-editor label[hidden],.hck-sticker-editor audio[hidden]{display:none}.hck-sticker-editor input[type=number],.hck-sticker-editor input[type=file]{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid var(--line,#78675a);border-radius:10px;background:var(--card2,#443b38);color:var(--txt,#fff);font:inherit}.hck-sticker-editor audio{width:100%;height:38px}.sticker-error{color:var(--del,#ffacb1);font-size:12px;min-height:18px}.sticker-actions{display:flex;gap:8px}.sticker-actions button{flex:1}.sticker-actions [data-sticker-send]{background:var(--acc,#efd090);border-color:var(--acc,#efd090);color:var(--accD,#20140b);font-weight:800}.sticker-actions button:disabled{opacity:.55;cursor:wait}
   .hck-foot{position:relative;flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
     backdrop-filter:blur(6px)}
   .hck-reply{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:7px 9px;border-radius:8px;
@@ -149,6 +150,7 @@
   .hck-send{height:44px;padding:0 18px;border:0;border-radius:10px;cursor:pointer;font:inherit;font-size:13px;font-weight:900;
     color:#0a0507;background:linear-gradient(135deg,#ff2038,#ff5a3c);box-shadow:0 8px 22px #ff203855}
   .hck-send:disabled{opacity:.5;cursor:wait}
+  #hck-sub.is-online::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin-inline-end:6px;background:var(--ok,#8bff3d);vertical-align:middle}
   #hck-sub.typing{color:#8bff3d;font-weight:800;animation:hck-typing 1.4s ease-in-out infinite}
   @keyframes hck-typing{0%,100%{opacity:.65}50%{opacity:1}}
   .hck-note{margin-top:7px;text-align:center;font-family:ui-monospace,monospace;font-size:10px;color:#8b7077;
@@ -379,16 +381,26 @@
     if (typingClearTimer) clearTimeout(typingClearTimer);
     if (typingList.length) typingClearTimer = setTimeout(() => { typingList = []; paintTyping(); }, 7000);
   }
+  function setContactPresence(row){
+    if(state.kind!=='direct' || !row || Number(row.at||0)<Number(state.presence?.at||0))return;
+    state.presence=row;paintTyping();
+  }
+  function presenceLabel(){
+    const row=state.presence;if(!row)return 'حالة الاتصال غير متاحة';
+    if(Date.now()-Number(row.at||0)<=60000 && ['available','composing','recording'].includes(row.status))return 'متصل الآن';
+    if(row.lastSeen){try{return 'آخر ظهور '+new Date(Number(row.lastSeen)).toLocaleString('ar',{dateStyle:'short',timeStyle:'short'});}catch{}}
+    return 'حالة الاتصال غير متاحة';
+  }
+  async function subscribePresence(){
+    if(state.kind!=='direct'||!state.jid)return;const epoch=state.scopeEpoch;state.lastPresenceSubscribe=Date.now();
+    try{const out=await api('/api/wa/chat/presence',{jid:state.jid});if(epoch===state.scopeEpoch && out.presence)setContactPresence(out.presence);}catch{}
+  }
   function paintTyping() {
-    const sub = el('hck-sub');
-    if (!sub) return;
-    const isDirect = state.kind === 'direct';
-    const number = String(state.jid || '').split('@')[0] || '';
-    const base = (isDirect ? '// DM · +' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
-    if (!typingList.length) { sub.textContent = base; sub.classList.remove('typing'); return; }
-    const names = typingList.slice(0, 3).map((row) => row.name || ('+' + String(row.id).split('@')[0]));
-    const label = names.length === 1 ? names[0] + ' يكتب الآن…' : names.join('، ') + ' يكتبون الآن…';
-    sub.textContent = '✎ ' + label;
+    const sub=el('hck-sub');if(!sub)return;
+    if(!typingList.length){sub.textContent=state.kind==='direct'?presenceLabel():'محادثة جماعية';sub.classList.remove('typing');sub.classList.toggle('is-online',state.kind==='direct' && sub.textContent==='متصل الآن');return;}
+    sub.classList.remove('is-online');
+    if(state.kind==='direct')sub.textContent=typingList.some(row=>row.recording)?'يسجّل رسالة صوتية…':'يكتب الآن…';
+    else {const names=typingList.slice(0,3).map(row=>row.name||String(row.id).split('@')[0]);sub.textContent=names.join('، ')+' يكتب الآن…';}
     sub.classList.add('typing');
   }
 
@@ -1469,7 +1481,7 @@
       return;
     }
     state.messages.push(message);
-    render(state.messages, false);
+    render(state.messages, true);
   }
   function onReceipt(payload) {
     if (!payload || !payload.id) return;
@@ -1560,6 +1572,7 @@
           else if (item.type === 'ack') onAck(item);
           else if (item.type === 'receipt') onReceipt(item);
           else if (item.type === 'typing') setIncomingTyping(item.typing);
+          else if (item.type === 'presence') setContactPresence(item.presence);
         }
         if (!events.length && Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
         if (events.length) markLive();
@@ -1581,12 +1594,12 @@
       // [FAST v8.59.0] الشبكة صارت أسرع: نعتبر البث ميتاً بعد 7 ثوانٍ صمت
       // بدل 12، ونسأل عن الفارق كل 2.5 ثانية بدل 4.
       if (open && idle < 7000) return;
-      if (!open && idle > 2500) startLongPoll();
+      if (!open && idle > 1200) startLongPoll();
       if (open && idle > 9000) startLongPoll();
-      if (Date.now() - (state.lastCatch || 0) < 2500) return;
+      if (Date.now() - (state.lastCatch || 0) < 1800) return;
       state.lastCatch = Date.now();
       catchUp();
-    }, 1500);
+    }, 1000);
     try { state.watchdog.unref?.(); } catch { }
   }
 
@@ -1620,6 +1633,7 @@
       else if (data.type === 'ack') onAck(data);
       else if (data.type === 'receipt') onReceipt(data);
       else if (data.type === 'typing') setIncomingTyping(data.typing);
+      else if (data.type === 'presence') setContactPresence(data.presence);
       else if (data.type === 'hello' && !state.cursor && data.cursor) state.cursor = Number(data.cursor) || 0;
     };
     source.onerror = () => {
@@ -1851,19 +1865,58 @@
     if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return false; }
     return uploadBlob(file, kindOverride || kindOfFile(file), file.name || 'ملف');
   }
-  async function uploadSoundSticker(file){
-    if(file.size>16*1024*1024){toast('الفيديو أكبر من 16 ميجابايت');return;}
-    const epoch=state.scopeEpoch,source=state.sourceNumberId,replyId=state.reply?.id||'';
+  let stickerDraft=null;
+  function closeStickerEditor(){
+    const d=stickerDraft;if(!d)return;stickerDraft=null;d.controller?.abort();
+    for(const media of d.root.querySelectorAll('video,audio'))try{media.pause()}catch{}
+    for(const url of [d.visualUrl,d.audioUrl])if(url)try{URL.revokeObjectURL(url)}catch{}
+    d.root.remove();
+  }
+  function openStickerEditor(file){
+    if(file.size>16*1024*1024){toast('الملف أكبر من 16 ميجابايت');return;}
+    closeStickerEditor();const root=document.createElement('div');root.className='hck-sticker-editor';root.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="sticker-editor-title"><div class="sticker-head"><div><b id="sticker-editor-title">استوديو الملصق بالصوت</b><small>قص المقطع واختر الصوت قبل الإرسال</small></div><button type="button" data-sticker-cancel aria-label="إغلاق">✕</button></div><div class="sticker-preview"></div><div class="sticker-fields"><label data-video-start>بداية الفيديو بالثواني<input data-start type="number" min="0" max="3600" step="0.1" value="0"></label><label>مدة الملصق والصوت بالثواني<input data-duration type="number" min="1" max="15" step="0.1" value="5"></label></div><label class="sticker-audio-choice">اختر صوتاً من جهازك <small>اختياري للفيديو؛ يستبدل الصوت الأصلي</small><input data-audio-file type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.opus"></label><audio data-audio-preview controls hidden></audio><label data-audio-start hidden>بداية الصوت المختار بالثواني<input data-audio-offset type="number" min="0" max="3600" step="0.1" value="0"></label><p class="sticker-help">التحويل على جهازك؛ يُحمَّل محرّكه أول مرة (نحو 31 ميجابايت). المدة حتى 15 ثانية تجريبية، وقد لا يقبل واتساب المقطع كاملاً.</p><div class="sticker-error" role="status" aria-live="polite"></div><div class="sticker-actions"><button type="button" data-sticker-cancel>إلغاء</button><button type="button" data-sticker-send>تحويل وإرسال</button></div></section>`;
+    document.body.appendChild(root);let visualUrl='';try{visualUrl=URL.createObjectURL(file)}catch{}
+    const isImage=String(file.type||'').startsWith('image/');const preview=root.querySelector('.sticker-preview');const visual=document.createElement(isImage?'img':'video');visual.src=visualUrl;if(!isImage){visual.controls=true;visual.muted=true;visual.playsInline=true;}visual.alt=isImage?'معاينة الصورة':'';preview.appendChild(visual);
+    root.querySelector('[data-video-start]').hidden=isImage;const d=stickerDraft={root,file,isImage,visualUrl,audioUrl:'',audioFile:null,epoch:state.scopeEpoch,busy:false,controller:new AbortController()};
+    root.querySelectorAll('[data-sticker-cancel]').forEach(btn=>btn.onclick=()=>closeStickerEditor());
+    const audio=root.querySelector('[data-audio-preview]'),audioInput=root.querySelector('[data-audio-file]'),audioLabel=root.querySelector('[data-audio-start]');
+    audioInput.onchange=()=>{if(d.audioUrl)try{URL.revokeObjectURL(d.audioUrl)}catch{};d.audioFile=audioInput.files?.[0]||null;d.audioUrl=d.audioFile?URL.createObjectURL(d.audioFile):'';audio.hidden=!d.audioFile;audioLabel.hidden=!d.audioFile;if(d.audioFile)audio.src=d.audioUrl;else audio.removeAttribute('src');};
+    const start=root.querySelector('[data-start]'),duration=root.querySelector('[data-duration]'),audioOffset=root.querySelector('[data-audio-offset]');
+    start.onchange=()=>{if(!isImage)try{visual.currentTime=Math.max(0,Number(start.value)||0)}catch{}};
+    audioOffset.onchange=()=>{if(d.audioFile)try{audio.currentTime=Math.max(0,Number(audioOffset.value)||0)}catch{}};
+    if(!isImage)visual.ontimeupdate=()=>{const end=(Number(start.value)||0)+(Number(duration.value)||0);if(end>0&&visual.currentTime>=end)visual.pause()};
+    audio.ontimeupdate=()=>{const end=(Number(audioOffset.value)||0)+(Number(duration.value)||0);if(end>0&&audio.currentTime>=end)audio.pause()};
+    root.querySelector('[data-sticker-send]').onclick=async()=>{
+      if(d.busy)return;const error=root.querySelector('.sticker-error');error.textContent='';
+      if(!duration.checkValidity()||!start.checkValidity()||!audioOffset.checkValidity()){error.textContent='تحقق من البداية والمدة: من ثانية واحدة إلى 15 ثانية.';return;}
+      if(isImage&&!d.audioFile){error.textContent='اختر ملف صوت للصورة أولاً.';return;}
+      if(!isImage&&Number.isFinite(visual.duration)&&Number(start.value)>=visual.duration){error.textContent='بداية الفيديو بعد نهاية الملف.';return;}
+      if(d.audioFile&&Number.isFinite(audio.duration)&&Number(audioOffset.value)>=audio.duration){error.textContent='بداية الصوت بعد نهاية الملف.';return;}
+      if(file.size+(d.audioFile?.size||0)>16*1024*1024-2052){error.textContent='مجموع الملفات أكبر من 16 ميجابايت.';return;}
+      d.busy=true;const button=root.querySelector('[data-sticker-send]');button.disabled=true;button.textContent='جارٍ التحويل…';
+      let seconds=Number(duration.value);if(!isImage&&Number.isFinite(visual.duration))seconds=Math.min(seconds,visual.duration-(Number(start.value)||0));if(d.audioFile&&Number.isFinite(audio.duration))seconds=Math.min(seconds,audio.duration-(Number(audioOffset.value)||0));
+      const ok=await uploadSoundSticker(d,{start:Number(start.value)||0,duration:seconds,audioStart:Number(audioOffset.value)||0});
+      if(stickerDraft!==d)return;if(ok)closeStickerEditor();else{d.busy=false;button.disabled=false;button.textContent='تحويل وإرسال';error.textContent='تعذّر الإرسال؛ راجع الرسالة في الشات ثم حاول مجدداً.';}
+    };
+    root.querySelector('[data-sticker-cancel]').focus();
+  }
+  async function uploadSoundSticker(d,options){
+    const epoch=d.epoch,source=state.sourceNumberId,replyId=state.reply?.id||'';
     const query=new URLSearchParams({jid:state.jid,sourceNumberId:source,replyTo:replyId});
     try{
-      setNote('⏳ جارٍ تحويل وإرسال الملصق بالصوت…','warn');
-      const r=await fetch('/api/wa/chat/send-sound-sticker?'+query,{method:'POST',headers:{'x-webapp-token':tokenOf(),'content-type':file.type||'application/octet-stream'},body:file});
-      const out=await r.json().catch(()=>({}));if(epoch!==state.scopeEpoch)return;
+      const module=await import(new URL('./sticker-codec/convert.js',document.baseURI).href);
+      const converted=await module.convertSticker({file:d.file,audioFile:d.audioFile,isImage:d.isImage,...options,signal:d.controller.signal,onProgress:msg=>{if(stickerDraft===d)setNote('⏳ '+msg,'warn')}});
+      if(epoch!==state.scopeEpoch||stickerDraft!==d)return false;
+      const meta={visualBytes:converted.sticker.length,audioBytes:converted.audio.length,duration:converted.audioSeconds,animated:converted.animated};
+      const encoded=new TextEncoder().encode(JSON.stringify(meta));const prefix=new Uint8Array(4);new DataView(prefix.buffer).setUint32(0,encoded.length,false);
+      const payload=new Blob([prefix,encoded,converted.sticker,converted.audio],{type:'application/octet-stream'});
+      setNote('⏳ جارٍ إرسال الملصق المُحوّل…','warn');
+      const r=await fetch('/api/wa/chat/send-sound-sticker?'+query,{method:'POST',headers:{'x-webapp-token':tokenOf(),'x-sticker-format':'v3','content-type':'application/octet-stream'},body:payload});
+      const out=await r.json().catch(()=>({}));if(epoch!==state.scopeEpoch)return false;
       if(!r.ok||out.error)throw Error(out.error||'تعذّر إرسال الملصق');
-      if(replyId&&state.reply?.id===replyId)setReply(null);setNote('🟢 أُرسل الملصق بالصوت','ok');setTimeout(()=>catchUp(),700);
-    }catch(error){if(epoch===state.scopeEpoch){setNote('❌ '+error.message,'err');toast(error.message)}}
+      if(replyId&&state.reply?.id===replyId)setReply(null);setNote('🟢 أُرسل الملصق بالصوت','ok');setTimeout(()=>catchUp(),500);return true;
+    }catch(error){if(epoch===state.scopeEpoch && stickerDraft===d){setNote('❌ '+error.message,'err');toast(error.message)}return false;}
   }
-
   const voiceChoices = [
     ['natural', '<path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/>', 'الطبيعي', 'صوتك الأصلي'],
     ['hacker', '<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>', 'هاكر', 'عميق وإلكتروني'],
@@ -2151,8 +2204,8 @@
     bg.innerHTML = `<div class="hck-layer">
       <header class="hck-head">
         <div class="hck-av" id="hck-av">${CHAT_AVATAR_ICON}</div>
-        <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
-        <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
+        <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub" aria-live="polite">حالة الاتصال غير متاحة</small></div>
+        <span class="hck-pill" id="hck-state" title="حالة اتصال الشات بالبوت"><i></i><span>جارٍ الاتصال</span></span>
         <button class="hck-ico" id="hck-close" title="إغلاق" aria-label="إغلاق">✕</button>
       </header>
       <section class="hck-curtain" id="hck-curtain" data-open="false">
@@ -2173,7 +2226,7 @@
           <button type="button" data-attach="image"><span>▧</span><b>صورة</b></button>
           <button type="button" data-attach="album"><span>▦</span><div><b>ألبوم صور</b><small>تُرسل الصور واحدة تلو الأخرى</small></div></button>
           <button type="button" data-attach="video"><span>▷</span><b>فيديو</b></button>
-          <button type="button" data-attach="sound-sticker"><span>♫</span><div><b>ملصق بصوت</b><small>اختر فيديو فيه صوت، أول 5 ثوانٍ</small></div></button>
+          <button type="button" data-attach="sound-sticker"><span>♫</span><div><b>ملصق بصوت</b><small>صورة أو فيديو مع صوت حتى 15 ثانية</small></div></button>
           <button type="button" data-attach="document"><span>▤</span><b>ملف</b></button>
         </div><div class="hck-row">
           <button class="hck-ico" id="hck-pic" title="المرفقات" aria-label="المرفقات" aria-expanded="false">📎</button>
@@ -2213,12 +2266,12 @@
     el('hck-pic').onclick = () => {const menu=el('hck-attach');menu.hidden=!menu.hidden;el('hck-pic').setAttribute('aria-expanded',String(!menu.hidden));};
     el('hck-attach').querySelectorAll('[data-attach]').forEach(button=>button.addEventListener('click',()=>{
       attachmentKind=button.dataset.attach;const input=el('hck-file');
-      input.accept=attachmentKind==='image'||attachmentKind==='album'?'image/*':attachmentKind==='video'||attachmentKind==='sound-sticker'?'video/*':'*/*';input.multiple=attachmentKind==='album';
+      input.accept=attachmentKind==='image'||attachmentKind==='album'?'image/*':attachmentKind==='video'?'video/*':attachmentKind==='sound-sticker'?'image/*,video/*':'*/*';input.multiple=attachmentKind==='album';
       el('hck-attach').hidden=true;el('hck-pic').setAttribute('aria-expanded','false');input.click();
     }));
     el('hck-file').onchange = async (event) => {
       const files=Array.from(event.target.files||[]);event.target.value='';
-      if(attachmentKind==='sound-sticker'){if(files[0])await uploadSoundSticker(files[0]);return;}
+      if(attachmentKind==='sound-sticker'){if(files[0])openStickerEditor(files[0]);return;}
       if(files.length>10){toast('اختر حتى 10 صور في المرة الواحدة');return;}
       const epoch=state.scopeEpoch;
       for(let i=0;i<files.length;i++){if(epoch!==state.scopeEpoch || !(await uploadFile(files[i],attachmentKind==='document'?'document':'')))break;if(i<files.length-1)await new Promise(resolve=>setTimeout(resolve,800));}
@@ -2303,7 +2356,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    discardVoiceDraft();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
+    discardVoiceDraft();closeStickerEditor();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2312,7 +2365,7 @@
     state.name = String(name || jid);
     state.sourceNumberId=String(sourceNumberId);
     state.phoneNumber = ''; // only the server-verified source may populate this
-    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;
+    state.messages = [];state.archiveHasMore=false;state.archiveLoadingOlder=false;state.presence=null;state.lastPresenceSubscribe=0;typingList=[];if(typingClearTimer)clearTimeout(typingClearTimer);if(state.presenceTimer)clearInterval(state.presenceTimer);
     state.receipts = {};state.groupProfile=null;state.avatarKey='';state.seen.clear();state.groupProfileRequest=(state.groupProfileRequest || 0)+1;
     setReply(null);closeReactionSheet();
     const oldInput=el('hck-in');if(oldInput)oldInput.value='';
@@ -2323,9 +2376,8 @@
     state.pending.clear();
     const title = q('#hck-title b');
     if (title) title.textContent = state.name || 'المحادثة';
-    const sub = el('hck-sub');
-    const number = /@lid$/i.test(state.jid) ? state.jid : '+' + (String(state.jid).split('@')[0] || '');
-    if (sub) sub.textContent = (isDirect ? '// DM · ' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
+    paintTyping();
+    if(isDirect){void subscribePresence();state.presenceTimer=setInterval(()=>{paintTyping();if(!document.hidden && Date.now()-state.lastPresenceSubscribe>=45000)void subscribePresence();},10000);}
     paintAvatar(isDirect);
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
@@ -2337,19 +2389,20 @@
     load(true);
     connectStream();
     startWatchdog();
-    try { document.addEventListener('visibilitychange', () => { if (!document.hidden && state.jid) catchUp(); }); } catch { }
-    try { window.addEventListener('online', () => { if (state.jid) catchUp(); }); } catch { }
+    try { document.addEventListener('visibilitychange', () => { if (!document.hidden && state.jid) {catchUp();void subscribePresence();} }); } catch { }
+    try { window.addEventListener('online', () => { if (state.jid) {catchUp();void subscribePresence();} }); } catch { }
   }
 
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    discardVoiceDraft();
+    discardVoiceDraft();closeStickerEditor();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
     closeStream(true);
     stopWatchdog();
+    if(state.presenceTimer){clearInterval(state.presenceTimer);state.presenceTimer=null;}state.presence=null;
     state.lpBusy = false;
     try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
     state.rec = null;

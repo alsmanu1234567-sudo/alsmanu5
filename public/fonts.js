@@ -1,0 +1,14 @@
+// Local-only preference; font files are bundled from SIL OFL sources.
+(()=>{'use strict';const key='bot_ui_font_v1';
+const catalog=[{id:'system',label:'خط الجهاز',family:''},{id:'cairo',label:'كايرو',family:'Cairo'},{id:'tajawal',label:'تجوال',family:'Tajawal'},{id:'plex',label:'آي بي إم بلكس',family:'IBM Plex Sans Arabic'},{id:'kufi',label:'نوتو كوفي',family:'Noto Kufi Arabic'},{id:'almarai',label:'المراعي',family:'Almarai'}];
+const files=["cairo-arabic-400-normal.woff2", "cairo-latin-400-normal.woff2", "cairo-arabic-700-normal.woff2", "cairo-latin-700-normal.woff2", "tajawal-arabic-400-normal.woff2", "tajawal-latin-400-normal.woff2", "tajawal-arabic-700-normal.woff2", "tajawal-latin-700-normal.woff2", "ibm-plex-sans-arabic-arabic-400-normal.woff2", "ibm-plex-sans-arabic-latin-400-normal.woff2", "ibm-plex-sans-arabic-arabic-700-normal.woff2", "ibm-plex-sans-arabic-latin-700-normal.woff2", "noto-kufi-arabic-arabic-400-normal.woff2", "noto-kufi-arabic-latin-400-normal.woff2", "noto-kufi-arabic-arabic-700-normal.woff2", "noto-kufi-arabic-latin-700-normal.woff2", "almarai-arabic-400-normal.woff2", "almarai-latin-400-normal.woff2", "almarai-arabic-700-normal.woff2", "almarai-latin-700-normal.woff2"];
+function saved(){try{return localStorage.getItem(key)||'system'}catch{return 'system'}}
+function apply(id,persist=false){const item=catalog.find(x=>x.id===id)||catalog[0];document.documentElement.dataset.uiFont=item.id;document.documentElement.style.setProperty('--app-font',item.family ? '"'+item.family+'"' : 'system-ui');if(persist)try{localStorage.setItem(key,item.id)}catch{};window.dispatchEvent(new CustomEvent('app-font-change',{detail:{font:item.id}}));return item.id;}
+window.AppFonts={get:()=>document.documentElement.dataset.uiFont||'system',set:id=>apply(id,true),list:()=>catalog.map(x=>({...x}))};
+window.addEventListener('storage',e=>{if(e.key===key||e.key===null)apply(saved())});apply(saved());
+// Register the local worker without requesting notification permission.
+if(window.isSecureContext && 'serviceWorker' in navigator)navigator.serviceWorker.register('./service-worker.js',{scope:'./',updateViaCache:'none'}).catch(()=>{});
+// Cache only our versioned, public, same-origin font binaries, never API data.
+async function warm(){if(!window.isSecureContext||!('caches' in window))return;try{const cache=await caches.open('app-fonts-v1');let i=0;await Promise.all(Array.from({length:3},async()=>{while(i<files.length){const file=files[i++],url=new URL('./fonts/'+file,document.baseURI).href;try{if(!await cache.match(url)){const r=await fetch(url,{cache:'force-cache'});if(r.ok)await cache.put(url,r);}}catch{}}}));}catch{}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{setTimeout(warm,800)},{once:true});else setTimeout(warm,800);
+})();

@@ -432,8 +432,9 @@ export async function sendAudioSticker({ sock, jid, stickerBuffer, audioBuffer, 
   if (!proto?.Message?.StickerMessage?.encode) throw new Error("WAProto غير متاح");
 
   // [STICKER v8.61.0] المدة الحقيقية للصوت (كانت 5 ثوانٍ ثابتة ⇒ شريط الصوت خطأ)
+  const permittedAudio = Math.max(1,Math.min(15,Number(converter.maxAudioSeconds)||AUDIO_STICKER_LIMITS.maxAudioSeconds));
   const audioSeconds = Number(converter.audioSeconds) > 0
-    ? Math.min(AUDIO_STICKER_LIMITS.maxAudioSeconds, Number(converter.audioSeconds))
+    ? Math.min(permittedAudio, Number(converter.audioSeconds))
     : AUDIO_STICKER_LIMITS.maxAudioSeconds;
   const audio = audioBuffer?.length
     ? { buffer: audioBuffer, seconds: audioSeconds }

@@ -1,19 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createChatAudioSticker} from '../../services/chat-audio-sticker.mjs';
-const video=Buffer.concat([Buffer.from([0,0,0,16]),Buffer.from('ftyp'),Buffer.alloc(20)]);
 const baileys={proto:{},prepareWAMessageMedia(){}};
-test('audio sticker conversion requires a video with sound, checks the session before sending and limits parallel work',async()=>{
- let release,checks=0,sends=0,received;
- const convert=()=>new Promise(r=>release=r);
- const create=createChatAudioSticker({baileys,convert,send:async args=>{sends++;received=args;return {ok:true,messageId:'msg1'}}});
- const task=create({buffer:video,sock:{},jid:'123@s.whatsapp.net',ensureSocket:async()=>{checks++}});
- await assert.rejects(create({buffer:video,sock:{},jid:'123@s.whatsapp.net',ensureSocket:async()=>{}}),/انتظر/);
- release({buffer:Buffer.from('webp'),audioBuffer:Buffer.from('opus'),audioSeconds:3});
- const result=await task;assert.equal(result.id,'msg1');assert.equal(sends,1);assert.equal(checks,1);assert.equal(received.converter.audioSeconds,3);assert.equal((await received.converter.toWebp(result.sticker)).animated,true);
- await assert.rejects(create({buffer:Buffer.from('not a video!'),ensureSocket:async()=>{}}),/فيديو/);
- const silent=createChatAudioSticker({baileys,convert:async()=>({buffer:Buffer.from('x')}),send:async()=>{throw Error('must not send')}});
- await assert.rejects(silent({buffer:video,ensureSocket:async()=>{}}),/صوت/);
- const changed=createChatAudioSticker({baileys,convert:async()=>({buffer:Buffer.from('x'),audioBuffer:Buffer.from('y')}),send:async()=>{throw Error('must not send')}});
- await assert.rejects(changed({buffer:video,ensureSocket:async()=>{throw Error('connection changed')}}),/connection changed/);
+test('preconverted browser sticker skips FFmpeg, checks signatures and respects the session',async()=>{
+ let calls=0,converted=0;const api=createChatAudioSticker({baileys,convert:async()=>{converted++;throw Error('must not run')},send:async()=>{calls++;return {ok:true,messageId:'prepared'}}});
+ const sticker=Buffer.from('524946460400000057454250','hex'),audio=Buffer.from('OggS....OpusHead test');const args={buffer:sticker,audioBuffer:audio,prepared:true,animated:true,duration:15,ensureSocket:async()=>{}};
+ let result=await api(args);assert.equal(result.id,'prepared');assert.equal(result.animated,true);assert.equal(calls,1);assert.equal(converted,0);
+ await assert.rejects(api({...args,buffer:Buffer.alloc(16)}),/WebP/);await assert.rejects(api({...args,audioBuffer:Buffer.from('not opus')}),/Opus/);await assert.rejects(api({...args,ensureSocket:async()=>{throw Error('expired')}}),/expired/);assert.equal(calls,1);
+});
+
+
+test('accepts one prepared upload at a time and rejects old raw-video requests',async()=>{
+ let release;const blocker=new Promise(r=>release=r);const api=createChatAudioSticker({baileys,send:async()=>{await blocker;return {ok:true,messageId:'done'}}});
+ const args={buffer:Buffer.from('524946460400000057454250','hex'),audioBuffer:Buffer.from('OggS....OpusHead test'),prepared:true,duration:15,ensureSocket:async()=>{}};
+ const pending=api(args);await assert.rejects(api(args),/انتظر/);release();await pending;await assert.rejects(api({...args,prepared:false}),/حدّث الصفحة/);
 });
