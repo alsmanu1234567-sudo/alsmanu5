@@ -713,10 +713,11 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.post('/api/ai/model',parseJson,guard(async(uid,req)=>aiWeb().select(uid,req.body?.id)));
   app.post('/api/ai/settings',parseJson,guard(async(uid,req)=>aiWeb().settings(uid,req.body||{})));
   app.post('/api/ai/number',parseJson,guard(async(uid,req)=>aiWeb().saveNumber(uid,req.body?.id,req.body||{})));
-  app.post('/api/ai/test',parseJson,guard(async(uid,req)=>aiWeb().test(uid,req.body?.text)));
+  app.post('/api/ai/number/hide',parseJson,guard(async(uid,req)=>aiWeb().hideOfflineNumber(uid,req.body?.id)));
+  app.post('/api/ai/test',parseJson,guard(async(uid,req)=>aiWeb().test(uid,req.body?.text,req.body?.sourceNumberId)));
   app.post('/api/ai/memory/clear',parseJson,guard(async uid=>aiWeb().clear(uid)));
   app.post('/api/ai/meta',parseJson,guard(async(uid,req)=>aiWeb().metaAi(uid,!!req.body?.enabled)));
-  app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
+  app.post('/api/ai/meta/test',parseJson,guard(async (uid,req)=>aiWeb().metaAiTest(uid,req.body?.sourceNumberId)));
 
   const schedule = () => { if (!scheduleService) throw Error('خدمة الجدولة غير جاهزة'); return scheduleService; };
   app.get('/schedule-web.js',(_req,res)=>{ servePublicJs(res, 'schedule-web.js'); });
@@ -1333,7 +1334,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   // is explicitly local to the chat UI; no global active number is changed.
   app.get("/api/wa/chat/numbers",guard(async uid=>{
     if(!chatNumberResolver || typeof chatNumberResolver.list!=='function')throw Error('عزل أرقام الشات غير جاهز');
-    return {numbers:chatNumberResolver.list(uid)};
+    return {numbers:chatNumberResolver.list(uid),autoSelectionSafe:chatNumberResolver.autoSelectionSafe?.(uid)!==false};
   }));
 
   // Account card is explicitly scoped to the authenticated owner's chosen number.

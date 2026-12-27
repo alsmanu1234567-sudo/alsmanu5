@@ -126474,6 +126474,8 @@ function addNumber(userId, number, sessionId) {
   const existing = db[userId].find((n) => n.number === number);
   if (existing) {
     existing.status = "active";
+    existing.hiddenFromNumberUi = false; // explicit reconnection restores its saved settings
+    existing.sessionId = sessionId;
     existing.connectedAt = (/* @__PURE__ */ new Date()).toISOString();
     save();
     return existing;
@@ -126668,30 +126670,17 @@ function _metaAiState(userId) {
   return _metaAiHealth.get(k);
 }
 function _metaAiSock(userId) {
-  // [META-AI-SOCK-FIX v8.21.0] كان الفحص يعتمد على ws.readyState === 1، وهذا يعطي
-  // null على بيئة Orihost دائماً ⇒ «أنت غير متصل برقم واتساب» رغم أن الرقم متصل،
-  // وردود Meta AI لا تعمل في الردود التلقائية ولا في النشر التلقائي.
-  // الآن: نأخذ أي سوكت حيّ من الجلسة أو من خانات الأرقام، ونتحقق فقط من وجود sendMessage.
+  // Only a verified live socket owned by this user is eligible. Respect the
+  // selected legacy alias if valid; otherwise never guess between two numbers.
   try {
-    const pick = (value) => {
-      const sock = value?.sock || value;
-      return sock && typeof sock.sendMessage === "function" ? sock : null;
-    };
-    const direct = pick(inMemoryDB.sessions.get(String(userId)));
-    if (direct) return direct;
-    try {
-      const ns = _numberSocks?.get?.(String(userId));
-      const list = ns instanceof Map ? [...ns.values()] : Object.values(ns || {});
-      for (const item of list) { const sock = pick(item); if (sock) return sock; }
-    } catch { }
-    for (const [key, value] of inMemoryDB.sessions) {
-      if (String(key).startsWith(String(userId) + "_")) {
-        const sock = pick(value);
-        if (sock) return sock;
-      }
-    }
-  } catch { }
-  return null;
+    const uid=String(userId), registry=inMemoryDB.sessions;
+    const resolver=createWhatsAppNumberResolver({getUserNumbers,sessions:registry});
+    const live=resolver.list(uid).filter(n=>n.connected)
+      .map(n=>resolver.resolve(uid,n.id,{requireConnected:true}).socket);
+    const alias=registry.get(uid), selected=alias?.sock||alias;
+    if(selected && live.includes(selected))return selected;
+    return resolver.autoSelectionSafe(uid) && live.length===1 ? live[0] : null;
+  } catch { return null; }
 }
 // [FREE-AI-RACE v8.34.0] مهلة السباق: الخاسر لا يكتب في ذاكرة المحادثة (كان يكرّر السياق)
 var _freeAiSeq = /* @__PURE__ */ new Map();
@@ -329025,6 +329014,9 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     const num = data.replace("disconnect_", "");
     // [MULTI-NUM] افصل هذا الرقم بعينه فقط — باقي الأرقام تبقى متصلة وتعمل
     await disconnectNumberSession(userId, num);
+    for (const record of getUserNumbers(String(userId)) || []) {
+      if (String(record.number || '').replace(/\D/g,'') === String(num).replace(/\D/g,'') && record.id) updateNumber(String(userId),record.id,{status:'disconnected',hiddenFromNumberUi:true});
+    }
     const nums = (user.whatsappNumbers || []).filter(
       (n) => n.number !== num
     );

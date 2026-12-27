@@ -82,7 +82,7 @@ export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnec
     if (!matches.length) fail('NUMBER_NOT_FOUND', 'الرقم غير موجود في حسابك', 404);
     if (matches.length !== 1) fail('NUMBER_AMBIGUOUS', 'معرّف الرقم مكرر؛ تحقق من بيانات الحساب', 409);
     const record=matches[0];
-    if (record.userId != null && String(record.userId) !== uid) fail('NUMBER_NOT_FOUND', 'الرقم غير موجود في حسابك', 404);
+    if (record.hiddenFromNumberUi === true || (record.userId != null && String(record.userId) !== uid)) fail('NUMBER_NOT_FOUND', 'الرقم غير موجود في حسابك', 404);
     const phone=phoneDigits(record.number);
     if (!phone) fail('NUMBER_INVALID', 'رقم الهاتف المحفوظ غير صالح', 409);
     if (numbers.filter(n => n && phoneDigits(n.number) === phone).length !== 1) {
@@ -124,7 +124,17 @@ export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnec
     }
     return result;
   }
-  return Object.freeze({resolve,list});
+  function autoSelectionSafe(uidValue) {
+    const uid=ownerId(uidValue), records=getUserNumbers(uid);
+    if(!Array.isArray(records)) return false;
+    for(const record of records) {
+      if(record?.hiddenFromNumberUi===true)continue;
+      try { resolve(uid,record?.id); }
+      catch(error) { if(error?.code==='SESSION_AMBIGUOUS' || error?.code==='NUMBER_AMBIGUOUS') return false; }
+    }
+    return true;
+  }
+  return Object.freeze({resolve,list,autoSelectionSafe});
 }
 
 /** Strict identity of an ingress socket. The socket must be the uniquely

@@ -116,15 +116,12 @@ test("التثبيت عبر attachGroupGuard يوجّه التفاعل لمعا�
 const indexSrc = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
 const aiSrc = readFileSync(new URL("../../dist/ai.mjs", import.meta.url), "utf8");
 
-test("Meta AI: لم يبقَ أي اعتماد على ws.readyState في اختيار السوكت", () => {
-  const gate = "sock?.ws?.readyState === 1 ? sock : null";
-  assert.ok(!indexSrc.includes(gate), "index.mjs ما زال يفحص readyState كبوابة");
-  assert.ok(!aiSrc.includes(gate), "ai.mjs ما زال يفحص readyState كبوابة");
-  assert.match(indexSrc, /\[META-AI-SOCK-FIX v8\.21\.\d\]/);
-  assert.match(aiSrc, /\[META-AI-SOCK-FIX v8\.21\.\d\]/);
-  // v8.21.1: ai.mjs يحلّ السوكت عبر دالة ممرَّرة من الحزمة الرئيسية أولاً
+test("Meta AI: socket selection uses a verified owned live number", () => {
+  const selector=indexSrc.slice(indexSrc.indexOf('function _metaAiSock(userId) {'),indexSrc.indexOf('// [FREE-AI-RACE'));
+  assert.match(selector,/createWhatsAppNumberResolver/);
+  assert.match(selector,/requireConnected:true/);
+  assert.match(selector,/live\.length===1/);
   assert.match(aiSrc, /_deps\.getSock/);
-  assert.match(indexSrc, /typeof sock\.sendMessage === "function"/);
 });
 
 test("Meta AI: قابل للتفعيل من لوحة الويب (خدمة + مسار + بطاقة)", () => {
@@ -132,7 +129,7 @@ test("Meta AI: قابل للتفعيل من لوحة الويب (خدمة + مس
   const webapp = readFileSync(new URL("../../dist/webapp.mjs", import.meta.url), "utf8");
   const panel = readFileSync(new URL("../../public/ai-web.js", import.meta.url), "utf8");
   assert.match(aiWeb, /metaAi\(uid,enabled\)/);
-  assert.match(aiWeb, /metaAiTest\(uid\)/);
+  assert.match(aiWeb, /metaAiTest\(uid,numberId\)/);
   assert.match(aiWeb, /metaAi:\{enabled:/);
   assert.match(webapp, /\/api\/ai\/meta'/);
   assert.match(webapp, /\/api\/ai\/meta\/test'/);

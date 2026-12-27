@@ -67,3 +67,9 @@ test('phone identity accepts explicit PN fields but never derives a phone from L
  assert.equal(verifiedSocketPhone({user:{id:`${phoneB}@lid`,phoneNumber:`${phoneB}@s.whatsapp.net`}}),phoneB);
  h.sessions.set(`101_+${phoneB}`,{...lid,ws:{readyState:1}});assert.equal(h.resolver.resolve('101','b',{requireConnected:true}).socket.user.id,'991122334455@lid');
 });
+
+test('automatic number selection is disabled when another number has competing sockets',()=>{
+ const h=setup();h.b.ws.readyState=3;assert.equal(h.resolver.autoSelectionSafe('101'),true);
+ h.b.ws.readyState=1;h.sessions.set(`sess_101_+${phoneB}`,sock(phoneB));
+ assert.equal(h.resolver.autoSelectionSafe('101'),false);
+});

@@ -2951,6 +2951,10 @@
       close();const request=++pickerGeneration;
       const result=await api('/api/wa/chat/numbers');
       if(request!==pickerGeneration)return;
+      // Only auto-open when there is exactly one verified live number and no
+      // number was explicitly selected. Offline saved records are not switches.
+      const connected=(result.numbers || []).filter(n=>n.connected===true);
+      if(result.autoSelectionSafe!==false && connected.length===1){open({...options,sourceNumberId:connected[0].id});return;}
       const existing=document.getElementById('hck-source-picker');existing?.remove?.();
       const overlay=document.createElement('div');overlay.id='hck-source-picker';
       overlay.style.cssText='position:fixed;inset:0;z-index:10080;background:#000c;display:flex;align-items:center;justify-content:center;padding:20px;direction:rtl';
