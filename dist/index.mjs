@@ -3,6 +3,7 @@ import {createReactionGroupProviders} from '../services/reaction-group-socket.mj
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import {attachChatIngress} from './lib/chat-ingress.mjs';
 import {ownedNumberForSocket, createWhatsAppNumberResolver, createIngressNumberSelector} from '../services/whatsapp-number-context.mjs';
+import {observeMetaBotIngress} from '../services/ai/meta-bot-ingress.mjs';
 import {matchesReplySchedule, matchesReplyLanguage} from '../services/auto-reply-policy.mjs';
 import {sendLongReplyText} from '../services/auto-reply-long-text.mjs';
 import { dirname as __botRootDirname, resolve as __botRootResolve, join as __botRootJoin } from "node:path";
@@ -297132,6 +297133,10 @@ function registerMessageHandler(sock, userId) {
   _registeredHandlerSocks.add(sock);
   // [GROUP-GUARD] أوامر المجموعات بالنقطة + الحماية بالتحذيرات والكروت
   try { attachGroupGuard({ userId, sock, logger }); } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[GROUP-GUARD] تعذر تثبيت حماية المجموعات"); } catch { } }
+  // Observe a phone-to-bot copy without changing Baileys routing or receipts.
+  try { life.cleanups.add(observeMetaBotIngress({sock,uid:String(userId),
+    isOwned:(uid,s)=>!!ownedNumberForSocket(getUserNumbers(uid),s,uid),
+    note:(uid,jid,name,source)=>_metaAssistantMod.noteBotJid(uid,jid,name,source)})); } catch { }
   // [META-ASSISTANT v8.36.0] اكتشاف محادثة المساعد تلقائياً من جهات الاتصال/المحادثات/اسم المرسل
   try {
     on("contacts.upsert", (list) => { try { _metaAssistantMod.noteFromContacts(userId, list); } catch { } });
