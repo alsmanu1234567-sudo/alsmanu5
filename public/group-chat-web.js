@@ -175,6 +175,10 @@
   .hck-sticker-editor{position:fixed;inset:0;z-index:10050;display:grid;place-items:center;padding:12px;background:#09060ada;direction:rtl}.hck-sticker-editor>section{box-sizing:border-box;width:min(460px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:16px;border:1px solid var(--line,#78675a);border-radius:20px;background:var(--card,#251e21);color:var(--txt,#fff);box-shadow:0 18px 60px #0009}.sticker-head{display:flex;align-items:start;justify-content:space-between;gap:8px}.sticker-head b,.sticker-head small{display:block}.sticker-head small,.sticker-help,.sticker-audio-choice small{color:var(--mut,#bbb);font-size:11px}.sticker-head button,.sticker-actions button{border:1px solid var(--line,#78675a);border-radius:12px;background:var(--card2,#443b38);color:var(--txt,#fff);padding:10px 14px;font:inherit;cursor:pointer}.sticker-preview{display:grid;place-items:center;height:175px;margin:10px 0;border-radius:14px;background:#0005;overflow:hidden}.sticker-preview img,.sticker-preview video{max-width:100%;max-height:175px}.sticker-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hck-sticker-editor label{display:block;font-size:12px;font-weight:700;margin:8px 0}.hck-sticker-editor label[hidden],.hck-sticker-editor audio[hidden]{display:none}.hck-sticker-editor input[type=number],.hck-sticker-editor input[type=file]{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid var(--line,#78675a);border-radius:10px;background:var(--card2,#443b38);color:var(--txt,#fff);font:inherit}.hck-sticker-editor audio{width:100%;height:38px}.sticker-error{color:var(--del,#ffacb1);font-size:12px;min-height:18px}.sticker-actions{display:flex;gap:8px}.sticker-actions button{flex:1}.sticker-actions [data-sticker-send]{background:var(--acc,#efd090);border-color:var(--acc,#efd090);color:var(--accD,#20140b);font-weight:800}.sticker-actions button:disabled{opacity:.55;cursor:wait}
   .hck-foot{position:relative;flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
     backdrop-filter:blur(6px)}
+  .hck-ai-overlay{position:absolute;inset:0;z-index:10050;background:#000b;display:flex;align-items:flex-end;justify-content:center}
+  .hck-ai-panel{width:min(100%,600px);max-height:90%;display:flex;flex-direction:column;gap:10px;padding:16px;background:#15171c;color:#eee;border:1px solid #6749bd;border-radius:18px 18px 0 0;box-sizing:border-box;box-shadow:0 0 40px #000b}
+  .hck-ai-panel header{display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:700}.hck-ai-panel button{border:0;border-radius:9px;padding:9px 12px;background:#6048ac;color:white;font:inherit;cursor:pointer}.hck-ai-panel button:disabled{opacity:.5;cursor:wait}
+  .hck-ai-panel textarea{width:100%;box-sizing:border-box;border:1px solid #54525f;border-radius:9px;background:#0c0e13;color:#fff;font:inherit;padding:9px;resize:vertical;min-height:54px}.hck-ai-context,.hck-ai-note{font-size:12px;color:#c5bfd6}.hck-ai-log{overflow:auto;min-height:50px;max-height:26vh;display:flex;flex-direction:column;gap:6px}.hck-ai-log p{margin:0;padding:8px;border-radius:9px;white-space:pre-wrap;background:#292936;overflow-wrap:anywhere}.hck-ai-actions{display:flex;gap:7px;flex-wrap:wrap}.hck-ai-actions button{flex:1}.hck-ai-status{font-size:12px;color:#ffb4b4;min-height:16px}
   .hck-reply{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:7px 9px;border-radius:8px;
     border-right:2px solid var(--acid);background:#0b1a08;color:#c9d8c9;font-size:11px}
   .hck-reply.on{display:flex}.hck-reply span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -871,13 +875,14 @@
     const dl = !revoked && m.type === 'sticker' ? `<button class="hck-dl" data-sticker-download="${esc(m.id)}">⇩ تنزيل</button>` : (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
     const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
     // [EDIT v8.59.1] تعديل رسالتي أنا فقط (واتساب لا يقبل تعديل رسائل الآخرين)
+    const aiBtn = (!m.fromMe && !revoked && !m.viewOnce && String(m.text||'').trim()) ? `<button type="button" class="hck-rbtn" data-aibtn="${esc(m.id)}" title="رد بالذكاء الاصطناعي" aria-label="رد بالذكاء الاصطناعي">✦</button>` : '';
     const editBtn = (m.fromMe && !revoked)
       ? `<button type="button" class="hck-rbtn hck-edit-button" data-editbtn="${esc(m.id)}" title="تعديل الرسالة" aria-label="تعديل الرسالة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4"/></svg></button>`
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${m.fromMe && String(document.documentElement.dataset.chatDesign||'').startsWith('modern') ? '' : profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
       ${text}${translated}${fallbackText}${deletedLine}${mediaBlock(m)}${richBlock(m)}${revoked ? '' : reactionsBlock(m)}
-      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
+      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${aiBtn}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }
 
@@ -1048,6 +1053,7 @@
       // Reply is selected by a right swipe, not by an accidental tap.
       if (node.dataset.skip) return;
     };
+    node.querySelector('[data-aibtn]')?.addEventListener('click',event=>{event.stopPropagation();openChatAi(message,true)});
     node.querySelector('[data-readers]')?.addEventListener('click',event=>{event.stopPropagation();void openReaders(message)});
     // [EDIT v8.59.1] تعديل رسالتي: نكتب النص الجديد ويبقى القديم ظاهراً تحته
     node.querySelectorAll('[data-editbtn]').forEach((button) => button.addEventListener('click', (event) => {
@@ -2044,6 +2050,39 @@
     mic.hidden=hasText;mic.disabled=!!state.sending;sendButton.hidden=!hasText;if(camera)camera.hidden=hasText;
   }
 
+  function closeChatAi(){el('hck-ai-overlay')?.remove()}
+  function openChatAi(target=null,auto=false,initial=''){
+    if(!state.jid||el('hck-ai-overlay'))return;
+    const epoch=state.scopeEpoch,jid=state.jid,replyId=target?.id||state.reply?.id||'',replyPreview=target?.text||state.reply?.preview||'';
+    const overlay=document.createElement('div');overlay.id='hck-ai-overlay';overlay.className='hck-ai-overlay';
+    overlay.innerHTML=`<section class="hck-ai-panel" role="dialog" aria-modal="true" aria-label="محادثة الذكاء الاصطناعي"><header><span>✦ محادثة الذكاء</span><button type="button" data-ai-close aria-label="إغلاق">✕</button></header><div class="hck-ai-context"></div><small class="hck-ai-note">السؤال ونص الرسالة المختارة يُرسلان إلى مزوّد الذكاء. لن يُرسل شيء للشات حتى تضغط إرسال للشات.</small><div class="hck-ai-log" aria-live="polite"></div><textarea data-ai-question maxlength="4000" placeholder="اكتب سؤالك للذكاء…"></textarea><div class="hck-ai-actions"><button type="button" data-ai-ask>اسأل الذكاء</button><button type="button" data-ai-regenerate disabled>تغيير الرد</button></div><textarea data-ai-answer maxlength="12000" placeholder="سيظهر الرد هنا ويمكنك تعديله"></textarea><div class="hck-ai-status" role="status"></div><button type="button" data-ai-send disabled>إرسال الرد للشات</button></section>`;
+    el('hck-bg').appendChild(overlay);const query=overlay.querySelector('[data-ai-question]'),answer=overlay.querySelector('[data-ai-answer]'),log=overlay.querySelector('.hck-ai-log'),status=overlay.querySelector('.hck-ai-status'),ask=overlay.querySelector('[data-ai-ask]'),regen=overlay.querySelector('[data-ai-regenerate]'),sendBtn=overlay.querySelector('[data-ai-send]');
+    overlay.querySelector('.hck-ai-context').textContent=replyId?'↩ الرد سيكون على: '+String(replyPreview||'الرسالة المختارة').slice(0,140):'الرد سيُرسل كرسالة عادية';
+    overlay.querySelector('[data-ai-close]').onclick=closeChatAi;overlay.addEventListener('click',e=>{if(e.target===overlay)closeChatAi()});query.value=initial;let lastQuestion='',busy=false;
+    function alive(){return epoch===state.scopeEpoch&&jid===state.jid&&overlay.isConnected}
+    function setBusy(value){busy=value;ask.disabled=value;regen.disabled=value||!lastQuestion;sendBtn.disabled=value||!answer.value.trim()}
+    function addLog(who,text){const line=document.createElement('p');line.textContent=who+': '+text;log.appendChild(line);while(log.children.length>30)log.firstChild.remove();log.scrollTop=log.scrollHeight}
+    async function generate(change=false){
+      if(busy||!alive())return;const text=change?'أعطني جواباً مختلفاً للسؤال السابق، بدون مقدمات.':query.value.trim();if(!text){status.textContent='اكتب سؤالك أولاً';query.focus();return}
+      status.textContent='⏳ الذكاء يفكر…';setBusy(true);if(!change){lastQuestion=text;addLog('أنت',text)}
+      try{const out=await api('/api/wa/chat/ai',{jid,text,replyTo:replyId});if(!alive())return;answer.value=String(out.reply||'');addLog('الذكاء',answer.value);status.textContent=answer.value?'راجع الرد وعدّله قبل الإرسال.':'لم يصل رد';if(!change)query.value='';}
+      catch(error){if(alive())status.textContent='تعذّر توليد الرد: '+error.message}
+      finally{if(alive())setBusy(false)}
+    }
+    ask.onclick=()=>generate(false);regen.onclick=()=>generate(true);answer.addEventListener('input',()=>{sendBtn.disabled=busy||!answer.value.trim()});
+    sendBtn.onclick=async()=>{
+      const text=answer.value.trim();if(busy||!text||!alive()||state.sending)return;setBusy(true);state.sending=true;status.textContent='⏳ جارٍ الإرسال للشات…';
+      try{const out=await api('/api/wa/chat/send',{jid,text,replyTo:replyId});if(!alive())return;if(out.message)state.messages=mergeLists(state.messages,[out.message]);render(state.messages,true);if(replyId&&state.reply?.id===replyId)setReply(null);playSendSound();closeChatAi();setNote('🟢 أُرسلت · بانتظار الإيصال','ok');setTimeout(()=>catchUp(),900)}
+      catch(error){if(alive())status.textContent='تعذّر تأكيد الإرسال: '+error.message+'؛ تحقق من الشات قبل إعادة المحاولة.'}
+      finally{if(epoch===state.scopeEpoch){state.sending=false;if(alive())setBusy(false);syncComposer()}}
+    };
+    if(auto){query.value='اكتب رداً مناسباً ومختصراً على هذه الرسالة فقط.';void generate(false)}else query.focus();
+  }
+  function activateAiCommand(){
+    const input=el('hck-in');if(!input||!state.jid||el('hck-ai-overlay'))return false;
+    const match=String(input.value||'').match(/^\s*\/ai(?:\s+([\s\S]*))?\s*$/i);if(!match)return false;
+    input.value='';syncComposer();openChatAi(null,false,(match[1]||'').trim());return true;
+  }
   let imageCommandTimer=null;
   function activateImageCommand(){
     const input=el('hck-in');if(!input || !state.jid || el('hck-image-overlay') || el('hck-adult-overlay'))return false;
@@ -2248,7 +2287,7 @@
     const epoch=state.scopeEpoch;
     const input = el('hck-in');
     // Never send the command as a chat message if an IME delayed its input event.
-    if(activateImageCommand())return;
+    if(activateAiCommand()||activateImageCommand())return;
     const original = (input?.value || '').trim();
     if (!original) return;
     const selected=state.mentionSelected.slice(),prepared=prepareMentions(original),text=prepared.wire,mentions=prepared.ids;
@@ -2859,19 +2898,20 @@
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
       // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
       notifyTyping(String(node.value || '').trim().length > 0);
-      if(event.isComposing)scheduleImageCommand(650);else {clearTimeout(imageCommandTimer);activateImageCommand();}
+      if(event.isComposing)scheduleImageCommand(650);else {clearTimeout(imageCommandTimer);if(!activateAiCommand())activateImageCommand();}
       syncComposer();
       updateSavedReplies();void updateMentions();
     });
     // Android input methods can delay or omit the final non-composing input.
-    el('hck-in').addEventListener('compositionend',()=>{syncComposer();scheduleImageCommand(0)});
+    el('hck-in').addEventListener('compositionend',()=>{syncComposer();setTimeout(()=>{if(!activateAiCommand())scheduleImageCommand(0)},0)});
     el('hck-in').addEventListener('change',()=>{syncComposer();scheduleImageCommand(0)});
     el('hck-in').addEventListener('click', ()=>{renderSavedReplies();renderMentions()});
-    el('hck-in').addEventListener('keyup', event=>{if(!event.isComposing)activateImageCommand();syncComposer();renderSavedReplies();renderMentions()});
+    el('hck-in').addEventListener('keyup', event=>{if(!event.isComposing&&!activateAiCommand())activateImageCommand();syncComposer();renderSavedReplies();renderMentions()});
     el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        if(el('hck-ai-overlay')){event.preventDefault();event.stopPropagation();closeChatAi();return;}
         if(el('hck-edit-dialog')){event.preventDefault();event.stopPropagation();closeEditDialog();return;}
         if(el('hck-readers')){event.preventDefault();event.stopPropagation();el('hck-readers').remove();return;}
         if(el('hck-image-overlay')){event.preventDefault();event.stopPropagation();closeImageSearch();return;}
@@ -2932,7 +2972,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    clearMessageAvatars();el('hck-archive-dialog')?.remove();el('hck-readers')?.remove();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
+    closeChatAi();clearMessageAvatars();el('hck-archive-dialog')?.remove();el('hck-readers')?.remove();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2974,7 +3014,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    clearTimeout(imageCommandTimer);closeImageSearch();closeAdultImageSearch();clearMessageAvatars();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
+    closeChatAi();clearTimeout(imageCommandTimer);closeImageSearch();closeAdultImageSearch();clearMessageAvatars();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();

@@ -1833,6 +1833,26 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     return {sent:true,count:Number(result?.sent)||1};
   }));
 
+  // Generation only: no WhatsApp message is sent until the user confirms.
+  const chatAiBusy=new Set();
+  app.post('/api/wa/chat/ai',parseJson,guard(async(uid,req)=>{
+    const jid=canonChatJid(req.body?.jid);if(!isChatJid(jid))throw Error('معرّف المحادثة غير صالح');
+    const context=chatKind(jid)==='group'?await chatGroupSocket(uid,jid,req.body?.sourceNumberId):chatContext(uid,req.body?.sourceNumberId,true);
+    const id=String(req.body?.replyTo||'').trim();let contextText='';
+    if(id){const entry=CL().getMessage(uid,jid,id,{sourceNumberId:context.numberId});
+      if(!entry)throw Error('الرسالة المختارة غير موجودة في سجل هذا الرقم');
+      if(entry.viewOnce||entry.revoked)throw Error('لا يمكن إرسال محتوى رسالة محذوفة أو للعرض مرة واحدة للذكاء');
+      contextText=String(entry.text||'').trim().slice(0,4000);if(!contextText)throw Error('الرسالة المختارة لا تحتوي نصاً متاحاً');
+    }
+    const key='chat_ai_'+String(uid)+'_'+createHash('sha256').update(context.numberId+'|'+context.phone+'|'+jid).digest('hex');
+    if(chatAiBusy.has(key))throw Error('انتظر اكتمال سؤال الذكاء السابق');
+    chatAiBusy.add(key);
+    try{
+      const out=await aiWeb().chatReply(uid,{text:req.body?.text,contextText,conversationKey:key,sock:context.socket});
+      if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+      return out;
+    }finally{chatAiBusy.delete(key)}
+  }));
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const text = String(req.body?.text || "").trim();
@@ -4767,6 +4787,6 @@ setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/nav-shell.js?v=1"></script>
 <script defer src="/chats-web.js?v=nav1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=member-names2"></script>
+<script defer src="/group-chat-web.js?v=chat-ai1"></script>
 </body>
 </html>`;

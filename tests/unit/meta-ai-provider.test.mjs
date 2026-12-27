@@ -132,3 +132,16 @@ test("invalid socket and empty prompt are rejected safely", async () => {
   assert.equal(await client.ask("   "), null);
   assert.equal(sock.sent.length, 0);
 });
+
+
+test("chat prompt preserves the current question when history is long", () => {
+  const history=Array.from({length:40},(_,i)=>({role:i%2?'assistant':'user',content:'س'.repeat(1000)}));
+  const prompt=buildMetaPrompt({system:'تعليمات',history,maxTurns:15,maxLength:12000,text:'ما هو السؤال الأخير؟'});
+  assert.ok(prompt.length<=12000);assert.match(prompt,/ما هو السؤال الأخير؟$/);assert.match(prompt,/سياق المحادثة السابقة/);
+});
+
+test("separate clients on the same socket do not overlap native requests", async () => {
+  const sock=fakeSock({reply:'رد',delayMs:10});const one=createMetaAiClient({sock,jids:[BOT],timeoutMs:250});const two=createMetaAiClient({sock,jids:[BOT],timeoutMs:250});
+  const [a,b]=await Promise.all([one.ask('الأول'),two.ask('الثاني')]);
+  assert.equal(a,'رد');assert.equal(b,'رد');assert.deepEqual(sock.sent.map(x=>x.content.text),['الأول','الثاني']);
+});

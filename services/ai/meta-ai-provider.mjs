@@ -45,31 +45,24 @@ export function inspectReply(msg) {
  * Builds the user prompt while keeping the bot's own conversation memory in the
  * application. The WhatsApp target itself remains one native bot chat.
  */
-export function buildMetaPrompt({ system, history, senderName, text, maxTurns = 6 } = {}) {
-  const lines = [];
-  const sys = String(system || "").trim();
-  if (sys) lines.push(sys);
-  const turns = Array.isArray(history) ? history.slice(-Math.max(2, maxTurns * 2)) : [];
-  if (turns.length) {
-    lines.push("");
-    lines.push("— سياق المحادثة السابقة (لا تتجاهله) —");
-    for (const t of turns) {
-      const who = t.role === "assistant" ? "أنت" : "العميل";
-      const body = String(t.content || "").replace(/\s+/g, " ").slice(0, 400);
-      if (body) lines.push(`${who}: ${body}`);
-    }
-    lines.push("— نهاية السياق —");
-  }
-  lines.push("");
-  const who = String(senderName || "").trim();
-  lines.push(who && who !== "user" ? `${who}: ${String(text || "").trim()}` : String(text || "").trim());
-  return lines.join("\n").slice(0, 3500);
+export function buildMetaPrompt({ system, history, senderName, text, maxTurns = 6, maxLength = 3500 } = {}) {
+  const budget=Math.min(12000,Math.max(3500,Number(maxLength)||3500));
+  const sys=String(system||'').trim().slice(0,2000),who=String(senderName||'').trim();
+  const question=(who&&who!=='user'?`${who}: `:'')+String(text||'').trim();
+  const tail=question.slice(-Math.max(500,budget-sys.length-80));
+  const turns=Array.isArray(history)?history.slice(-Math.max(2,maxTurns*2)):[];
+  const lines=[];let remaining=Math.max(0,budget-sys.length-tail.length-100);
+  for(let i=turns.length-1;i>=0;i--){const t=turns[i],body=String(t.content||'').replace(/\s+/g,' ').slice(0,maxTurns>6?800:400);if(!body)continue;const line=(t.role==='assistant'?'أنت':'العميل')+': '+body;if(line.length+1>remaining)break;lines.unshift(line);remaining-=line.length+1;}
+  return [sys,lines.length?'— سياق المحادثة السابقة (لا تتجاهله) —\n'+lines.join('\n')+'\n— نهاية السياق —':'',tail].filter(Boolean).join('\n\n');
 }
 
 /**
  * Create a serialized client for a single Baileys socket. `jids` must be the
  * actual bot JIDs found in events or explicitly selected by the operator.
  */
+const socketQueues = new WeakMap();
+function serialized(sock,task){const previous=socketQueues.get(sock)||Promise.resolve();const result=previous.then(task,task);socketQueues.set(sock,result.catch(()=>{}));return result;}
+
 export function createMetaAiClient({
   sock,
   jid = null,
@@ -90,7 +83,6 @@ export function createMetaAiClient({
     for (const t of list) if (!seen.some((x) => sameChat(x, t))) seen.push(t);
     return seen;
   })();
-  let chain = Promise.resolve();
 
   async function askOnce(prompt, target, budget) {
     const text = String(prompt || "").trim();
@@ -132,15 +124,13 @@ export function createMetaAiClient({
         }
         return null;
       };
-      chain = chain.then(run, run);
-      return chain;
+      return serialized(sock,run);
     },
-    async probe({ text = "مرحبا", perChatTimeoutMs: budget = 6000 } = {}) {
-      for (const target of targets) {
+    probe({ text = "مرحبا", perChatTimeoutMs: budget = 6000 } = {}) {
+      return serialized(sock,async()=>{for (const target of targets) {
         const reply = await askOnce(text, target, budget).catch(() => null);
         if (reply) return { jid: target, reply };
-      }
-      return null;
+      }return null;});
     },
   };
 }

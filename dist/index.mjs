@@ -126769,6 +126769,8 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     const body = mod.buildMetaPrompt({
       system: prompt || u.aiSystemPrompt || "أنت مساعد ودود يرد بالعربية باختصار.",
       history,
+      maxTurns: conversationKey.startsWith("chat_ai_") ? 15 : 6,
+      maxLength: conversationKey.startsWith("chat_ai_") ? 12000 : 3500,
       senderName,
       text: incomingText,
     });
@@ -126797,7 +126799,7 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
         { role: "user", content: `${senderName}: ${incomingText}` },
         { role: "assistant", content: reply },
       ];
-      conversationHistory.set(conversationKey, updated.slice(-20));
+      conversationHistory.set(conversationKey, updated.slice(conversationKey.startsWith("chat_ai_") ? -40 : -20));
     }
     try {
       const _s = u.aiStats || { requests: 0, tokens: 0 };
@@ -126874,7 +126876,7 @@ function _aiHealth(userId) {
     assistant: (() => { try { return _metaAssistantMod.assistantStatus(userId); } catch { return null; } })(),
   };
 }
-async function getAiReply(userId, prompt, senderName, incomingText, conversationKey, {sock: selectedSock} = {}) {
+async function getAiReply(userId, prompt, senderName, incomingText, conversationKey, {sock: selectedSock,historyLimit = 10} = {}) {
   const apiKey = getNvidiaKey(userId);
   if (!apiKey) {
     // [META-AI] لا مفتاح؟ استخدم Native Meta Bot المكتشف فقط؛ لا يوجد HTTP fallback
@@ -126894,7 +126896,7 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
     const history = conversationHistory.get(conversationKey) || [];
     const messages = [
       { role: "system", content: prompt || _u.aiSystemPrompt || "\u0623\u0646\u062A \u0645\u0633\u0627\u0639\u062F \u0648\u062F\u0648\u062F \u064A\u0631\u062F \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0627\u062E\u062A\u0635\u0627\u0631." },
-      ...history.slice(-10),
+      ...history.slice(-Math.min(30,Math.max(10,Number(historyLimit)||10))),
       { role: "user", content: `${senderName}: ${incomingText}` }
     ];
     const response = await fetch(`${NVIDIA_BASE}/chat/completions`, {
@@ -126924,7 +126926,7 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
       { role: "user", content: `${senderName}: ${incomingText}` },
       { role: "assistant", content: reply }
     ];
-    conversationHistory.set(conversationKey, updatedHistory.slice(-20));
+    conversationHistory.set(conversationKey, updatedHistory.slice(-40));
     // [AI-FIX] الإحصائيات كانت تُعرض لكن لا تُحدَّث أبداً (تظل صفراً)
     try {
       const _stats = _u.aiStats || { requests: 0, tokens: 0 };
@@ -335789,7 +335791,7 @@ try {
   const { createGroupMemberManager } = await import("../services/group-member-manager.mjs");
   init_my_msgs();
   init_ai_manager();
-  const aiWebService = createAiWebService({getUser,saveUser,getUserNumbers,updateNumber,ai:ai_manager_exports,clearMemory:uid=>{let count=0;for(const key of [...conversationHistory.keys()]) if(key.startsWith(`${uid}_`) || [ `rule_${uid}`, `test_${uid}`, `webtest_${uid}` ].includes(key)){conversationHistory.delete(key);count++;}return count;},inMemoryDB});
+  const aiWebService = createAiWebService({getUser,saveUser,getUserNumbers,updateNumber,ai:ai_manager_exports,clearMemory:uid=>{let count=0;for(const key of [...conversationHistory.keys()]) if(key.startsWith(`${uid}_`) || key.startsWith(`chat_ai_${uid}_`) || [ `rule_${uid}`, `test_${uid}`, `webtest_${uid}` ].includes(key)){conversationHistory.delete(key);count++;}return count;},inMemoryDB});
   // [SESSION-PORT] مشاركة مسار جلسات واتساب مع تطبيق الويب — كان يقرأ process.cwd()
   // فيرى مجلداً فارغاً ولا يجد أي جلسة للتصدير.
   try { process.env.WA_SESSIONS_ROOT = BOT_WA_SESSIONS_DIR; process.env.BOT_WA_SESSIONS_DIR = BOT_WA_SESSIONS_DIR; } catch { }
