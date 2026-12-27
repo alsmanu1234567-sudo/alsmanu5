@@ -1,5 +1,5 @@
 /** Native Meta bot media requests (image generation/editing). */
-import { recordBotMessage } from "./meta-bot-store.mjs";
+import { rememberScopedBotPrompt } from "./meta-bot-scope.mjs";
 import { asNonEmptyBuffer, downloadMetaMedia, inspectMetaResponse, mediaFromMessage, textFromMessage, unwrapMessage, waitForMetaResponse } from "./meta-response.mjs";
 import { isNativeBotJid, sameChat } from "./meta-ai-provider.mjs";
 
@@ -88,7 +88,7 @@ async function _askOne({ sock, target, text, image, mimetype, download, logger, 
       return sock.sendMessage(target, payload);
     },
     onSent: (sent) => {
-      try { recordBotMessage(userId, sent, target); } catch { }
+      try { rememberScopedBotPrompt(userId, sock, sent, target); } catch { }
     },
     onProgress: (event) => {
       try {

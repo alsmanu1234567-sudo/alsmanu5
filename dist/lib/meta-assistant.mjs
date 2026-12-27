@@ -13,6 +13,8 @@ const FILE = join(DATA_DIR, "meta-assistant.json");
 
 // Deliberately empty: never guess a phone-number target for Native Meta.
 export const KNOWN_META_JIDS = [];
+// Used to validate an observed target, never as a destination by itself.
+const META_AI_ID = "867051314767696@bot";
 const ASSISTANT_NAME_RE = /(meta\s*ai|business\s*assistant|business\s*ai|meta\s*assistant|مساعد\s*ال(?:أ|ا)عمال|مساعد\s*ميتا|ذكاء\s*ميتا|ميتا\s*اي)/i;
 const MAX_CANDIDATES = 12;
 let _db = null;
@@ -80,7 +82,8 @@ export function noteCandidate(userId, jid, name = "", { force = false } = {}) {
     const b = bucket(userId);
     if (b.manual && sameJid(b.manual, norm)) return true;
     if (b.confirmed && sameJid(b.confirmed.jid, norm)) return true;
-    if (b.candidates.some((c) => sameJid(c.jid, norm))) return true;
+    const existing=b.candidates.find(c=>sameJid(c.jid,norm));
+    if(existing){const label=String(name||'').slice(0,80);if(label&&looksLikeAssistant(label)&&existing.name!==label){existing.name=label;persist()}return true;}
     b.candidates.push({ jid: norm, name: String(name || "").slice(0, 80), source: String(arguments[3]?.source || "event").slice(0, 40), at: Date.now() });
     while (b.candidates.length > MAX_CANDIDATES) b.candidates.shift();
     persist();
@@ -125,6 +128,25 @@ export function assistantCandidates(userId) {
     for (const c of b.candidates || []) push(c.jid, "discovered");
   } catch { }
   return out;
+}
+// Observation of @bot alone is not proof that the bot is Meta AI. Only
+// explicitly configured/confirmed identities or the known observed Meta target
+// may be probed automatically; never send private prompts to unknown bots.
+export function trustedAssistantCandidates(userId) {
+  const b=bucket(userId),trusted=new Set();
+  for(const c of b.candidates||[]){const jid=normalizeJid(c.jid);if(isNativeBotJid(jid)&&sameJid(jid,META_AI_ID))trusted.add(jid.toLowerCase())}
+  const manual=normalizeJid(b.manual),confirmed=normalizeJid(b.confirmed?.jid);
+  if(isNativeBotJid(manual))trusted.add(manual.toLowerCase());if(isNativeBotJid(confirmed))trusted.add(confirmed.toLowerCase());
+  return assistantCandidates(userId).filter(c=>trusted.has(c.jid.toLowerCase()));
+}
+
+/** Observe actual direct bot-chat message events, without treating a sender's
+ * own pushName as the bot's name or marking an arbitrary bot as confirmed. */
+export function noteFromMessages(userId,messages=[]) {
+  let added=0;for(const m of Array.isArray(messages)?messages:[]){const jid=normalizeJid(m?.key?.remoteJid);if(!isNativeBotJid(jid))continue;
+    const label=m?.key?.fromMe?'':String(m?.pushName||'');
+    if(noteBotJid(userId,jid,label,'message'))added++;
+  }return added;
 }
 export function confirmedAssistant(userId) {
   try { const b = bucket(userId); if (b.confirmed?.jid && isNativeBotJid(b.confirmed.jid)) return b.confirmed.jid; if (isNativeBotJid(b.manual)) return b.manual; }

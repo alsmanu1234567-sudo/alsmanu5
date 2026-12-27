@@ -50,6 +50,7 @@ import * as _waSockMod from './lib/wa-sock.mjs';
 // PATCH_FIXES_V3_APPLIED
 // RUNTIME_BAILEYS_EXTERNAL_PATCH_V3
 import * as installedBaileys from "@whiskeysockets/baileys";
+import {findScopedBotPrompt} from "../services/ai/meta-bot-scope.mjs";
 import * as _callsMod from './calls.mjs';
 import * as _reportsMod from './reports.mjs';
 import * as _personsMod from './persons.mjs';
@@ -126699,7 +126700,7 @@ function _freeAiAlive(key, token) { return !token || _freeAiSeq.get(key) === tok
 // ══ [META-ASSISTANT v8.36.0] محادثة المساعد تُكتشف من Native events فقط ══
 // لا يوجد هدف هاتف افتراضي؛ نستخدم فقط JID حقيقياً منتهياً بـ @bot.
 function _metaAssistantJids(userId) {
-  try { return _metaAssistantMod.assistantCandidates(String(userId)).map((c) => c.jid); } catch { return []; }
+  try { return _metaAssistantMod.trustedAssistantCandidates(String(userId)).map((c) => c.jid); } catch { return []; }
 }
 function _metaAssistantConfirmed(userId) {
   try { return _metaAssistantMod.confirmedAssistant(String(userId)); } catch { return null; }
@@ -126716,7 +126717,8 @@ async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe 
     const mod = await import("../services/ai/meta-ai-provider.mjs");
     const client = mod.createMetaAiClient({
       sock,
-      jids: _metaAssistantJids(userId),
+      jids: _metaAssistantJids(userId).slice(0,2),
+      userId: String(userId),
       logger,
       timeoutMs: budgetMs,
       onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
@@ -126740,7 +126742,7 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     const sock = selectedSock === undefined ? _metaAiSock(userId) : selectedSock;
     if (!sock || typeof sock.sendMessage !== "function") return null;
     // [META-ASSISTANT v8.36.0] المحادثة المثبَّتة (أو مسبار آمن) — لا افتراض لرقم واحد
-    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
+    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 15000, allowProbe: true });
     if (!target) {
       st.fails = (st.fails || 0) + 1;
       st.lastError = "no-assistant-chat";
@@ -294776,7 +294778,7 @@ async function _checkClockSkew() {
     return skew;
   } catch { return 0; }
 }
-function makeBaileysSocket(authState, version) {
+function makeBaileysSocket(authState, version, userId) {
   // [STEAM-LEARN] بوت STEAM يلفّ مخزن المفاتيح بـmakeCacheableSignalKeyStore —
   // يقلل قراءة/كتابة الملفات ويمنع أخطاء «Key used already» أثناء الربط.
   let _auth = authState;
@@ -294785,8 +294787,10 @@ function makeBaileysSocket(authState, version) {
       _auth = { ...authState, keys: installedBaileys.makeCacheableSignalKeyStore(authState.keys, baileysLogger) };
     }
   } catch { _auth = authState; }
-  return installedBaileys.makeWASocket({
+  let socket;
+  socket=installedBaileys.makeWASocket({
     auth: _auth,
+    getMessage: async (key) => findScopedBotPrompt(userId,socket,key),
     ...(version ? { version } : {}),
     printQRInTerminal: false,
     // ═══ [VO-BROWSER v8.98.27] 🔴 هوية الجهاز تحدّد مصير «عرض مرة واحدة» ═══
@@ -294815,6 +294819,7 @@ function makeBaileysSocket(authState, version) {
     keepAliveIntervalMs: 2e4,
     retryRequestDelayMs: 500
   });
+  return socket;
 }
 async function sendQrToTelegram(chatId, qrRaw, session, userId) {
   if (!botRef) return;
@@ -295204,7 +295209,7 @@ async function _connectQr(sessKey, chatId, userId) {
     _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
     const _vq = await _getWaVersion();
-    const sock = makeBaileysSocket(authState, _vq);
+    const sock = makeBaileysSocket(authState, _vq, userId);
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     sessions.set(sessKey, s);
@@ -295701,7 +295706,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
     const { useMultiFileAuthState: umfa2 } = installedBaileys;
     fs6.mkdirSync(sd.authDir, { recursive: true });
     const { state: authState2, saveCreds: saveCreds2 } = await umfa2(sd.authDir);
-    const tmpSock = makeBaileysSocket(authState2);
+    const tmpSock = makeBaileysSocket(authState2, undefined, userId);
     sd.sock = tmpSock;
     _socketLife(tmpSock, userId, key);
     tmpSock.ev.on("creds.update", saveCreds2);
@@ -296132,7 +296137,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
     }
     const _v = await _getWaVersion();
     if (!_skewChecked) { _skewChecked = true; _checkClockSkew().catch(() => { }); }
-    const sock = makeBaileysSocket(authState, _v);
+    const sock = makeBaileysSocket(authState, _v, userId);
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
@@ -297139,10 +297144,14 @@ function registerMessageHandler(sock, userId) {
   // [META-ASSISTANT v8.36.0] اكتشاف محادثة المساعد تلقائياً من جهات الاتصال/المحادثات/اسم المرسل
   try {
     on("contacts.upsert", (list) => { try { _metaAssistantMod.noteFromContacts(userId, list); } catch { } });
+    on("contacts.update", (list) => { try { _metaAssistantMod.noteFromContacts(userId, list); } catch { } });
+    on("chats.upsert", (list) => { try { _metaAssistantMod.noteFromChats(userId, list); } catch { } });
+    on("chats.update", (list) => { try { _metaAssistantMod.noteFromChats(userId, list); } catch { } });
     on("messaging-history.set", (payload) => {
       try {
         _metaAssistantMod.noteFromChats(userId, payload?.chats || []);
         _metaAssistantMod.noteFromContacts(userId, payload?.contacts || []);
+        _metaAssistantMod.noteFromMessages(userId, payload?.messages || []);
       } catch { }
       // ═══ [v8.98.23] 📥 التقاط القنوات المشترك فيها من حزمة المزامنة ═══
       // Baileys 7.2.1 لا توفر «قائمة قنواتي»، لكن كل حزمة history تحمل
@@ -297155,14 +297164,7 @@ function registerMessageHandler(sock, userId) {
       } catch { }
     });
     on("messages.upsert", ({ messages } = {}) => {
-      try {
-        for (const m of messages || []) {
-          const jid = m?.key?.remoteJid || "";
-          if (!jid || jid.endsWith("@g.us") || jid.endsWith("@newsletter")) continue;
-          const name = m?.pushName || "";
-          if (name && _metaAssistantMod.looksLikeAssistant(name)) _metaAssistantMod.noteCandidate(userId, jid, name);
-        }
-      } catch { }
+      try { _metaAssistantMod.noteFromMessages(userId, messages); } catch { }
     });
   } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[META-ASSISTANT] تعذّر تثبيت مستمع الاكتشاف"); } catch { } }
   // [REACT-COPY] مستمع مستقل: تخزين رسائل مجموعة المصدر + النسخ عند التفاعل بالإيموجي

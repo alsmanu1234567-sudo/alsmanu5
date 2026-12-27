@@ -41,9 +41,9 @@ test('يُمرَّر إصدار WhatsApp Web الحيّ من sw.js (وإلا ر�
   assert.match(idx, /web\.whatsapp\.com\/sw\.js/);
   assert.match(idx, /WA_VERSION_MODE/);
   assert.match(idx, /_invalidateWaVersion/);
-  assert.match(idx, /function makeBaileysSocket\(authState, version\)/);
+  assert.match(idx, /function makeBaileysSocket\(authState, version, userId\)/);
   assert.match(idx, /\.\.\.\(version \? \{ version \} : \{\}\)/);
-  assert.match(idx, /makeBaileysSocket\(authState, _vq\)/);
+  assert.match(idx, /makeBaileysSocket\(authState, _vq, userId\)/);
 });
 
 test('فحص فرق ساعة السيرفر عن واتساب', () => {

@@ -64,9 +64,9 @@ function scheduleFlush() {
   flushTimer = setTimeout(() => {
     flushTimer = null;
     try {
-      mkdirSync(dirname(FILE), { recursive: true });
+      mkdirSync(dirname(FILE), { recursive: true, mode: 0o700 });
       const tmp = `${FILE}.tmp`;
-      writeFileSync(tmp, JSON.stringify(disk || {}));
+      writeFileSync(tmp, JSON.stringify(disk || {}), { mode: 0o600 });
       renameSync(tmp, FILE);
     } catch { }
   }, 700);
@@ -161,9 +161,9 @@ export function botSecretStatus(userId, key = {}) {
 export function flushBotMessageSecrets() {
   try {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    mkdirSync(dirname(FILE), { recursive: true });
+    mkdirSync(dirname(FILE), { recursive: true, mode: 0o700 });
     const tmp = `${FILE}.tmp`;
-    writeFileSync(tmp, JSON.stringify(loadDisk()));
+    writeFileSync(tmp, JSON.stringify(loadDisk()), { mode: 0o600 });
     renameSync(tmp, FILE);
     return true;
   } catch { return false; }

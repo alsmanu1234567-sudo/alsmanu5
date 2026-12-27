@@ -96,7 +96,7 @@ test("native media creation uses a @bot JID and real downloaded bytes", async ()
 test("runtime wiring is native-only and contains no fixed phone target", () => {
   const index = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
   assert.match(index, /function _ensureAssistantChat/);
-  assert.match(index, /allowProbe: false/);
+  assert.match(index, /allowProbe: true/);
   assert.match(index, /userId: String\(userId\)/);
   assert.match(index, /noteFromContacts/);
   assert.match(index, /noteFromChats/);
@@ -106,4 +106,12 @@ test("runtime wiring is native-only and contains no fixed phone target", () => {
   const ai = readFileSync(new URL("../../dist/ai.mjs", import.meta.url), "utf8");
   assert.match(ai, /ai_metaai_test/);
   assert.match(ai, /Native Bot/);
+});
+
+test('direct @bot messages are observed even when outgoing pushName is owner name; unknown bots are never trusted',()=>{
+ const uid='events';asst.resetAssistant(uid);
+ asst.noteFromMessages(uid,[{key:{remoteJid:BOT,fromMe:true},pushName:'اسم المالك'},{key:{remoteJid:'other@bot',fromMe:true},pushName:'اسم المالك'},{key:{remoteJid:'101@lid',fromMe:false},pushName:'Meta AI'}]);
+ let status=asst.assistantStatus(uid);assert.deepEqual(status.candidates,[BOT,'other@bot']);assert.equal(status.discovered.find(c=>c.jid===BOT).name,null);assert.equal(status.confirmed,null);
+ assert.deepEqual(asst.trustedAssistantCandidates(uid).map(x=>x.jid),[BOT]);
+ asst.noteFromContacts(uid,[{id:'other@bot',notify:'Meta AI'}]);status=asst.assistantStatus(uid);assert.equal(status.discovered.find(c=>c.jid==='other@bot').name,'Meta AI');assert.deepEqual(asst.trustedAssistantCandidates(uid).map(x=>x.jid),[BOT]);asst.setManualAssistant(uid,'other@bot');assert.deepEqual(asst.trustedAssistantCandidates(uid).map(x=>x.jid),['other@bot',BOT]);
 });

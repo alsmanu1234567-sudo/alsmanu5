@@ -5,7 +5,7 @@
  * discovered from real WhatsApp events and must be JIDs ending in @bot.
  * There is deliberately no legacy phone-number fallback here.
  */
-import { recordBotMessage } from "./meta-bot-store.mjs";
+import { rememberScopedBotPrompt } from "./meta-bot-scope.mjs";
 import { inspectMetaResponse, textFromMessage, waitForMetaResponse } from "./meta-response.mjs";
 
 // Kept as exports for callers that imported the old names; there is no default
@@ -95,7 +95,7 @@ export function createMetaAiClient({
       needMedia: false,
       send: () => sock.sendMessage(target, { text }),
       onSent: (sent) => {
-        try { recordBotMessage(userId, sent, target); } catch { }
+        try { rememberScopedBotPrompt(userId, sock, sent, target); } catch { }
         try { onSent?.(sent, target); } catch { }
       },
     });
