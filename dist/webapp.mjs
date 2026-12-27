@@ -2487,7 +2487,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script src="/fonts.js?v=1"></script>
 <link rel="stylesheet" href="/fonts.css?v=1">
 <link rel="stylesheet" href="/theme.css">
-<link rel="stylesheet" href="/chat-design.css?v=1">
+<link rel="stylesheet" href="/chat-design.css?v=2">
 <title>لوحة البوت</title>
 <script>window.__TG_READY__=0;</script>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
@@ -4731,6 +4731,6 @@ load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=chat-design1"></script>
+<script defer src="/group-chat-web.js?v=chat-design2"></script>
 </body>
 </html>`;

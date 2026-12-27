@@ -142,6 +142,16 @@
   .hck-ticks.played{color:#8bff3d;text-shadow:0 0 8px #8bff3d66}
   .hck-count{font-family:ui-monospace,monospace;font-size:9px;letter-spacing:0;color:#8f7a80;margin-left:4px}
   #hck-bg button.hck-count{border:0;background:transparent;padding:3px;color:var(--acc,#9dd6c1);text-decoration:underline;cursor:pointer;font:inherit;font-size:10px}
+  .hck-edit-button svg{width:16px;height:16px;display:block}
+  .hck-edit-overlay{position:fixed;inset:0;z-index:10045;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:16px;background:#071322aa;direction:rtl}
+  .hck-edit-dialog{box-sizing:border-box;width:min(460px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border:1px solid var(--line,#78675a);border-radius:22px;background:var(--card,#251e21);color:var(--txt,#fff);box-shadow:0 22px 70px #0005}
+  .hck-edit-head{display:flex;align-items:flex-start;gap:12px}.hck-edit-head>div{flex:1;min-width:0}.hck-edit-head h2{margin:0;font-size:18px;line-height:1.4;font-weight:700}.hck-edit-head p{margin:4px 0 14px;color:var(--mut,#bbb);font-size:12px;line-height:1.5}
+  .hck-edit-dialog button{font:inherit;cursor:pointer}.hck-edit-close{flex:none;width:38px;height:38px;border:1px solid var(--line,#555);border-radius:12px;background:var(--card2,#333);color:var(--txt,#fff);font-size:22px!important}
+  .hck-edit-label{display:block;margin-bottom:6px;font-size:12px;font-weight:700}.hck-edit-dialog textarea{box-sizing:border-box;display:block;width:100%;min-height:130px;max-height:35dvh;resize:vertical;padding:12px;border:1px solid var(--line,#555);border-radius:14px;background:var(--card2,#333);color:var(--txt,#fff);font:inherit;font-size:16px;line-height:1.6;outline:none}
+  .hck-edit-dialog textarea:focus{border-color:var(--acc,#91b9ff);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc,#91b9ff) 18%,transparent)}
+  .hck-edit-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 2px 12px;color:var(--mut,#bbb);font-size:11px}.hck-edit-status{min-height:18px;margin:0 0 10px;font-size:12px;line-height:1.5;color:var(--del,#ffa5aa)}.hck-edit-status:empty{display:none}
+  .hck-edit-actions{display:flex;gap:8px}.hck-edit-actions button{flex:1;min-height:44px;padding:8px 14px;border:1px solid var(--line,#555);border-radius:12px;background:var(--card2,#333);color:var(--txt,#fff);font-weight:700}.hck-edit-actions [data-edit-save]{background:var(--acc,#8cb5ff);color:var(--accD,#122);border-color:var(--acc,#8cb5ff)}.hck-edit-dialog button:disabled{opacity:.55;cursor:wait}
+  @media(max-width:480px){.hck-edit-overlay{align-items:flex-end;padding:0}.hck-edit-dialog{width:100%;max-height:90dvh;padding:20px 18px calc(18px + env(safe-area-inset-bottom));border-radius:22px 22px 0 0}}
   .hck-readers{position:fixed;inset:0;z-index:10040;display:grid;place-items:center;padding:16px;background:#000a;direction:rtl}
   .hck-readers section{box-sizing:border-box;width:min(420px,100%);max-height:75dvh;overflow:auto;padding:18px;border:1px solid var(--line,#555);border-radius:18px;background:var(--card,#222);color:var(--txt,#fff)}
   .hck-readers header{display:flex;align-items:center;justify-content:space-between;gap:10px}.hck-readers button{padding:7px 12px;border:1px solid var(--line,#555);border-radius:10px;background:var(--card2,#333);color:inherit;cursor:pointer}.hck-readers li{padding:9px 0;border-bottom:1px solid var(--line,#555)}.hck-readers small{display:block;color:var(--mut,#aaa);line-height:1.5}
@@ -860,7 +870,7 @@
     const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
     // [EDIT v8.59.1] تعديل رسالتي أنا فقط (واتساب لا يقبل تعديل رسائل الآخرين)
     const editBtn = (m.fromMe && !revoked)
-      ? `<button class="hck-rbtn" data-editbtn="${esc(m.id)}" title="تعديل الرسالة">✎</button>`
+      ? `<button type="button" class="hck-rbtn hck-edit-button" data-editbtn="${esc(m.id)}" title="تعديل الرسالة" aria-label="تعديل الرسالة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16Zm10-10 4 4"/></svg></button>`
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${m.fromMe && String(document.documentElement.dataset.chatDesign||'').startsWith('modern') ? '' : profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
@@ -962,25 +972,36 @@
     state.reactionTarget = null;
   }
 
-  async function editMessage(message) {
-    if (!message || !message.fromMe) { toast('يمكنك تعديل رسائلك فقط'); return; }
-    const current = String(message.text || '');
-    const next = window.prompt('النص الجديد للرسالة:', current);
-    if (next == null) return;
-    const body = String(next).trim();
-    if (!body || body === current) return;
-    try {
-      const out = await api('/api/wa/chat/edit', { jid: state.jid, id: message.id, text: body, phoneNumber: state.phoneNumber });
-      const updated = state.messages.find((m) => String(m.id) === String(message.id));
-      if (updated) {
-        if (!updated.edited) updated.originalText = current || updated.text || null;
-        updated.text = body;
-        updated.edited = true;
-        updated.editedAt = Date.now();
-      }
-      render(state.messages, true);
-      setNote(out.synced ? '🟢 عُدّلت الرسالة على واتساب' : '🟡 ' + (out.message || 'حُفظ التعديل هنا'), out.synced ? 'ok' : 'warn');
-    } catch (error) { toast('تعذّر التعديل: ' + error.message); }
+  let editDraft=null;
+  function closeEditDialog(force=false){
+    const d=editDraft;if(!d || (d.busy&&!force))return;
+    editDraft=null;d.root.remove();const bubble=d.opener?.closest('.hck-msg');if(bubble)delete bubble.dataset.skip;if(d.opener?.isConnected)try{d.opener.focus({preventScroll:true})}catch{}
+  }
+  function editMessage(message,opener){
+    if(!message?.fromMe||message.revoked){toast('يمكن تعديل رسائلك فقط');return;}
+    closeEditDialog(true);const epoch=state.scopeEpoch,root=document.createElement('div');let current=String(message.text||'');
+    root.id='hck-edit-dialog';root.className='hck-edit-overlay';
+    root.innerHTML='<section class="hck-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="hck-edit-title"><div class="hck-edit-head"><div><h2 id="hck-edit-title">تعديل الرسالة</h2><p>عدّل النص ثم احفظه في واتساب. قد يرفض واتساب تعديل الرسائل القديمة.</p></div><button type="button" class="hck-edit-close" data-edit-close aria-label="إغلاق">×</button></div><label class="hck-edit-label" for="hck-edit-text">نص الرسالة</label><textarea id="hck-edit-text" dir="auto" maxlength="3500" rows="5"></textarea><div class="hck-edit-foot"><span>التعديل لرسائلك فقط</span><span data-edit-count></span></div><p class="hck-edit-status" role="status" aria-live="polite"></p><div class="hck-edit-actions"><button type="button" data-edit-cancel>إلغاء</button><button type="button" data-edit-save>حفظ التعديل</button></div></section>';
+    el('hck-bg').appendChild(root);const input=root.querySelector('textarea'),save=root.querySelector('[data-edit-save]'),status=root.querySelector('.hck-edit-status'),d=editDraft={root,opener,epoch,busy:false};input.value=current;
+    const count=()=>{root.querySelector('[data-edit-count]').textContent=input.value.length+' / 3500';};input.addEventListener('input',count);count();
+    root.querySelector('[data-edit-close]').onclick=()=>closeEditDialog();root.querySelector('[data-edit-cancel]').onclick=()=>closeEditDialog();root.onclick=e=>{if(e.target===root)closeEditDialog()};
+    root.addEventListener('keydown',event=>{if(event.key!=='Tab')return;const controls=[...root.querySelectorAll('button:not(:disabled),textarea:not(:disabled)')];if(!controls.length)return;const index=controls.indexOf(document.activeElement);if(event.shiftKey&&index===0){event.preventDefault();controls.at(-1).focus()}else if(!event.shiftKey&&index===controls.length-1){event.preventDefault();controls[0].focus()}});
+    save.onclick=async()=>{
+      if(d.busy)return;const body=input.value.trim();status.textContent='';
+      if(!body){status.textContent='اكتب نص الرسالة أولاً.';input.focus();return;}
+      if(body.length>3500){status.textContent='الحد الأقصى 3500 حرف.';input.focus();return;}
+      if(body===current.trim()&&!d.unsynced){closeEditDialog();return;}
+      d.busy=true;root.querySelectorAll('button,textarea').forEach(node=>node.disabled=true);save.textContent='جارٍ الحفظ…';
+      try{
+        const out=await api('/api/wa/chat/edit',{jid:state.jid,id:message.id,text:body,phoneNumber:state.phoneNumber});
+        if(editDraft!==d || epoch!==state.scopeEpoch)return;
+        const updated=state.messages.find(m=>String(m.id)===String(message.id));
+        if(updated){if(!updated.edited)updated.originalText=current||updated.text||null;updated.text=body;updated.edited=true;updated.editedAt=Date.now();}
+        current=body;d.unsynced=out.synced!==true;render(state.messages,true);if(out.synced===true){setNote('🟢 أُرسل التعديل إلى واتساب','ok');closeEditDialog(true);}else{d.busy=false;root.querySelectorAll('button,textarea').forEach(node=>node.disabled=false);save.textContent='حفظ التعديل';status.textContent='حُفظ التعديل محلياً فقط، ولم يتزامن مع واتساب. '+(out.message||'');setNote('⚠️ حُفظ محلياً فقط؛ لم يتزامن مع واتساب','warn');}
+      }catch(error){if(editDraft===d&&epoch===state.scopeEpoch)status.textContent='تعذّر التعديل: '+error.message+'؛ راجع واتساب قبل إعادة المحاولة.';}
+      finally{if(editDraft===d){d.busy=false;root.querySelectorAll('button,textarea').forEach(node=>node.disabled=false);save.textContent='حفظ التعديل';}}
+    };
+    input.focus();input.setSelectionRange(input.value.length,input.value.length);
   }
 
   async function sendReaction(message, emoji) {
@@ -1029,7 +1050,7 @@
     node.querySelectorAll('[data-editbtn]').forEach((button) => button.addEventListener('click', (event) => {
       event.stopPropagation();
       node.dataset.skip = '1';
-      editMessage(message);
+      editMessage(message, button);
       setTimeout(() => { delete node.dataset.skip; }, 420);
     }));
     // زر التفاعل السريع داخل الفقاعة
@@ -2841,6 +2862,7 @@
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        if(el('hck-edit-dialog')){event.preventDefault();event.stopPropagation();closeEditDialog();return;}
         if(el('hck-readers')){event.preventDefault();event.stopPropagation();el('hck-readers').remove();return;}
         if(el('hck-image-overlay')){event.preventDefault();event.stopPropagation();closeImageSearch();return;}
         const groupSheet = el('hck-group');
@@ -2900,7 +2922,7 @@
     if(state.jid && (el('hck-in')?.value?.trim() || state.rec || voiceDraft?.raw) && !window.confirm('توجد كتابة أو تسجيل غير مكتمل. هل تريد تغيير المحادثة؟'))return;
     if(!sourceNumberId){void chooseSourceAndOpen(options);return;}
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
-    clearMessageAvatars();el('hck-archive-dialog')?.remove();el('hck-readers')?.remove();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
+    clearMessageAvatars();el('hck-archive-dialog')?.remove();el('hck-readers')?.remove();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();stopVoice();stopStickerSound();closeStream(true);stopWatchdog();state.scopeEpoch+=1;state.savedReplies=null;state.savedRepliesLoading=false;state.savedRepliesRequest++;state.mentionMembers=null;state.mentionLoading=false;state.mentionSelected=[];state.loading=false;state.sending=false;state.lpBusy=false;
     ensureStyle();
     build();
     closeMemberSheet();
@@ -2942,7 +2964,7 @@
   function close() {
     pickerGeneration+=1;document.getElementById('hck-source-picker')?.remove?.();
     try { notifyTyping(false); } catch { }
-    clearTimeout(imageCommandTimer);closeImageSearch();closeAdultImageSearch();clearMessageAvatars();discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
+    clearTimeout(imageCommandTimer);closeImageSearch();closeAdultImageSearch();clearMessageAvatars();closeEditDialog(true);discardVoiceDraft();closeStickerEditor();closeStickerPopup();closeStickerShelf();
     stopVoice();stopStickerSound();
     el('hck-bg')?.remove?.();
     closeMemberSheet();
