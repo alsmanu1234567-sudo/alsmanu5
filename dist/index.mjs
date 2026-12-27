@@ -126821,6 +126821,7 @@ async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
       prompt,
       download,
       logger,
+      userId: String(userId), // scope prompt recovery to the originating account
       jids: [_target],
       onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
       timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,
@@ -126843,6 +126844,7 @@ async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, us
       instruction,
       download,
       logger,
+      userId: String(userId), // scope prompt recovery to the originating account
       jids: [_target],
       onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
       timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,

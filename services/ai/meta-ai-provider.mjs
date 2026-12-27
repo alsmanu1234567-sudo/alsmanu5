@@ -6,6 +6,7 @@
  * There is deliberately no legacy phone-number fallback here.
  */
 import { rememberScopedBotPrompt } from "./meta-bot-scope.mjs";
+import { serializeMetaRequest } from "./meta-request-queue.mjs";
 import { inspectMetaResponse, textFromMessage, waitForMetaResponse } from "./meta-response.mjs";
 
 // Kept as exports for callers that imported the old names; there is no default
@@ -60,8 +61,6 @@ export function buildMetaPrompt({ system, history, senderName, text, maxTurns = 
  * Create a serialized client for a single Baileys socket. `jids` must be the
  * actual bot JIDs found in events or explicitly selected by the operator.
  */
-const socketQueues = new WeakMap();
-function serialized(sock,task){const previous=socketQueues.get(sock)||Promise.resolve();const result=previous.then(task,task);socketQueues.set(sock,result.catch(()=>{}));return result;}
 
 export function createMetaAiClient({
   sock,
@@ -124,10 +123,10 @@ export function createMetaAiClient({
         }
         return null;
       };
-      return serialized(sock,run);
+      return serializeMetaRequest(sock,run);
     },
     probe({ text = "مرحبا", perChatTimeoutMs: budget = 6000 } = {}) {
-      return serialized(sock,async()=>{for (const target of targets) {
+      return serializeMetaRequest(sock,async()=>{for (const target of targets) {
         const reply = await askOnce(text, target, budget).catch(() => null);
         if (reply) return { jid: target, reply };
       }return null;});

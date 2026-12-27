@@ -1,5 +1,6 @@
 /** Native Meta bot media requests (image generation/editing). */
 import { rememberScopedBotPrompt } from "./meta-bot-scope.mjs";
+import { serializeMetaRequest } from "./meta-request-queue.mjs";
 import { asNonEmptyBuffer, downloadMetaMedia, inspectMetaResponse, mediaFromMessage, textFromMessage, unwrapMessage, waitForMetaResponse } from "./meta-response.mjs";
 import { isNativeBotJid, sameChat } from "./meta-ai-provider.mjs";
 
@@ -7,14 +8,6 @@ const DEFAULT_TIMEOUT_MS = 90000;
 
 // Compatibility exports used by diagnostics and older callers.
 export { unwrapMessage, mediaFromMessage, textFromMessage, asNonEmptyBuffer };
-
-const _chains = new WeakMap();
-function _enqueue(sock, job) {
-  const prev = _chains.get(sock) || Promise.resolve();
-  const next = prev.then(job, job);
-  _chains.set(sock, next.catch(() => { }));
-  return next;
-}
 
 function targetsFor(jids) {
   const out = [];
@@ -98,7 +91,7 @@ async function _askOne({ sock, target, text, image, mimetype, download, logger, 
     },
   });
   try {
-    const response = await _enqueue(sock, run);
+    const response = await serializeMetaRequest(sock, run);
     if (!response?.buffer?.length) return null;
     return {
       buffer: response.buffer,
