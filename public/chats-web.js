@@ -264,7 +264,7 @@
     const source=el('ch-source');
     if(source)source.onchange=async event=>{
       const id=String(event.target.value || '');
-      stopListLive();state.scopeEpoch+=1;state.sourceNumberId=id;state.chats=[];state.message='';state.archiveWarning=id?'جارٍ البحث عن المحادثات والأرشيف…':'';closeSheet();repaintList();
+      stopListLive();state.scopeEpoch+=1;state.sourceNumberId=id;window.dispatchEvent(new CustomEvent('chat-source-change',{detail:{sourceNumberId:id}}));state.chats=[];state.message='';state.archiveWarning=id?'جارٍ البحث عن المحادثات والأرشيف…':'';closeSheet();repaintList();
       if(!id)return;
       try { const out=await api('/api/wa/chats');state.chats=out.chats || [];state.archiveWarning=out.archiveWarning||'';repaintList(); }
       catch(error){if(error?.code!=='CHAT_SCOPE_CHANGED' && id===state.sourceNumberId){state.archiveWarning='تعذر جلب المحادثات: '+error.message;repaintList();toast(error.message);}}
@@ -439,6 +439,7 @@
   }
 
   window.ChatsUI = {
+    getSelectedSource(){return state.sourceNumberId;},
     async render(view) {
       window.ChatsUI.stopAutoRefresh();
       root = view;

@@ -260,6 +260,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.get('/push-icon.png',(_req,res)=>{res.setHeader('Content-Type','image/png');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/apple-icon.png',import.meta.url))));});
   app.get('/theme.js',(_req,res)=>{ servePublicJs(res, 'theme.js'); });
   app.get('/theme.css',(_req,res)=>{ res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/theme.css', import.meta.url)))); });
+  app.get('/nav-shell.js',(_req,res)=>{servePublicJs(res,'nav-shell.js');});
+  app.get('/nav-shell.css',(_req,res)=>{res.setHeader('Content-Type','text/css; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/nav-shell.css',import.meta.url))));});
   app.get('/chat-design.css',(_req,res)=>{try{res.setHeader('Content-Type','text/css; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/chat-design.css',import.meta.url))))}catch{res.status(404).end()}});
   app.get('/chat-paper.jpg',(_req,res)=>{try{res.setHeader('Content-Type','image/jpeg');res.setHeader('Cache-Control','public, max-age=86400');res.end(readFileSync(fileURLToPath(new URL('../public/chat-paper.jpg',import.meta.url))))}catch{res.status(404).end()}});
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
@@ -1333,6 +1335,14 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     return {numbers:chatNumberResolver.list(uid)};
   }));
 
+  // Account card is explicitly scoped to the authenticated owner's chosen number.
+  app.get('/api/wa/chat/account',guard(async (uid,req)=>{
+    const context=chatContext(uid,req.query?.sourceNumberId,false);
+    const user=context.socket?.user || {};
+    const name=String(user.name || user.notify || user.verifiedName || '').trim().slice(0,150);
+    return {sourceNumberId:context.numberId,number:context.phone,connected:context.connected,name:name||null};
+  }));
+
   // اللغات المتاحة للواجهة (مصدر واحد)
   app.get("/api/wa/chat/languages", guard(async () => ({ ok: true, languages: Translate.LANGUAGES })));
 
@@ -1454,6 +1464,17 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId);
     const profile=await GroupProfile.groupProfile({uid,jid,phoneNumber:context.phone,sock:context.socket,strictSocket:true});
     if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    // Only names actually present in this owner's selected number's contacts
+    // and recent group log; never infer a phone number from an opaque LID.
+    const scope={sourceNumberId:context.numberId},canon=x=>String(x||'').toLowerCase().replace(/:\d+(?=@)/,'');
+    const realName=x=>{const n=String(x||'').trim();return n && n!=='عضو' && !n.includes('@') && !/^[+\d\s().-]+$/.test(n) ? n.slice(0,150) : '';};
+    const recent=CL().listMessages(uid,jid,CL().CHAT_LOG_LIMITS?.perChat||60,scope).slice().reverse();
+    for(const member of profile.members||[]){
+      const ids=[...new Set([member.id,...(member.aliases||[])].map(canon).filter(Boolean))];
+      const saved=ids.map(id=>Contacts.getContact(uid,id,scope)).find(c=>realName(c?.name));
+      const message=recent.find(m=>!m.fromMe && ids.includes(canon(m.participant||m.senderKey)) && realName(m.name));
+      member.name=realName(saved?.name)||realName(member.name)||realName(message?.name)||null;
+    }
     profile.sourceNumberId=context.numberId;profile.phoneNumber=context.phone;profile.connected=true;
     profile.pictureUrl=`/api/wa/chat/group/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(context.numberId)}`;
     return profile;
@@ -2488,6 +2509,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <link rel="stylesheet" href="/fonts.css?v=1">
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/chat-design.css?v=2">
+<link rel="stylesheet" href="/nav-shell.css?v=1">
 <title>لوحة البوت</title>
 <script>window.__TG_READY__=0;</script>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__TG_READY__=1" onerror="window.__TG_READY__=1"></script>
@@ -4730,7 +4752,8 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
-<script defer src="/chats-web.js?v=polished2" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=chat-design2"></script>
+<script defer src="/nav-shell.js?v=1"></script>
+<script defer src="/chats-web.js?v=nav1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=member-names1"></script>
 </body>
 </html>`;

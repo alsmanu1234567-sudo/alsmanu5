@@ -28,7 +28,7 @@ function maskMember(member, sock = null, metadata = null) {
     id,
     number,
     name: resolved && resolved !== "عضو" ? resolved : null,
-    aliases: [member.id,member.jid,member.pn,member.lid].map(x=>String(x || "").toLowerCase().replace(/:\d+(?=@)/, "")).filter(x=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/.test(x)),
+    aliases: [member.id,member.jid,member.pn,member.lid,member.phoneNumber].map(x=>String(x || "").toLowerCase().replace(/:\d+(?=@)/, "")).filter(x=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/.test(x)),
     isAdmin: member.admin === "admin" || member.admin === "superadmin" || member.isAdmin === true,
     isSuperAdmin: member.admin === "superadmin",
   };

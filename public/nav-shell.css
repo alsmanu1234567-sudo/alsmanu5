@@ -1,0 +1,31 @@
+/* Navigation shell uses the site's existing theme and existing tab handlers. */
+body{padding-bottom:calc(90px + env(safe-area-inset-bottom))}
+body .srch{margin-top:9px}
+body .srch input{min-height:40px;padding-top:8px;padding-bottom:8px;font-size:14px;border-radius:14px}
+:is(html,html[data-theme]) body .tabs{position:fixed;z-index:35;inset:auto 0 0;margin:0;max-width:none;width:100%;padding:6px 8px calc(6px + env(safe-area-inset-bottom));gap:3px;border-radius:18px 18px 0 0;background:var(--card);border:1px solid var(--line);box-shadow:0 -8px 30px #0003;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;overflow-anchor:none}
+:is(html,html[data-theme]) body .tabs::-webkit-scrollbar{display:none}
+:is(html,html[data-theme]) body .tabs .tab{flex:0 0 68px;min-height:52px;padding:5px 3px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;font-size:10px;scroll-snap-align:center}
+:is(html,html[data-theme]) body .tabs .tab-icon{display:block;width:21px;height:21px}
+:is(html,html[data-theme]) body .tabs .tab-icon svg{display:block;width:100%;height:100%}
+:is(html,html[data-theme]) body .tabs .tab-label{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body .fab{bottom:calc(80px + env(safe-area-inset-bottom))}
+.bot-menu-button{width:42px;height:42px;flex:none;display:grid;place-items:center;border:1px solid var(--line);border-radius:14px;background:var(--card2);color:var(--txt);cursor:pointer}
+.bot-menu-button svg{width:22px;height:22px}
+.bot-drawer-shade{position:fixed;inset:0;z-index:9000;background:#020812aa;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+.bot-drawer{position:fixed;z-index:9001;inset:0 0 0 auto;box-sizing:border-box;width:min(340px,88vw);background:var(--card);color:var(--txt);border-left:1px solid var(--line);box-shadow:-18px 0 60px #0004;display:flex;flex-direction:column;transform:translateX(105%);visibility:hidden;transition:transform .23s ease,visibility .23s;direction:rtl}
+body.bot-drawer-open .bot-drawer-shade{opacity:1;visibility:visible}
+body.bot-drawer-open .bot-drawer{transform:translateX(0);visibility:visible}
+.bot-drawer-top{padding:18px 18px 14px;border-bottom:1px solid var(--line);background:var(--card2)}
+.bot-drawer-topline{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--mut);font-size:12px;font-weight:700}
+.bot-drawer-close{width:36px;height:36px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--txt);font-size:22px;cursor:pointer}
+.bot-account-avatar{width:68px;height:68px;border-radius:50%;display:grid;place-items:center;background:var(--card);color:var(--acc);border:2px solid var(--line);font-size:27px;overflow:hidden;margin:6px 0 10px}
+.bot-account-avatar img{width:100%;height:100%;object-fit:cover}
+.bot-account-name{font-size:16px;font-weight:800;overflow-wrap:anywhere}.bot-account-phone{font-size:13px;color:var(--mut);margin-top:3px;min-height:19px;direction:ltr;text-align:right}
+.bot-account-choice{display:block;width:100%;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--txt);font:inherit;font-size:12px}
+.bot-account-hint{display:block;margin-top:6px;color:var(--mut);font-size:10px;line-height:1.5}
+.bot-drawer-list{overflow:auto;overscroll-behavior:contain;padding:10px;flex:1;min-height:0}
+.bot-drawer-list button{width:100%;display:flex;align-items:center;gap:12px;padding:11px 12px;border:0;border-radius:13px;background:transparent;color:var(--txt);font:inherit;text-align:right;cursor:pointer}
+.bot-drawer-list button .tab-icon{width:21px;height:21px;color:var(--mut);flex:none}.bot-drawer-list button svg{display:block;width:100%;height:100%}
+.bot-drawer-list button[aria-current=page]{background:var(--card2);color:var(--acc);font-weight:800}.bot-drawer-list button[aria-current=page] .tab-icon{color:var(--acc)}
+.bot-menu-button:focus-visible,.bot-drawer button:focus-visible,.bot-account-choice:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){.bot-drawer,.bot-drawer-shade{transition:none}}

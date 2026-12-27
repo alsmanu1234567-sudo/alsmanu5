@@ -112,7 +112,7 @@
   .hck-mention{color:var(--acc,#89e6b1);font-weight:800;unicode-bidi:isolate}
   .hck-mention-list{max-height:180px;overflow:auto;margin-bottom:8px;padding:7px;border:1px solid var(--line,#466459);border-radius:14px;background:var(--card,#172e27);color:var(--txt,#fff)}
   .hck-mention-list[hidden]{display:none}.hck-mention-list small{display:block;padding:5px;color:var(--mut,#bcd5c8)}
-  .hck-mention-list button{display:flex;width:100%;border:0;border-radius:9px;background:transparent;color:inherit;padding:10px;text-align:right;font:inherit;cursor:pointer}.hck-mention-list button:hover,.hck-mention-list button:focus-visible{background:var(--card2,#284539)}
+  .hck-mention-list button{display:flex;width:100%;border:0;border-radius:9px;background:transparent;color:inherit;padding:10px;text-align:right;font:inherit;cursor:pointer}.hck-mention-list button{align-items:center;justify-content:space-between;gap:10px}.hck-mention-list button small{font-size:11px;direction:ltr;white-space:nowrap}.hck-mention-list button:hover,.hck-mention-list button:focus-visible{background:var(--card2,#284539)}
   .hck-pf img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
   .hck-pf.has-avatar{padding:0;overflow:hidden}
   .hck-msg.swiping{transition:none;will-change:transform}
@@ -792,7 +792,7 @@
   function memberDisplayName(member){
     if(member?.name&&member.name!=='عضو'&&!/^[+\d\s().-]+$/.test(member.name))return member.name;
     const ids=member?.aliases||[member?.id];const recent=[...state.messages].reverse().find(x=>ids.includes(x.participant||x.senderKey)&&x.name&&!/^(عضو|[+\d\s().-]+)$/.test(x.name));
-    return recent?.name||member?.name||'عضو';
+    return recent?.name||'عضو';
   }
   function messageName(m){
     const current=String(m.name||'').trim();if(current&&!/^(عضو|[+\d\s().-]+)$/.test(current))return current;
@@ -2153,8 +2153,8 @@
     const box=el('hck-mentions'),query=mentionQuery();if(!box)return;box.hidden=!query;if(!query){box.innerHTML='';return}
     if(state.mentionLoading){box.innerHTML='<small>جارٍ تحميل أعضاء المجموعة…</small>';return}
     if(!state.mentionMembers){box.innerHTML='<small>تعذّر تحميل الأعضاء؛ اكتب @ مجدداً للمحاولة.</small>';return}
-    const matches=state.mentionMembers.map(m=>({...m,name:memberDisplayName(m)})).filter(m=>m.name.toLocaleLowerCase().includes(query.query)||m.id.split('@')[0].includes(query.query)).slice(0,40);
-    box.innerHTML=matches.length?'<small>اختر الشخص للذكر</small>'+matches.map((m,i)=>`<button type="button" data-mention-index="${i}">${esc(m.name)}</button>`).join(''):'<small>لا يوجد عضو مطابق</small>';
+    const matches=state.mentionMembers.map(m=>({...m,name:memberDisplayName(m)})).filter(m=>m.name.toLocaleLowerCase().includes(query.query)||(m.number||'').includes(query.query)).slice(0,40);
+    box.innerHTML=matches.length?'<small>اختر الشخص للذكر</small>'+matches.map((m,i)=>`<button type="button" data-mention-index="${i}"><span>${esc(m.name)}</span>${m.number?`<small dir="ltr">+${esc(m.number)}</small>`:''}</button>`).join(''):'<small>لا يوجد عضو مطابق</small>';
     box.querySelectorAll('[data-mention-index]').forEach(button=>button.addEventListener('click',()=>{
       const m=matches[Number(button.dataset.mentionIndex)],q=mentionQuery(),input=el('hck-in');if(!m||!q||!input)return;
       let token='@'+m.name.replace(/[@\r\n]/g,' ').trim().slice(0,60);if(token==='@')token='@عضو';
@@ -2169,7 +2169,7 @@
     try{const out=await api('/api/wa/chat/group/profile',{jid:state.jid});if(epoch!==state.scopeEpoch)return;
       state.mentionMembers=(Array.isArray(out.members)?out.members:[]).filter(m=>/^\d{1,30}@(s\.whatsapp\.net|lid)$/i.test(String(m.id||''))).map(m=>{
         const aliases=[m.id,...(Array.isArray(m.aliases)?m.aliases:[])];const recent=state.messages.find(x=>aliases.includes(x.participant||x.senderKey)&&x.name&&!/^(عضو|[+\d\s().-]+)$/.test(x.name));
-        const name=String((m.name&&m.name!=='عضو'?m.name:null)||recent?.name||(m.number?'+'+m.number:'عضو')).replace(/[@\r\n]/g,' ').trim();return {id:String(m.id),aliases,name:name||'عضو'};
+        const name=String((m.name&&m.name!=='عضو'?m.name:null)||recent?.name||'').replace(/[@\r\n]/g,' ').trim();const number=/^\d{6,20}$/.test(String(m.number||''))?String(m.number):'';return {id:String(m.id),aliases,name:name||'عضو',number};
       });
       render(state.messages,true);
     }catch(error){if(epoch===state.scopeEpoch)state.mentionMembers=null}finally{if(epoch===state.scopeEpoch){state.mentionLoading=false;renderMentions()}}
