@@ -1,4 +1,4 @@
-import {rememberGroupMessageName} from '../../services/group-member-names.mjs';
+import {rememberGroupMessageName,bindGroupNameScope,persistGroupNameScope} from '../../services/group-member-names.mjs';
 import { richOf } from "./chat-rich.mjs";
 import {chatTimestamp,compareChatMessages} from '../../services/chat-message-order.mjs';
 // dist/lib/chat-log.mjs — [GROUP-CHAT v8.39.0]
@@ -419,6 +419,8 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     fromMe: Boolean(msg?.key?.fromMe),
     name: msg?.pushName || String(msg?.key?.participant || jid).split("@")[0],
     participant: msg?.key?.participant || null,
+    participantAlt: msg?.key?.participantAlt || msg?.key?.participantPn || null,
+    remoteJidAlt: msg?.key?.remoteJidAlt || msg?.key?.senderPn || null,
     // [EMPTY-BUBBLE v8.94.1] رسالة بلا أي نص/media كانت تُصنَّف "text" فتُعرض فقاعة فارغة.
     type: cls.type === "empty" && isVo ? "view-once"
       : (cls.type === "text" && !textOf(rawMessage) ? "unicode-suppressed" : (cls.type || (isVo ? "view-once" : "unknown"))),
@@ -473,7 +475,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
   try {
     const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
     if (!uid || !chatJid || !msg?.key?.id) return false;
-    if (sock && sourceNumberId != null) rememberGroupMessageName(sock, msg);
+    if (sock && sourceNumberId != null && bindGroupNameScope(sock,uid,sourceNumberId)) { rememberGroupMessageName(sock,msg);persistGroupNameScope(sock); }
     const map = bucket(uid, sourceNumberId);
     let chat = map.get(chatJid);
     // [CHAT-INTERACT v8.59.0] التفاعل والحذف-لدي ليسا رسائل جديدة: يُطبَّقان على

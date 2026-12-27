@@ -1,4 +1,4 @@
-import {rememberContactNames as _rememberChatContactNames,rememberGroupMessageName as _rememberChatGroupName} from '../services/group-member-names.mjs';
+import {rememberContactNames as _rememberChatContactNames,rememberGroupMessageName as _rememberChatGroupName,bindGroupNameScope as _bindChatNameScope,persistGroupNameScope as _persistChatNameScope,hasBoundGroupNameScope as _hasChatNameScope} from '../services/group-member-names.mjs';
 import {createReactionGroupProviders} from '../services/reaction-group-socket.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
 import {attachChatIngress} from './lib/chat-ingress.mjs';
@@ -301178,22 +301178,28 @@ ${senderName}: ${text}` });
     for (const c of list) if (c?.name && typeof c.id === "string" && /@(s\.whatsapp\.net|lid)$/.test(c.id)) sock.__statusContacts.add(c.id);
   };
   on("settings.update", setting => { if (setting?.setting === "statusPrivacy" && setting.value) sock.__statusPrivacy = setting.value; });
+  // Preserve only names/explicit identity aliases; each verified number has its own local cache.
+  const rememberScopedChatNames=(contacts,messages=[])=>{
+    try {const sourceNumberId=_chatNumberIdForSocket(userId,sock);if(sourceNumberId){if(!_bindChatNameScope(sock,userId,sourceNumberId))return}else if(_hasChatNameScope(sock))return;
+      _rememberChatContactNames(sock,contacts);for(const msg of messages||[])_rememberChatGroupName(sock,msg);if(sourceNumberId)_persistChatNameScope(sock);
+    }catch{}
+  };
   on("messaging-history.set", data => {
-    try { _rememberChatContactNames(sock,data?.contacts);for(const msg of data?.messages || [])_rememberChatGroupName(sock,msg); } catch {}
+    rememberScopedChatNames(data?.contacts,data?.messages);
     rememberStatusContacts(data?.contacts);
     for (const c of Array.isArray(data?.contacts) ? data.contacts : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
       try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
     }
   });
   on("contacts.update", list => {
-    try { _rememberChatContactNames(sock,list); } catch {}
+    rememberScopedChatNames(list);
     for (const c of Array.isArray(list) ? list : []) if (typeof c?.id === 'string' && c.id.endsWith('@s.whatsapp.net')) {
       try { addContact(userId, c.id, c.name || c.notify || c.verifiedName || ''); } catch {}
     }
   });
   // مزامنة جهات الاتصال من واتساب تلقائياً
   on("contacts.upsert", (cList) => {
-    try { _rememberChatContactNames(sock,cList); } catch {}
+    rememberScopedChatNames(cList);
     rememberStatusContacts(cList);
     if (!Array.isArray(cList)) return;
     for (const c of cList) {

@@ -1,4 +1,4 @@
-import {resolveGroupMemberName} from '../services/group-member-names.mjs';
+import {resolveGroupMemberName,bindGroupNameScope,persistGroupNameScope} from '../services/group-member-names.mjs';
 import {downloadPreviewVideo} from '../services/chat-preview-video.mjs';
 import {gifToWhatsappVideo} from '../services/chat-gif-video.mjs';
 import {newAdultSearch,adultSearchPage,adultSearchImage} from '../services/chat-adult-image-search.mjs';
@@ -34,6 +34,7 @@ import * as Contacts from "./lib/contacts.mjs";      // [CHATS v8.58.0] دفتر
 import * as ChatOptions from "./lib/chat-options.mjs";       // [CHAT-OPTIONS v8.60.0] ترجمة واردة/صادرة + سبام
 import * as Typing from "./lib/typing.mjs";                   // [TYPING v8.63.0] مؤشر الكتابة في الاتجاهين
 import * as Translate from "./lib/translate.mjs";             // [TRANSLATE v8.60.0] مزوّد الترجمة
+import {enrichMemberIdentities} from '../services/group-member-identities.mjs';
 import * as GroupProfile from "./lib/group-profile.mjs";   // [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها
 import * as DmSend from "./lib/dm-send.mjs";        // [CHATS v8.58.0] إرسال مباشر لشخص   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
@@ -1462,20 +1463,32 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.post("/api/wa/chat/group/profile", parseJson, guard(async (uid,req) => {
     const jid=canonChatJid(req.body?.jid);if(!jid.endsWith('@g.us'))throw Error('معرّف المجموعة غير صالح');
     const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId);
+    if(!bindGroupNameScope(context.socket,uid,context.numberId))throw Error('تعذّر التحقق من هوية الرقم المحدد');
     const profile=await GroupProfile.groupProfile({uid,jid,phoneNumber:context.phone,sock:context.socket,strictSocket:true});
+    if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    await enrichMemberIdentities(context.socket,jid,profile.members);
     if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     // Only names actually present in this owner's selected number's contacts
     // and recent group log; never infer a phone number from an opaque LID.
     const scope={sourceNumberId:context.numberId},canon=x=>String(x||'').toLowerCase().replace(/:\d+(?=@)/,'');
     const realName=x=>{const n=String(x||'').trim();return n && n!=='عضو' && !n.includes('@') && !/^[+\d\s().-]+$/.test(n) ? n.slice(0,150) : '';};
-    const recent=CL().listMessages(uid,jid,CL().CHAT_LOG_LIMITS?.perChat||60,scope).slice().reverse();
+    const log=CL(),names=new Map(),chats=log.listChats(uid,scope);
+    // The same person may have spoken in another group or a direct chat.
+    // Inspect only this number's already-recorded recent messages.
+    for(const chat of chats){for(const message of log.listMessages(uid,chat.jid,log.CHAT_LOG_LIMITS?.perChat||60,scope)){
+      if(message.fromMe || !realName(message.name))continue;
+      const ids=String(chat.jid||'').endsWith('@g.us')?[message.participant,message.participantAlt,message.senderKey]:[chat.jid,message.remoteJidAlt];
+      for(const id of ids.map(canon).filter(Boolean)){const old=names.get(id);if(!old||Number(message.ts)>old.ts)names.set(id,{name:realName(message.name),ts:Number(message.ts)||0});}
+    }}
     for(const member of profile.members||[]){
       const ids=[...new Set([member.id,...(member.aliases||[])].map(canon).filter(Boolean))];
       const saved=ids.map(id=>Contacts.getContact(uid,id,scope)).find(c=>realName(c?.name));
-      const message=recent.find(m=>!m.fromMe && ids.includes(canon(m.participant||m.senderKey)) && realName(m.name));
-      member.name=realName(saved?.name)||realName(member.name)||realName(message?.name)||null;
+      const observed=ids.map(id=>names.get(id)).filter(Boolean).sort((a,b)=>b.ts-a.ts)[0];
+      // Alias enrichment can now connect a cached push name to the metadata id.
+      const resolved=resolveGroupMemberName(context.socket,{id:member.id,phoneNumber:ids.find(x=>/@s\.whatsapp\.net$/.test(x)),lid:ids.find(x=>/@lid$/.test(x))},null);
+      member.name=realName(saved?.name)||realName(member.name)||realName(resolved)||realName(observed?.name)||null;
     }
-    profile.sourceNumberId=context.numberId;profile.phoneNumber=context.phone;profile.connected=true;
+    persistGroupNameScope(context.socket);profile.sourceNumberId=context.numberId;profile.phoneNumber=context.phone;profile.connected=true;
     profile.pictureUrl=`/api/wa/chat/group/pic?jid=${encodeURIComponent(jid)}&sourceNumberId=${encodeURIComponent(context.numberId)}`;
     return profile;
   }));
@@ -4754,6 +4767,6 @@ setInterval(()=>{if(!document.hidden)load()}, 50000);
 </script>
 <script defer src="/nav-shell.js?v=1"></script>
 <script defer src="/chats-web.js?v=nav1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=member-names1"></script>
+<script defer src="/group-chat-web.js?v=member-names2"></script>
 </body>
 </html>`;
