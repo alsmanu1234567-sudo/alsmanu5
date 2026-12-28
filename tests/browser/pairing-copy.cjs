@@ -29,14 +29,14 @@ const fs=require('fs'),http=require('http'),path=require('path'),assert=require(
    await page.locator('#mm-pair-phone').fill('249123456789');await page.locator('#mm-pair').click();
   }
   const button=page.locator('[data-pairing-code]'),status=page.locator('[data-pairing-copy-status]');
-  await button.waitFor();assert.equal(await button.textContent(),'ABCD-1234');await button.click();
+  await button.waitFor();assert.equal(await button.inputValue(),'ABCD-1234');await button.click();
   await page.waitForFunction(()=>window.__copied==='ABCD-1234');assert.match(await status.textContent(),/تم نسخ/);
   await page.waitForTimeout(1200);assert.match(await status.textContent(),/تم نسخ/,'polling must not reset confirmation');
-  await page.evaluate(()=>{window.__mode='fallback';window.__copied=''});await button.click();
+  await page.evaluate(()=>{window.__mode='fallback';window.__copied=''});await page.locator('[data-pairing-copy]').click();
   assert.equal(await page.evaluate(()=>window.__copied),'ABCD-1234');
-  await page.evaluate(()=>{window.__mode='fail'});await button.click();assert.match(await status.textContent(),/تعذّر النسخ/);
+  await page.evaluate(()=>{window.__mode='fail'});await button.click();assert.match(await status.textContent(),/تعذّر النسخ/);await page.waitForFunction(()=>{const el=document.querySelector('[data-pairing-code]');return el&&el.selectionStart===0&&el.selectionEnd===el.value.length});
   await page.evaluate(()=>{window.__code='WXYZ-9876';window.__mode='ok'});
-  await page.waitForFunction(()=>document.querySelector('[data-pairing-code]')?.textContent==='WXYZ-9876');
+  await page.waitForFunction(()=>document.querySelector('[data-pairing-code]')?.value==='WXYZ-9876');
   await button.click();assert.equal(await page.evaluate(()=>window.__copied),'WXYZ-9876');
   await page.evaluate(()=>{window.__pairState='connected'});await page.waitForFunction(()=>!document.querySelector('[data-pairing-code]'));
   console.log('PASS pairing copy',variant,view);await page.close();

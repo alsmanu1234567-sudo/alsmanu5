@@ -3,31 +3,33 @@
   'use strict';
   if (window.MyMsgsUI) return;
 
-  // Copy only the exact displayed WhatsApp pairing code, never the phone or session.
-  async function copyPairingText(text) {
+  // Keep the code visible and selectable even when the browser denies clipboard access.
+  function selectPairingCode(field) {
+    try { field.focus(); field.select(); field.setSelectionRange(0, field.value.length); } catch {}
+  }
+  async function copyPairingText(text, field) {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text); return true;
       }
-    } catch { /* Try the legacy clipboard path after a permission failure. */ }
-    let field;
-    try {
-      field = document.createElement('textarea');
-      field.value = text; field.setAttribute('readonly', '');
-      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-      document.body.appendChild(field); field.focus(); field.select();
-      return document.execCommand('copy') === true;
-    } catch { return false; }
-    finally { if (field) field.remove(); }
+    } catch { /* Clipboard permission can be unavailable in an installed app or webview. */ }
+    selectPairingCode(field);
+    try { if (document.execCommand('copy') === true) return true; } catch {}
+    selectPairingCode(field);
+    setTimeout(() => { if (field.isConnected) selectPairingCode(field); }, 0);
+    return false;
   }
   function wirePairingCopy(container, code) {
-    const button = container.querySelector('[data-pairing-code]');
+    const field = container.querySelector('[data-pairing-code]');
+    const button = container.querySelector('[data-pairing-copy]');
     const status = container.querySelector('[data-pairing-copy-status]');
-    if (!button || !status) return;
-    button.addEventListener('click', async () => {
-      const copied = await copyPairingText(String(code));
-      status.textContent = copied ? '✅ تم نسخ الكود' : 'تعذّر النسخ؛ اضغط مطولاً على الكود وانسخه يدوياً';
-    });
+    if (!field || !button || !status) return;
+    const copy = async () => {
+      const copied = await copyPairingText(String(code), field);
+      status.textContent = copied ? '✅ تم نسخ الكود' : 'تعذّر النسخ تلقائياً. الكود محدد: اضغط مطولاً عليه واختر نسخ من هاتفك.';
+    };
+    field.addEventListener('click', copy);
+    button.addEventListener('click', copy);
   }
 
   let data = { numbers: [] };
@@ -296,8 +298,8 @@
             const state = await api('/api/session/pair-android/status?key=' + encodeURIComponent(key));
             if (state.state === 'code' && state.code) {
               const shownCode = resultEl.querySelector('[data-pairing-code]');
-              if (!shownCode || shownCode.textContent !== String(state.code)) {
-                resultEl.innerHTML = `🔑 رمز الربط: <button type="button" data-pairing-code dir="ltr" title="اضغط لنسخ الكود" aria-label="نسخ كود الربط ${esc(state.code)}" style="font:inherit;font-size:20px;letter-spacing:2px;padding:5px 9px;background:#0005;color:inherit;border:1px solid currentColor;border-radius:8px;cursor:pointer;user-select:text;-webkit-user-select:text">${esc(state.code)}</button><br><span data-pairing-copy-status role="status" aria-live="polite">اضغط على الكود لنسخه</span>`;
+              if (!shownCode || shownCode.value !== String(state.code)) {
+                resultEl.innerHTML = `🔑 رمز الربط: <input type="text" data-pairing-code dir="ltr" readonly aria-label="كود الربط، اضغط لنسخه" value="${esc(state.code)}" style="display:inline-block;box-sizing:border-box;width:160px;max-width:100%;font-size:20px;letter-spacing:2px;padding:7px;background:#0005;color:inherit;border:1px solid currentColor;border-radius:8px;text-align:center;user-select:text;-webkit-user-select:text"> <button type="button" data-pairing-copy style="font:inherit;padding:8px 13px;border:1px solid currentColor;border-radius:8px;cursor:pointer">📋 نسخ الكود</button><br><span data-pairing-copy-status role="status" aria-live="polite">اضغط على الكود أو زر النسخ</span>`;
                 wirePairingCopy(resultEl, state.code);
               }
             }
