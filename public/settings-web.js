@@ -116,26 +116,52 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
  const accountApi=async(path='',body)=>{
   const headers={'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||window.TOKEN||'',...(body?{'content-type':'application/json'}:{})};
   const r=await fetch('/api/webapp/account'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});
-  let data={};try{data=await r.json()}catch{}if(!r.ok||data.ok===false)throw Error(data.error||'تعذر تحميل الحساب؛ حدّث البوت وأعد تشغيله');return data;
+  let data={};try{data=await r.json()}catch{}if(!r.ok||data.ok!==true)throw Error(data.error||'لم يؤكد السيرفر العملية؛ حدّث البوت وأعد تشغيله');return data;
  };
  async function accountPage(){
   section='account';const current=++generation;
   const alive=()=>section==='account'&&generation===current&&view?.isConnected;
   view.innerHTML=`<div class="settings-page">${backButton}<section class="card"><h2>👤 الحساب والسيرفرات</h2><p class="note" id="account-status" role="status" aria-live="polite">جارٍ تحميل بيانات الحساب…</p>
-   <form id="account-name-form"><label for="account-name">اسم المستخدم الظاهر في قائمة السيرفرات</label><input id="account-name" maxlength="80" required autocomplete="off"><button type="submit" class="primary">حفظ الاسم</button></form>
+   <p class="note" id="account-storage-paths">جارٍ قراءة مسارات ملفات السيرفر…</p><form id="account-name-form"><label for="account-name">اسم المستخدم الظاهر في قائمة السيرفرات</label><input id="account-name" maxlength="80" required autocomplete="off"><button type="submit" class="primary">حفظ الاسم</button></form>
    <hr><h3>🔒 تغيير كلمة المرور</h3><p class="note">ستحتاج إلى تسجيل الدخول بكلمة المرور الجديدة، وتنتهي جلسات الأجهزة المسجلة بكلمة المرور القديمة.</p>
    <form id="account-password-form"><label for="account-current">كلمة المرور الحالية</label><input id="account-current" type="password" autocomplete="current-password" required><label for="account-new">كلمة المرور الجديدة (12 حرفاً على الأقل)</label><input id="account-new" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required><label for="account-confirm">تأكيد كلمة المرور الجديدة</label><input id="account-confirm" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required><button type="submit" class="primary">تغيير كلمة المرور</button></form>
    <hr><h3>🔄 السيرفرات والحسابات</h3><p class="note">اختر السيرفر أولاً ثم أدخل كلمة مروره. لا يتم التبديل تلقائياً عند توقف السيرفر الحالي.</p><div id="account-servers" class="note">جارٍ تحميل السيرفرات…</div><p class="note">تنبيه: إشعارات الشات المفعّلة سابقاً قد تستمر من الحساب الآخر؛ أوقفها قبل التبديل إن لم ترغب باستلامها.</p><button id="account-switch" type="button">عرض السيرفرات / تبديل الحساب</button></section></div>`;
   el('settings-back').onclick=renderHome;
   const status=(msg)=>{if(alive())el('account-status').textContent=msg};
   const switchButton=el('account-switch');
+  let nameSaveGeneration=0;
+  const refreshServers=async()=>{
+   if(!window.MultiServers)return;
+   try{const rows=await window.MultiServers.list();if(!alive())return;const host=el('account-servers');host.textContent='';if(!rows.length){host.textContent='لا توجد سيرفرات منشورة بعد؛ حدّث البوت وشغّله على كل سيرفر.';return}for(const row of rows){const line=document.createElement('div');line.textContent=row.name+(row.id===window.MultiServers.selected?' — الحساب الحالي':'')+(row.namePending?' — الاسم ينتظر النشر':'')+(row.available?' — عنوان منشور، الاتصال غير مفحوص':' — العنوان غير متاح');host.appendChild(line)}}catch{if(alive())el('account-servers').textContent='تعذر تحميل قائمة السيرفرات.';}
+  };
   if(window.MultiServers){
    switchButton.onclick=()=>window.MultiServers.open({message:'اختر الحساب الذي تريد فتحه، ثم أدخل كلمة مروره.'});
-   window.MultiServers.list().then(rows=>{if(!alive())return;const host=el('account-servers');host.textContent='';if(!rows.length){host.textContent='لا توجد سيرفرات منشورة بعد؛ حدّث البوت وشغّله على كل سيرفر.';return}for(const row of rows){const line=document.createElement('div');line.textContent=row.name+(row.id===window.MultiServers.selected?' — الحساب الحالي':'')+(row.available?' — عنوان منشور، الاتصال غير مفحوص':' — العنوان غير متاح');host.appendChild(line)}}).catch(()=>{if(alive())el('account-servers').textContent='تعذر تحميل قائمة السيرفرات.'});
+   void refreshServers();
   }else{switchButton.disabled=true;el('account-servers').textContent='للتبديل بين السيرفرات افتح موقع Pages.';}
-  try{const info=await accountApi();if(!alive())return;el('account-name').value=info.name||'';status('اسم المستخدم الحالي: '+(info.name||'غير محدد'));}catch(e){status(e.message+' — قد تحتاج لتحديث البوت وإعادة تشغيله.');}
+  try{const info=await accountApi();if(!alive())return;el('account-name').value=info.name||'';el('account-storage-paths').textContent=info.nameFile&&info.passwordFile?'ملف الاسم: '+info.nameFile+' | ملف كلمة المرور: '+info.passwordFile:'مسارات الملفات غير متاحة؛ حدّث البوت لمعرفة المسار.';status('اسم المستخدم الحالي: '+(info.name||'غير محدد'));}catch(e){el('account-storage-paths').textContent='لم يتم التحقق من مسارات الملفات.';status(e.message+' — قد تحتاج لتحديث البوت وإعادة تشغيله.');}
   if(!alive())return;
-  el('account-name-form').onsubmit=async e=>{e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;try{const d=await accountApi('/name',{name:el('account-name').value});status('✅ تم حفظ اسم المستخدم: '+d.name);el('account-name').value=d.name}catch(err){status('❌ '+err.message)}finally{button.disabled=false}};
+  el('account-name-form').onsubmit=async e=>{
+   e.preventDefault();const button=e.currentTarget.querySelector('button'),saveVersion=++nameSaveGeneration;button.disabled=true;
+   try{
+    const requestedName=el('account-name').value.trim();
+    const d=await accountApi('/name',{name:requestedName});if(!alive())return;
+    if(!/^[a-f0-9]{32}$/.test(String(d.id||''))||typeof d.name!=='string'||d.name!==requestedName)throw Error('السيرفر لم يؤكد حفظ الاسم الصحيح');
+    el('account-name').value=d.name;
+    if(!window.MultiServers?.listPublished){status('✅ حُفظ الاسم في ملف السيرفر. قد يتأخر ظهوره في القائمة.');return;}
+    window.MultiServers.noteSavedName?.(d.id,d.name);
+    status('✅ حُفظ الاسم في ملف السيرفر. جارٍ التحقق من نشره في قائمة السيرفرات…');
+    void refreshServers();
+    const verify=async(attempt=0)=>{
+     if(!alive()||saveVersion!==nameSaveGeneration)return;
+     try{const rows=await window.MultiServers.listPublished();if(!alive()||saveVersion!==nameSaveGeneration)return;
+      if(rows.some(row=>row.id===d.id&&row.name===d.name)){status('✅ حُفظ الاسم في ملف السيرفر ونُشر في قائمة السيرفرات.');void refreshServers();return;}
+     }catch{}
+     if(attempt<3)setTimeout(()=>verify(attempt+1),5000);
+     else status('✅ حُفظ الاسم في ملف السيرفر، لكن لم يتأكد نشره بعد. راجع اتصال البوت وصلاحيات توكن GitHub.');
+    };
+    void verify();
+   }catch(err){status('❌ '+err.message)}finally{button.disabled=false}
+  };
   el('account-password-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');const currentPassword=el('account-current').value,newPassword=el('account-new').value;
    if(newPassword!==el('account-confirm').value){status('❌ تأكيد كلمة المرور غير مطابق');return}button.disabled=true;
    try{await accountApi('/password',{currentPassword,newPassword});form.reset();status('✅ تغيرت كلمة المرور. افتح الحساب بكلمة المرور الجديدة.');

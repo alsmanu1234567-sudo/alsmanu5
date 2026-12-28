@@ -54,3 +54,24 @@ test('password changes require current password and invalidate old device tokens
  assert.equal(auth.login('long-password-one').ok,false);assert.equal(auth.login('long-password-two').ok,true);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('renaming the external identity republishes that server without touching the others',async()=>{
+ const {createPagesDirectoryPublisher}=await import('../../services/pages-directory-publisher.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'pages-name-publish-'));
+ let publisher;
+ try{
+  writeFileSync(join(dir,'github-token.txt'),'fake-secret');
+  const other='b'.repeat(32);let published={servers:[{id:other,name:'حساب آخر',origin:'https://other.trycloudflare.com',updatedAt:'x',expiresAt:'x'}]},sha=0;
+  const waiters=[];const nextWrite=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('publisher timed out')),3000);waiters.push(value=>{clearTimeout(timer);resolve(value)})});
+  const fetcher=async(_url,opts)=>{
+   if(!opts.method)return {ok:true,status:200,json:async()=>({sha:'s'+sha,content:Buffer.from(JSON.stringify(published)).toString('base64')})};
+   const body=JSON.parse(opts.body);published=JSON.parse(Buffer.from(body.content,'base64').toString('utf8'));sha++;waiters.shift()?.(published);return {ok:true,status:200};
+  };
+  publisher=createPagesDirectoryPublisher({externalDir:dir,fetcher,log:()=>{}});
+  let wrote=nextWrite();publisher.setOrigin('https://first.trycloudflare.com');await wrote;
+  wrote=nextWrite();publisher.identity.setName('الاسم بعد التغيير');const updated=await wrote;
+  assert.equal(readFileSync(join(dir,'اسم-المستخدم.txt'),'utf8').trim(),'الاسم بعد التغيير');
+  assert.equal(updated.servers.find(r=>r.id===publisher.identity.id).name,'الاسم بعد التغيير');
+  assert.equal(updated.servers.find(r=>r.id===other).name,'حساب آخر');
+ }finally{publisher?.stop();rmSync(dir,{recursive:true,force:true});}
+});

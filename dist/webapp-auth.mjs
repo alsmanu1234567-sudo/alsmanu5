@@ -5,7 +5,7 @@ import { createPagesPasswordAuth } from "../services/pages-password-auth.mjs";
 // كل مستخدم يرى بياناته فقط عبر token خاص به
 // ═══════════════════════════════════════════════════════════════════
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
-import { join, dirname } from "path";
+import { join, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes, createHash } from "crypto";
 
@@ -89,11 +89,15 @@ export function tokenForUser(uid) {
   return tok;
 }
 
-const pagesPasswordAuth = createPagesPasswordAuth({dir: process.env.BOT_EXTERNAL_DEPS_DIR || join(__dirname, "..", "..", "bol")});
+// Pin one external directory at startup so name and password always use the same bol.
+const pagesConfiguredDir = String(process.env.BOT_EXTERNAL_DEPS_DIR || '').trim();
+const pagesExternalDir = pagesConfiguredDir ? resolve(pagesConfiguredDir) : join(__dirname, "..", "..", "bol");
+export function pagesAccountStorageDir() { return pagesExternalDir; }
+const pagesPasswordAuth = createPagesPasswordAuth({dir: pagesExternalDir});
 export function pagesPasswordLogin(password) { return pagesPasswordAuth.login(password); }
 let pagesIdentity;
-function pagesAccountIdentity() { return pagesIdentity ||= createPagesServerIdentity({dir: process.env.BOT_EXTERNAL_DEPS_DIR || join(__dirname, "..", "..", "bol")}); }
-export function pagesAccountDetails() { const identity=pagesAccountIdentity(); return {ok:true,id:identity.id,name:identity.name()}; }
+function pagesAccountIdentity() { return pagesIdentity ||= createPagesServerIdentity({dir: pagesExternalDir}); }
+export function pagesAccountDetails() { const identity=pagesAccountIdentity(); return {ok:true,id:identity.id,name:identity.name(),nameFile:identity.nameFile,passwordFile:pagesPasswordAuth.passwordFile}; }
 export function pagesAccountSetName(name) { const identity=pagesAccountIdentity(); identity.setName(name); return {ok:true,id:identity.id,name:identity.name()}; }
 export function pagesAccountChangePassword(current,next) { return pagesPasswordAuth.changePassword(current,next); }
 export function userForToken(token) {

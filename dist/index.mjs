@@ -37,7 +37,7 @@ import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isM
 import {evaluateIncoming} from '../services/messages-settings.mjs';
 import {recordReplyTrace, listReplyTrace, testSavedReply} from '../services/developer/reply-diagnostics.mjs';
 import {scheduleConflict401} from '../services/wa-conflict-recovery.mjs';
-import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
+import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess,pagesAccountStorageDir} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, sendTemplateAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { wantsTemplateLayout } from '../services/button-template.mjs';
 import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
@@ -336179,12 +336179,13 @@ async function main() {
 
   // Public discovery publishes an origin only; all credentials stay in bol.
   const { createPagesAddressPublisher } = await import("../services/pages-address-publisher.mjs");
-  const pagesPublisher = createPagesAddressPublisher({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR || join(BOT_ROOT, "..", "bol"), log:msg => logger.info(msg)});
+  const pagesStorageDir = pagesAccountStorageDir();
+  const pagesPublisher = createPagesAddressPublisher({externalDir:pagesStorageDir, log:msg => logger.info(msg)});
   // A damaged or unwritable discovery identity must never stop WhatsApp startup.
   let pagesDirectoryPublisher = {setOrigin() {}};
   try {
     const { createPagesDirectoryPublisher } = await import("../services/pages-directory-publisher.mjs");
-    pagesDirectoryPublisher = createPagesDirectoryPublisher({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR || join(BOT_ROOT, "..", "bol"), log:msg => logger.info(msg)});
+    pagesDirectoryPublisher = createPagesDirectoryPublisher({externalDir:pagesStorageDir, log:msg => logger.info(msg)});
   } catch (e) { logger.warn({err:e?.message}, "[PAGES] تعذر تهيئة قائمة السيرفرات؛ يستمر البوت بدونها"); }
   pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null);
   // Do not leave a previous, dead URL in the file during boot.
