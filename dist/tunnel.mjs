@@ -24,14 +24,17 @@ const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان 10 دقائق و3 محاولات/ساعة ═══
 // النتيجة: النفق يسقط ⇒ البوت ينتظر 10 دقائق ⇒ يفشل ⇒ ينتظر 20 ⇒ ...
 // ثم يتوقف نهائياً عند 3 محاولات ⇒ «لازم أعيد التشغيل عشان الرابط يشتغل».
-const RETRY_MS = 60 * 1000;          // دقيقة بدل 10
-const HEALTH_MS = 60 * 1000;         // فحص كل دقيقة بدل 3
-const MAX_RECREATES_PER_HOUR = 40;   // 40 بدل 3
+const RETRY_MS = 60 * 1000;          // سقف الانتظار بين محاولات الإنشاء
+const HEALTH_MS = 15 * 1000;         // كشف أسرع من دون قتل النفق عند أول خطأ
+const MAX_RECREATES_PER_HOUR = 40;   // حماية من الإنشاء المتكرر بلا حد
+const HEALTH_FAILURES_TO_RECREATE = 3;
+
 
 
 let currentUrl = null;
 let currentProvider = null;
 let cloudflared = null;
+let pendingProcess = null;
 let starting = false;
 let stopped = false;
 let retryTimer = null;
@@ -45,6 +48,8 @@ let failHook = null;
 let clearHook = null;
 let lastNotifiedUrl = null;
 let lastArgs = null;
+let consecutiveStartFailures = 0;
+let lifecycle = 0;
 
 // لا نرث رابطاً وضعته وحدة قديمة أو إعداداً خارجياً.
 try {
@@ -74,7 +79,7 @@ function logOf(logger) {
 }
 
 function clearPublicLink() {
-  try { clearHook?.(); } catch (error) { console.error("[WEBAPP] تعذر تحديث ملف الرابط:", error?.message); }
+  if (currentUrl) try { clearHook?.(); } catch (error) { console.error("[WEBAPP] تعذر تحديث ملف الرابط:", error?.message); }
   currentUrl = null;
   currentProvider = null;
   healthFails = 0;
@@ -98,8 +103,8 @@ function validProviderUrl(value) {
   }
 }
 
-function retryDelay() {
-  return Math.max(5_000, Math.min(RETRY_MS, 5_000 * 2 ** Math.min(7, recreateAt.length)));
+function retryDelay(failures = consecutiveStartFailures) {
+  return Math.min(RETRY_MS, 5_000 * 2 ** Math.min(4, Math.max(0, failures - 1)));
 }
 
 function scheduleRetry(port, logger, onUrl, delay = RETRY_MS) {
@@ -179,7 +184,7 @@ async function probeTunnel(base, timeoutMs = 15_000) {
   try {
     const response = await fetch(`${safeBase}/healthz`, {
       method: "GET",
-      redirect: "follow",
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers: { "user-agent": "whatsapp-bot-pro/public-link-check" },
     });
@@ -193,21 +198,23 @@ async function probeTunnel(base, timeoutMs = 15_000) {
 
 async function verifyUntilReady(base, deadline) {
   while (Date.now() < deadline) {
-    if (await probeTunnel(base, Math.min(8_000, Math.max(1_000, deadline - Date.now())))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    if (await probeTunnel(base, Math.min(4_000, Math.max(1_000, deadline - Date.now())))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
   return false;
 }
 
-function spawnCloudflared(port, log) {
+function spawnCloudflared(port, log, generation) {
   return new Promise(async (resolve) => {
     let proc;
     try {
       await ensureCloudflared(log);
+      if (stopped || lifecycle !== generation) { resolve(null); return; }
       proc = spawn(BIN_PATH, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, TUNNEL_ORIGIN_CERT: "" },
       });
+      pendingProcess = proc;
     } catch (error) {
       log(`[PUBLIC-LINK] تعذر تشغيل ${PROVIDER}: ${error?.message || error}`);
       resolve(null);
@@ -221,6 +228,7 @@ function spawnCloudflared(port, log) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (pendingProcess === proc) pendingProcess = null;
       if (!result) {
         try { proc.kill("SIGTERM"); } catch {}
       }
@@ -229,15 +237,18 @@ function spawnCloudflared(port, log) {
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
       verifying = true;
-      const ok = await verifyUntilReady(url, Date.now() + 60_000);
+      const ok = await verifyUntilReady(url, Date.now() + 50_000);
       if (ok) finish(url);
       else {
         verifying = false;
         if (!done) finish(null);
       }
     };
+    let outputTail = '';
     const onData = (chunk) => {
-      const match = chunk.toString().match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      // Cloudflared output can split an address across stream chunks.
+      outputTail = (outputTail + chunk.toString()).slice(-2048);
+      const match = outputTail.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
       const url = validProviderUrl(match?.[0]);
       if (url && !candidate) {
         candidate = url;
@@ -248,7 +259,7 @@ function spawnCloudflared(port, log) {
     proc.stderr?.on("data", onData);
     proc.once("error", () => finish(null));
     proc.once("exit", () => finish(null));
-    const timer = setTimeout(() => finish(null), 90_000);
+    const timer = setTimeout(() => finish(null), 65_000);
     timer.unref?.();
   });
 }
@@ -261,6 +272,7 @@ function attachProcess(proc, port, logger, onUrl) {
     if (stopped) return;
     clearPublicLink();
     logOf(logger)("[PUBLIC-LINK] النفق انتهى؛ أُزيل الرابط القديم وستتم محاولة التجديد تلقائياً");
+    consecutiveStartFailures = 1;
     scheduleRetry(port, logger, onUrl, retryDelay());
   });
 }
@@ -271,6 +283,7 @@ function publishVerified(url, proc, logger, onUrl) {
   currentUrl = safe;
   currentProvider = PROVIDER;
   healthFails = 0;
+  consecutiveStartFailures = 0;
   lastFailAt = 0;
   try {
     globalThis.__FW_PUBLIC_URL = safe;
@@ -297,7 +310,7 @@ function startHealthWatch() {
     // الآن: إن لم يوجد رابط، نُنشئ واحداً فوراً (هذا هو الإصلاح الجوهري).
     if (healthBusy || stopped) return;
     if (!currentUrl) {
-      if (!lastArgs) return;
+      if (!lastArgs || retryTimer) return;
       healthBusy = true;
       try {
         logOf(lastArgs.logger)("[PUBLIC-LINK] لا رابط — إنشاء تلقائي الآن…");
@@ -306,20 +319,25 @@ function startHealthWatch() {
       return;
     }
     healthBusy = true;
+    const checkedUrl = currentUrl, checkedProcess = cloudflared, generation = lifecycle;
     try {
-      if (await probeTunnel(currentUrl, 10_000)) {
+      const healthy = await probeTunnel(checkedUrl, 5_000);
+      // A late result for a replaced process must not clear the new tunnel.
+      if (stopped || lifecycle !== generation || currentUrl !== checkedUrl || cloudflared !== checkedProcess) return;
+      if (healthy) {
         healthFails = 0;
         return;
       }
       healthFails += 1;
-      if (healthFails < 3) return;   // 3 فحوص متتالية (3 دقائق) بدل 2
+      if (healthFails < HEALTH_FAILURES_TO_RECREATE) return; // لا نبدّل النفق لفشل عابر
       const old = cloudflared;
+      cloudflared = null;
       clearPublicLink();
       if (old) {
         try { old.kill("SIGTERM"); } catch {}
       }
-      if (markRecreate()) scheduleRetry(lastArgs?.port, lastArgs?.logger, lastArgs?.onUrl, 5_000);
-      else scheduleRetry(lastArgs?.port, lastArgs?.logger, lastArgs?.onUrl, RETRY_MS);
+      consecutiveStartFailures = 1;
+      scheduleRetry(lastArgs?.port, lastArgs?.logger, lastArgs?.onUrl, retryDelay());
     } finally {
       healthBusy = false;
     }
@@ -329,10 +347,13 @@ function startHealthWatch() {
 
 export function stopTunnel() {
   stopped = true;
+  lifecycle += 1;
   starting = false;
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
   try { cloudflared?.kill("SIGTERM"); } catch {}
+  try { pendingProcess?.kill("SIGTERM"); } catch {}
+  pendingProcess = null;
   cloudflared = null;
   clearPublicLink();
 }
@@ -353,30 +374,48 @@ export async function startTunnel(port, logger, onUrl) {
   if (stopped) stopped = false;
   if (currentUrl) return currentUrl;
   if (starting) return null;
-  starting = true;
   lastArgs = { port: Number(port), logger, onUrl };
-  const log = logOf(logger);
   startHealthWatch();
+  if (!markRecreate()) {
+    logOf(logger)('[PUBLIC-LINK] تأجيل محاولة النفق مؤقتاً لتجنّب تجاوز حد المحاولات');
+    scheduleRetry(Number(port), logger, onUrl, RETRY_MS);
+    return null;
+  }
+  starting = true;
+  const generation = lifecycle;
+  const log = logOf(logger);
   try {
     log(`[PUBLIC-LINK] إنشاء رابط HTTPS تلقائياً عبر ${PROVIDER}...`);
-    const result = await spawnCloudflared(Number(port), log);
+    const result = await spawnCloudflared(Number(port), log, generation);
+    if (stopped || lifecycle !== generation) {
+      try { result?.proc?.kill("SIGTERM"); } catch {}
+      return null;
+    }
     if (!result) {
+      consecutiveStartFailures += 1;
       clearPublicLink();
       notifyFailure("unavailable", logger);
-      scheduleRetry(Number(port), logger, onUrl);
+      scheduleRetry(Number(port), logger, onUrl, retryDelay());
+      return null;
+    }
+    if (result.proc.exitCode !== null || result.proc.signalCode !== null) {
+      consecutiveStartFailures += 1;
+      scheduleRetry(Number(port), logger, onUrl, retryDelay());
       return null;
     }
     attachProcess(result.proc, Number(port), logger, onUrl);
     return publishVerified(result.url, result.proc, logger, onUrl);
   } catch (error) {
+    if (stopped || lifecycle !== generation) return null;
+    consecutiveStartFailures += 1;
     clearPublicLink();
     log(`[PUBLIC-LINK] فشل الإنشاء: ${error?.message || error}`);
     notifyFailure("unavailable", logger);
-    scheduleRetry(Number(port), logger, onUrl);
+    scheduleRetry(Number(port), logger, onUrl, retryDelay());
     return null;
   } finally {
-    starting = false;
+    if (lifecycle === generation) starting = false;
   }
 }
 
-export const _test = Object.freeze({ validProviderUrl, probeTunnel });
+export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay });
