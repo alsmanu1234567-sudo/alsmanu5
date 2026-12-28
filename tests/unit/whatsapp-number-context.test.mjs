@@ -73,3 +73,13 @@ test('automatic number selection is disabled when another number has competing s
  h.b.ws.readyState=1;h.sessions.set(`sess_101_+${phoneB}`,sock(phoneB));
  assert.equal(h.resolver.autoSelectionSafe('101'),false);
 });
+
+test('single-account verification refuses unknown, hidden, unregistered, and connecting owner sockets',()=>{
+ const h=setup();assert.equal(h.resolver.singleAccountVerified('101'),true);
+ const unknown={user:{id:'opaque@lid'},ws:{readyState:1},sendMessage(){}};
+ h.sessions.set('101_unknown',unknown);assert.equal(h.resolver.singleAccountVerified('101'),false);
+ h.sessions.set('101_unknown',sock('249100000099'));assert.equal(h.resolver.singleAccountVerified('101'),false);
+ h.sessions.set('101_unknown',{...sock('249100000099'),ws:{readyState:0}});assert.equal(h.resolver.singleAccountVerified('101'),false);
+ h.sessions.set('101_unknown',{...sock('249100000099'),ws:{readyState:3}});assert.equal(h.resolver.singleAccountVerified('101'),true);
+ h.sessions.delete('101_unknown');h.data.get('101')[1].hiddenFromNumberUi=true;assert.equal(h.resolver.singleAccountVerified('101'),false);
+});

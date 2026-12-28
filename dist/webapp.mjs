@@ -134,13 +134,49 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     }
     return chatNumberResolver.resolve(String(uid),sourceNumberId,{requireConnected});
   };
+  // Live group memberships are bound to the actual socket, not a phone-shaped JID.
+  const groupMemberships=new Map();
+  const groupMembershipKey=(uid,numberId)=>JSON.stringify([String(uid),String(numberId)]);
+  const rememberGroups=(uid,context,groups)=>{
+    if(groupMemberships.size>100)groupMemberships.clear();
+    const list=Object.values(groups||{}).map(g=>({id:String(g?.id||''),subject:String(g?.subject||'').slice(0,200)})).filter(g=>g.id.endsWith('@g.us'));
+    groupMemberships.set(groupMembershipKey(uid,context.numberId),{socket:context.socket,until:Date.now()+60000,metadataUntil:Date.now()+30000,groups:list,ids:new Set(list.map(g=>g.id))});
+  };
   const chatGroupSocket=async(uid,jid,sourceNumberId)=>{
     const context=chatContext(uid,sourceNumberId,true);
-    const selected=await webResolveGroupSocket(uid,jid,context.phone);
-    if(selected.sock!==context.socket || chatContext(uid,context.numberId,true).socket!==context.socket)
-      throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    let valid=false;
+    try{const selected=await webResolveGroupSocket(uid,jid,context.phone);valid=selected.sock===context.socket}catch{}
+    if(!valid){
+      let membership=groupMemberships.get(groupMembershipKey(uid,context.numberId));
+      if((!membership||membership.socket!==context.socket||membership.until<Date.now())&&typeof context.socket.groupFetchAllParticipating==='function'){
+        const groups=await context.socket.groupFetchAllParticipating();
+        if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+        rememberGroups(uid,context,groups);membership=groupMemberships.get(groupMembershipKey(uid,context.numberId));
+      }
+      valid=!!membership&&membership.socket===context.socket&&membership.until>=Date.now()&&membership.ids.has(jid);
+    }
+    if(!valid || chatContext(uid,context.numberId,true).socket!==context.socket)
+      throw Error('المجموعة غير مؤكدة لهذا الرقم أو أن الاتصال تغيّر');
     return context;
   };
+  const singleStreamSafe=(req,uid,sourceNumberId)=>{
+    if(req.query?.singleAccount!=='1')return true;
+    try{if(chatNumberResolver?.singleAccountVerified?.(uid)!==true)return false;const rows=chatNumberResolver.list(uid).filter(n=>n.connected===true);return rows.length===1&&rows[0].id===sourceNumberId}catch{return false;}
+  };
+  // Opt-in fence used by the single-account WebAPK. Legacy clients remain
+  // explicitly scoped as before; this UI additionally refuses every chat
+  // request if another connection is present or cannot be verified.
+  app.use((req,res,next)=>{
+    if(req.method==='OPTIONS'||req.query?.singleAccount!=='1'||!/^\/api\/wa\/(?:chat|chats)(?:\/|$)/.test(req.path)||req.path==='/api/wa/chat/numbers')return next();
+    try{
+      const uid=authUid(req);if(!uid)return res.status(401).json({error:'غير مصرح'});
+      if(chatNumberResolver?.singleAccountVerified?.(uid)!==true)throw Error('تعذر التحقق من جميع جلسات واتساب');
+      const connected=chatNumberResolver.list(uid).filter(n=>n.connected===true);
+      if(connected.length!==1)throw Error(connected.length?'يوجد أكثر من رقم واتساب متصل؛ توقف العرض':'لا يوجد رقم واتساب متصل');
+      const requested=String(req.query?.sourceNumberId||'');if(requested&&requested!==connected[0].id)throw Error('تغيّر رقم واتساب؛ توقف العرض');
+      return next();
+    }catch(error){return res.status(409).json({error:error.message,code:'SINGLE_ACCOUNT_BLOCKED'});}
+  });
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -1262,6 +1298,52 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     .slice(-limit)
     .map(liveEncode);
 
+  // Bounded local-device sync from the in-memory log, scoped to one verified
+  // live number. Does not claim messages that expired or were never logged.
+  app.get("/api/wa/chat/local-sync",guard(async(uid,req)=>{
+    if(chatNumberResolver.singleAccountVerified?.(uid)!==true)throw Error('تعذر التحقق من جميع جلسات واتساب');
+    const connected=chatNumberResolver.list(uid).filter(r=>r.connected);if(connected.length!==1)throw Error('يجب اتصال رقم واحد فقط');
+    const context=chatContext(uid,req.query?.sourceNumberId,true);if(context.numberId!==connected[0].id)throw Error('تغيّر الرقم المتصل');
+    const scope={sourceNumberId:context.numberId},log=CL(),chats=log.listChats(uid,scope).filter(c=>isChatJid(c.jid));
+    const offset=Math.max(0,Math.min(10000,Number.parseInt(req.query?.offset,10)||0)),page=chats.slice(offset,offset+4);
+    const batches=page.map(c=>({jid:c.jid,messages:log.listMessages(uid,c.jid,log.CHAT_LOG_LIMITS?.perChat||60,scope).map(m=>{
+      if(m.viewOnce||m.type==='viewOnce'||m.type==='view-once')return {id:m.id,viewOnce:true};
+      if(m.revoked)return {id:m.id,revoked:true};
+      const {thumb,raw,...safe}=m;return safe;
+    })}));
+    if(chatNumberResolver.singleAccountVerified?.(uid)!==true||chatNumberResolver.list(uid).filter(r=>r.connected).length!==1||chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('تغيّر اتصال واتساب أثناء المزامنة');
+    return {ok:true,sourceNumberId:context.numberId,batches,nextOffset:offset+page.length<chats.length?offset+page.length:null};
+  }));
+
+  // The conversation list is fetched from the one verified connected socket,
+  // never from the shared legacy overview of all numbers.
+  app.get("/api/wa/chat/groups-list", guard(async (uid, req) => {
+    if(chatNumberResolver.singleAccountVerified?.(uid)!==true)throw Error('تعذر التحقق من جميع جلسات واتساب');
+    const connected=chatNumberResolver.list(uid).filter(row=>row.connected);
+    if(connected.length!==1)throw Error(connected.length?'يوجد أكثر من رقم متصل':'لا يوجد رقم متصل');
+    const context=chatContext(uid,req.query?.sourceNumberId,true);
+    if(context.numberId!==connected[0].id)throw Error('تغيّر رقم واتساب');
+    if(typeof context.socket.groupFetchAllParticipating!=='function')throw Error('تعذر جلب مجموعات الرقم من واتساب');
+    const cached=groupMemberships.get(groupMembershipKey(uid,context.numberId));
+    const useCache=req.query?.refresh!=='1'&&cached?.socket===context.socket&&cached.metadataUntil>Date.now();
+    const groups=useCache?cached.groups:await context.socket.groupFetchAllParticipating();
+    if(chatNumberResolver.singleAccountVerified?.(uid)!==true || chatNumberResolver.list(uid).filter(r=>r.connected).length!==1 || chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('تغيّر اتصال واتساب أثناء التحميل');
+    if(!useCache)rememberGroups(uid,context,groups);
+    const log=CL(),scope={sourceNumberId:context.numberId},rows=[];
+    const canonSelf=x=>String(x||'').toLowerCase().replace(/:\d+(?=@)/,'').replace(/@c\.us$/,'@s.whatsapp.net');
+    const selfIds=new Set([context.socket.user?.id,context.socket.user?.lid,context.socket.user?.pn,context.socket.user?.phoneNumber,context.phone.replace(/^\+/,'')+'@s.whatsapp.net'].map(canonSelf).filter(x=>/^\d+@(lid|s\.whatsapp\.net)$/.test(x)));
+    for(const group of Object.values(groups||{})){
+      const jid=canonChatJid(group?.id);if(!jid.endsWith('@g.us'))continue;
+      const recent=log.listMessages(uid,jid,log.CHAT_LOG_LIMITS?.perChat||60,scope),last=recent[recent.length-1]||null;
+      const observed=recent.filter(m=>m?.id).map(m=>({id:String(m.id),fromMe:!!m.fromMe,silent:!!m.silent,mentioned:!m.fromMe&&(m.mentions||[]).some(id=>selfIds.has(canonSelf(id)))}));
+      rows.push({jid,name:String(group.subject||'مجموعة').slice(0,200),lastTs:Number(last?.ts)||0,observed,
+        preview:last?.revoked?'حُذفت هذه الرسالة':last?.viewOnce?'رسالة عرض مرة':String(last?.text||last?.type||'').slice(0,250),
+        fromMe:!!last?.fromMe});
+    }
+    rows.sort((a,b)=>b.lastTs-a.lastTs||a.name.localeCompare(b.name,'ar'));
+    return {ok:true,sourceNumberId:context.numberId,groups:rows};
+  }));
+
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
     const context=chatContext(uid,req.query?.sourceNumberId,false);
     liveAttach();
@@ -1334,7 +1416,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   // is explicitly local to the chat UI; no global active number is changed.
   app.get("/api/wa/chat/numbers",guard(async uid=>{
     if(!chatNumberResolver || typeof chatNumberResolver.list!=='function')throw Error('عزل أرقام الشات غير جاهز');
-    return {numbers:chatNumberResolver.list(uid),autoSelectionSafe:chatNumberResolver.autoSelectionSafe?.(uid)!==false};
+    return {numbers:chatNumberResolver.list(uid),autoSelectionSafe:chatNumberResolver.autoSelectionSafe?.(uid)!==false,singleAccountVerified:chatNumberResolver.singleAccountVerified?.(uid)===true};
   }));
 
   // Account card is explicitly scoped to the authenticated owner's chosen number.
@@ -1686,7 +1768,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     res.flushHeaders?.(); try{req.socket?.setNoDelay?.(true);res.write(': '+ ' '.repeat(2048)+'\n\n');res.write('data: {"type":"hello"}\n\n');}catch{}
     const sub=liveHub.subscribe(event=>{
       if (!event || !sameLiveUid(event.uid,uid) || event.sourceNumberId!==sourceNumberId || !['message','update'].includes(event.kind) || chatKind(event.jid)!=='direct') return false;
-      try { chatContext(uid,sourceNumberId,false);return true; } catch{return false;}
+      try { chatContext(uid,sourceNumberId,false);return singleStreamSafe(req,uid,sourceNumberId); } catch{return false;}
     },()=>{try{res.write('data: {"type":"changed"}\n\n')}catch{}});
     const hb=setInterval(()=>{try{res.write(': ping\n\n')}catch{}},15000);hb.unref?.();
     let closed=false;const done=()=>{if(closed)return;closed=true;clearInterval(hb);sub.unsubscribe();try{res.end()}catch{}};
@@ -1717,7 +1799,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const send = (obj, id) => {
       try { res.write((id ? "id: " + id + "\n" : "") + "data: " + JSON.stringify(obj) + "\n\n"); } catch { }
     };
-    const match = liveMatch(uid, jid, sourceNumberId);
+    const baseMatch=liveMatch(uid,jid,sourceNumberId);
+    const match=event=>singleStreamSafe(req,uid,sourceNumberId)&&baseMatch(event);
     send({ type: "hello", jid, at: Date.now(), cursor: liveHub.seq });
     // ① إعادة ما فات قبل الالتحاق (بلا فجوة)
     for (const event of liveCatch(uid, jid, sourceNumberId, cursor)) {
@@ -1759,6 +1842,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
       const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid, sourceNumberId), timeoutMs });
+      if(!singleStreamSafe(req,uid,sourceNumberId)){if(!res.headersSent)res.status(409).json({error:"تغيّر اتصال واتساب؛ توقف العرض",code:"SINGLE_ACCOUNT_BLOCKED"});return;}
       const events = out.events.filter((event) => ["message", "update", "ack", "receipt", "typing", "presence"].includes(event.kind)).map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {

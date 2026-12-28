@@ -134,7 +134,35 @@ export function createWhatsAppNumberResolver({getUserNumbers, sessions, isConnec
     }
     return true;
   }
-  return Object.freeze({resolve,list,autoSelectionSafe});
+  // A single-account UI must not infer safety from list(): list deliberately
+  // omits malformed or ambiguous entries. Inspect all owner-scoped aliases,
+  // including sockets whose identity cannot be resolved to a number.
+  function singleAccountVerified(uidValue) {
+    const uid=ownerId(uidValue),records=getUserNumbers(uid);
+    if(!Array.isArray(records)||typeof sessions.entries!=='function')return false;
+    if(!autoSelectionSafe(uid))return false;
+    const visible=list(uid),live=new Set();
+    for(const [rawKey,entry] of sessions.entries()) {
+      const key=String(rawKey),ownerKey=key.startsWith('sess_')?key.slice(5):key;
+      if(ownerKey!==uid&&!ownerKey.startsWith(uid+'_'))continue;
+      const sock=entry?.sock || entry;
+      if(entry?.cancelled===true || !sock || typeof sock.sendMessage!=='function')continue;
+      let connected;try{connected=isConnected(sock,entry)===true}catch{return false;}
+      if(!connected){
+        // An explicitly closed socket is safe to ignore; connecting/unknown
+        // state is not evidence that there is no second connected number.
+        if(sock.ws?.readyState===3 || (sock.ws?.isClosed===true))continue;
+        return false;
+      }
+      const phone=verifiedSocketPhone(sock);
+      if(!phone)return false;
+      const matches=records.filter(r=>r?.hiddenFromNumberUi!==true&&phoneDigits(r?.number)===phone);
+      if(matches.length!==1 || !visible.some(v=>v.id===matches[0].id&&v.connected))return false;
+      live.add(sock);
+    }
+    return live.size===visible.filter(n=>n.connected).length;
+  }
+  return Object.freeze({resolve,list,autoSelectionSafe,singleAccountVerified});
 }
 
 /** Strict identity of an ingress socket. The socket must be the uniquely

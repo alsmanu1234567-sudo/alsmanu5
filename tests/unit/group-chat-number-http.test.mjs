@@ -48,3 +48,28 @@ test('group profiles, group edits and member actions use the verified selected s
   assert.notEqual((await post(uid,'/api/wa/chat/group/profile',{jid:old,sourceNumberId:'num_A'})).status,200);
  } finally{for(const sock of [a,b]){delete sock.groupMetadata;delete sock.updateSubject;delete sock.groupParticipantsUpdate;delete sock.fetchStatus;}}
 });
+
+test('single-account group list is scoped, and refuses multiple, unknown or changing sockets',async()=>{
+ const headers={'x-webapp-token':tokenForUser(uid)},url=base+'/api/wa/chat/groups-list?sourceNumberId=num_A';
+ a.groupFetchAllParticipating=async()=>({[group]:{id:group,subject:'A only'}});const original=b.ws;b.ws={readyState:3};
+ try{
+  let r=await fetch(url,{headers});assert.equal(r.status,200);let data=await r.json();assert.deepEqual(data.groups.map(x=>x.name),['A only']);assert.equal(data.groups[0].preview,'hello A');
+  b.ws=original;r=await fetch(url,{headers});assert.notEqual(r.status,200);
+  b.ws={readyState:3};sessions.set(uid+'_unknown',{user:{id:'opaque@lid'},ws:{isOpen:true},sendMessage(){}});r=await fetch(url,{headers});assert.notEqual(r.status,200);sessions.delete(uid+'_unknown');
+  a.groupFetchAllParticipating=async()=>{b.ws=original;return {[group]:{id:group,subject:'A only'}}};r=await fetch(url+'&refresh=1',{headers});assert.notEqual(r.status,200);
+ }finally{b.ws=original;sessions.delete(uid+'_unknown');delete a.groupFetchAllParticipating}
+});
+
+test('opt-in single-account fence blocks scoped reads when a second number connects',async()=>{
+ const headers={'x-webapp-token':tokenForUser(uid)},url=base+'/api/wa/chat/messages?singleAccount=1&jid='+encodeURIComponent(group)+'&sourceNumberId=num_A';
+ const prior=b.ws;b.ws={readyState:3};try{assert.equal((await fetch(url,{headers})).status,200);b.ws=prior;const response=await fetch(url,{headers});assert.equal(response.status,409);assert.equal((await response.json()).code,'SINGLE_ACCOUNT_BLOCKED');}finally{b.ws=prior}
+});
+
+test('foreground local sync returns only the selected number and strips view-once content',async()=>{
+ const prior=b.ws;b.ws={readyState:3};
+ try{
+  CL.recordMessage(uid,group,{key:{id:'ONLY_ONCE',remoteJid:group,fromMe:false,participant:'249199999999@s.whatsapp.net'},message:{viewOnceMessage:{message:{imageMessage:{caption:'secret view once',mimetype:'image/jpeg',viewOnce:true}}}},messageTimestamp:Math.floor(Date.now()/1000)},{sourceNumberId:'num_A'});
+  const r=await fetch(base+'/api/wa/chat/local-sync?singleAccount=1&sourceNumberId=num_A&offset=0',{headers:{'x-webapp-token':tokenForUser(uid)}});assert.equal(r.status,200);const data=await r.json(),batch=data.batches.find(x=>x.jid===group);
+  assert.ok(batch.messages.some(m=>m.text==='hello A'));assert.equal(batch.messages.some(m=>m.id==='MEDIA_ID'),false);const once=batch.messages.find(m=>m.id==='ONLY_ONCE');assert.deepEqual(once,{id:'ONLY_ONCE',viewOnce:true});assert.doesNotMatch(JSON.stringify(data),/secret view once|"thumb"|"raw"/);
+ }finally{b.ws=prior;}
+});
