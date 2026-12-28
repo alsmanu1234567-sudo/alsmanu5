@@ -1483,8 +1483,8 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const resolveSocket=async()=>{
       const current=chatContext(uid,sourceNumberId,true);
       if(chatKind(jid)==='group') {
-        const selected=await webResolveGroupSocket(uid,jid,current.phone);
-        if(selected.sock!==current.socket || chatContext(uid,sourceNumberId,true).socket!==current.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+        const selected=await chatGroupSocket(uid,jid,sourceNumberId);
+        if(selected.socket!==current.socket || chatContext(uid,sourceNumberId,true).socket!==current.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
       }
       return current.socket;
     };
