@@ -131,7 +131,7 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
   const switchButton=el('account-switch');
   if(window.MultiServers){
    switchButton.onclick=()=>window.MultiServers.open({message:'اختر الحساب الذي تريد فتحه، ثم أدخل كلمة مروره.'});
-   window.MultiServers.list().then(rows=>{if(!alive())return;const host=el('account-servers');host.textContent='';if(!rows.length){host.textContent='لا توجد سيرفرات منشورة بعد؛ حدّث البوت وشغّله على كل سيرفر.';return}for(const row of rows){const line=document.createElement('div');line.textContent=row.name+(row.id===window.MultiServers.selected?' — الحساب الحالي':'')+(row.available?' — متاح':' — غير متاح');host.appendChild(line)}}).catch(()=>{if(alive())el('account-servers').textContent='تعذر تحميل قائمة السيرفرات.'});
+   window.MultiServers.list().then(rows=>{if(!alive())return;const host=el('account-servers');host.textContent='';if(!rows.length){host.textContent='لا توجد سيرفرات منشورة بعد؛ حدّث البوت وشغّله على كل سيرفر.';return}for(const row of rows){const line=document.createElement('div');line.textContent=row.name+(row.id===window.MultiServers.selected?' — الحساب الحالي':'')+(row.available?' — عنوان منشور، الاتصال غير مفحوص':' — العنوان غير متاح');host.appendChild(line)}}).catch(()=>{if(alive())el('account-servers').textContent='تعذر تحميل قائمة السيرفرات.'});
   }else{switchButton.disabled=true;el('account-servers').textContent='للتبديل بين السيرفرات افتح موقع Pages.';}
   try{const info=await accountApi();if(!alive())return;el('account-name').value=info.name||'';status('اسم المستخدم الحالي: '+(info.name||'غير محدد'));}catch(e){status(e.message+' — قد تحتاج لتحديث البوت وإعادة تشغيله.');}
   if(!alive())return;
