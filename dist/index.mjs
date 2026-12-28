@@ -300167,10 +300167,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 });
                 const _sent = _burst.sent, _failed = _burst.failed, _ms = _burst.ms;
                 logger.info({ jid, name: _hit.name, count: _count, sent: _sent, failed: _failed, ms: _ms, error: _burst.firstError?.message }, "[SP-NAMED] burst finished");
-                await activeSock.sendMessage(jid, {
-                  text: `✅ «${_hit.name}» × ${_count} — أُرسل ${_sent} خلال ${(_ms / 1000).toFixed(2)} ث` +
-                    (_failed ? `\n⚠️ فشلت ${_failed}: ${String(_burst.firstError?.message || 'تعذّر إرسال الرد').slice(0,200)}` : "")
-                });
+
               } catch (_spError) {
                 logger.warn({err: String(_spError?.message || _spError)}, "[SP-NAMED] failed");
                 try { await activeSock.sendMessage(jid, {text: `⚠️ تعذّر تكرار الرد: ${String(_spError?.message || _spError).slice(0,200)}`}); } catch {}
@@ -300192,14 +300189,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             const _burst = await _fastBurst({ sock: activeSock, jid, text: spText, count: spCount, concurrency: _spCfg.concurrency, maxAttempts: _spCfg.maxAttempts, adaptive: _spCfg.adaptive, pacingMs: _spCfg.pacingMs });
             const sent = _burst.sent, failed = _burst.failed, ms = _burst.ms;
             logger.info({ jid, spCount, sent, failed, ms }, "[SP-FAST] burst finished");
-            // تقرير سريع للمستخدم بعد انتهاء الدفعات
-            try {
-              await activeSock.sendMessage(jid, {
-                text: `\u2705 \u0623\u0631\u0633\u0644\u062A ${sent}/${spCount} \u2014 \u062e\u0644\u0627\u0644 ${(ms / 1000).toFixed(2)} \u062b` +
-                  (_spSpeedPct !== 100 ? `\n\u26A1 \u0627\u0644\u0633\u0631\u0639\u0629: ${_spSpeedPct}%` : "") +
-                  (failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${failed} \u0631\u0633\u0627\u0644\u0629` : "")
-              });
-            } catch {}
+
           }
           return; // [DISPATCH-FIX]
         }
