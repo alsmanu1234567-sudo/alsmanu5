@@ -29,16 +29,16 @@ test("recordMessage يبثّ الحدث فوراً بلا raw", () => {
   assert.ok(got[0].entry.time);
 });
 
-test("الرسالة الصادرة تبدأ بحالة «أُرسلت» (ack=1)", () => {
+test("الرسالة بلا إيصال تبدأ قيد الإرسال (ack=0)", () => {
   const list = listMessages(UID, JID);
-  assert.equal(list[0].ack, 1);
+  assert.equal(list[0].ack, 0);
 });
 
 test("setAck يرفع الحالة ويبثّ حدث ack", () => {
   const acks = [];
   const on = (p) => acks.push(p);
   chatEvents.on("ack", on);
-  assert.equal(setAck(UID, JID, "A1", 3), true);
+  assert.equal(setAck(UID, JID, "A1", 4), true);
   chatEvents.off("ack", on);
   assert.equal(acks.length, 1);
   assert.equal(acks[0].ack, 3);
@@ -51,7 +51,7 @@ test("setAck لا يُنزل الحالة للأسفل (لا وميض)", () => {
 });
 
 test("حالة واتساب الأصلية تُحفظ عند التسجيل", () => {
-  recordMessage(UID, JID, msg("A2", "وصلت", true, 2));
+  recordMessage(UID, JID, msg("A2", "وصلت", true, 3));
   const e = listMessages(UID, JID).find((x) => x.id === "A2");
   assert.equal(e.ack, 2);
 });

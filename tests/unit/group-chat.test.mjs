@@ -56,7 +56,7 @@ test('ack واختيار السوكت يعملان لسجل المجموعة', (
   chatLog.recordMessage(UID, JID, rawMsg('out-1', { conversation: 'إلى المجموعة' }, { fromMe: true, status: 1 }), { sock, groupName: 'مجموعة الاختبار' });
   assert.equal(chatLog.groupInfo(UID, JID).name, 'مجموعة الاختبار');
   assert.equal(chatLog.sockFor(UID, JID, '249111'), sock);
-  assert.equal(chatLog.setAck(UID, JID, 'out-1', 3), true);
+  assert.equal(chatLog.setAck(UID, JID, 'out-1', 4), true);
   assert.equal(chatLog.listMessages(UID, JID, 10)[0].ack, 3);
 });
 

@@ -1,3 +1,4 @@
+import {noteGroupMembership as _noteGroupMembership} from "../services/group-membership-events.mjs";
 import {rememberContactNames as _rememberChatContactNames,rememberGroupMessageName as _rememberChatGroupName,bindGroupNameScope as _bindChatNameScope,persistGroupNameScope as _persistChatNameScope,hasBoundGroupNameScope as _hasChatNameScope} from '../services/group-member-names.mjs';
 import {createReactionGroupProviders} from '../services/reaction-group-socket.mjs';
 import {ownedSessionDirectories,selectOwnedSessionDirectory} from '../services/owned-session-directories.mjs';
@@ -297244,6 +297245,8 @@ function registerMessageHandler(sock, userId) {
         }
       });
     } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[ACK] تعذّر تثبيت مستمع حالة الرسائل"); } catch {} }
+    // Track only self membership events for this verified socket; missing lists are not proof of a kick.
+    try { on("group-participants.update", (event) => { const sourceNumberId=_chatNumberIdForSocket(userId,sock);if(sourceNumberId)_noteGroupMembership({uid:String(userId),sourceNumberId,socket:sock,event}); }); } catch {}
     // [RECEIPTS v8.57.0] إيصال لكل عضو (وصل/قرأ/شغّل) على نفس السوكت.
     // attachReceipts محمي بـWeakSet فلا يتكرر المستمع عند إعادة الربط.
     try { _receiptsMod.attachReceipts(sock, String(userId), {getSourceNumberId:()=>_chatNumberIdForSocket(userId,sock)}); } catch { }

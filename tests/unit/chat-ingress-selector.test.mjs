@@ -16,6 +16,6 @@ test('production receipt listeners drop unresolved identity instead of writing a
  const nums=[{id:'num_A',number:'+'+A},{id:'num_B',number:'+'+B}],select=createIngressNumberSelector({getUserNumbers:()=>nums,sessions});
  receipts.attachReceipts(a,uid,{getSourceNumberId:()=>select(uid,a)});receipts.attachReceipts(b,uid,{getSourceNumberId:()=>select(uid,b)});
  const update=status=>[{key:{id:'same',remoteJid:jid},update:{status}}];a.ev.emit('messages.update',update(3));b.ev.emit('messages.update',update(2));
- assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_A'}).ack,3);assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_B'}).ack,2);
- b.ws.readyState=3;b.ev.emit('messages.update',update(4));assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_B'}).ack,2);assert.equal(receipts.receiptFor(uid,jid,'same'),null);
+ assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_A'}).ack,2);assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_B'}).ack,1);
+ b.ws.readyState=3;b.ev.emit('messages.update',update(4));assert.equal(receipts.receiptFor(uid,jid,'same',{sourceNumberId:'num_B'}).ack,1);assert.equal(receipts.receiptFor(uid,jid,'same'),null);
 });

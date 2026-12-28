@@ -23,8 +23,8 @@ test.beforeEach(() => { Receipts._resetReceiptsForTest(); delete globalThis.__CH
 
 test('الحالة المجمّعة تتقدّم ولا تنزل أبداً', () => {
   const seen = withChatEvents();
-  assert.equal(Receipts.noteStatus({ uid: UID, jid: JID, id: 'A1', status: 2 }).label, 'delivered');
-  assert.equal(Receipts.noteStatus({ uid: UID, jid: JID, id: 'A1', status: 3 }).label, 'read');
+  assert.equal(Receipts.noteStatus({ uid: UID, jid: JID, id: 'A1', status: 3 }).label, 'delivered');
+  assert.equal(Receipts.noteStatus({ uid: UID, jid: JID, id: 'A1', status: 4 }).label, 'read');
   // إشعار متأخر بحالة أقدم يجب ألا يُنزل «قُرئت» إلى «وصلت»
   assert.equal(Receipts.noteStatus({ uid: UID, jid: JID, id: 'A1', status: 2 }).ack, 3);
   assert.equal(Receipts.receiptFor(UID, JID, 'A1').ack, 3);
@@ -38,25 +38,25 @@ test('إيصالات الأعضاء تُجمع: وصل وقرأ وشغّل لك�
   let state = Receipts.receiptFor(UID, JID, 'G1');
   assert.equal(state.delivered, 1);
   assert.equal(state.read, 0);
-  assert.equal(state.ack, 2);
+  assert.equal(state.ack, 0, 'إيصال عضو واحد لا يعني تسليم المجموعة كلها');
 
   Receipts.noteReceipt({ uid: UID, jid: JID, id: 'G1', receipt: { userJid: '222@s.whatsapp.net', readTimestamp: Date.now() } });
   state = Receipts.receiptFor(UID, JID, 'G1');
   assert.equal(state.delivered, 2);
   assert.equal(state.read, 1, 'قرأه عضو واحد فقط — وهذا ما تعرضه الواجهة');
-  assert.equal(state.label, 'read');
+  assert.equal(state.label, 'pending');
 
   Receipts.noteReceipt({ uid: UID, jid: JID, id: 'G1', receipt: { userJid: '222@s.whatsapp.net', playedTimestamp: Date.now() } });
   state = Receipts.receiptFor(UID, JID, 'G1');
   assert.equal(state.played, 1);
-  assert.equal(state.label, 'played');
+  assert.equal(state.label, 'pending');
   // نفس العضو لا يُحسب مرتين
   assert.equal(state.delivered, 2);
 });
 
 test('snapshot يُرجع إيصالات الرسائل المطلوبة فقط', () => {
   withChatEvents();
-  Receipts.noteStatus({ uid: UID, jid: JID, id: 'X', status: 3 });
+  Receipts.noteStatus({ uid: UID, jid: JID, id: 'X', status: 4 });
   const out = Receipts.snapshot(UID, JID, ['X', 'missing']);
   assert.deepEqual(Object.keys(out), ['X']);
   assert.equal(out.X.label, 'read');
@@ -70,7 +70,7 @@ test('attachReceipts يوصّل المستمعين مرة واحدة ويستق�
   ev.emit('messages.update', [{ key: { id: 'S1', remoteJid: JID }, update: { status: 2 } }]);
   ev.emit('message-receipt.update', [{ key: { id: 'S1', remoteJid: JID }, receipt: { userJid: '333@s.whatsapp.net', readTimestamp: 1 } }]);
   const state = Receipts.receiptFor(UID, JID, 'S1');
-  assert.equal(state.ack, 3);
+  assert.equal(state.ack, 1);
   assert.equal(state.read, 1);
   const stats = Receipts.stats_();
   assert.equal(stats.statusUpdates, 1);
@@ -117,4 +117,16 @@ test('الواجهة: طابع هاكر + علامات صح من الإيصال�
   // البطاقة تُفتح بالاسم وبالضغط المطوّل
   assert.match(ui, /data-member=/);
   assert.match(ui, /longPress/);
+});
+
+// Values are checked against the installed Baileys WebMessageInfo.Status enum.
+test('direct status 2=sent, 3=delivered, 4=read; reject evidence-free receipts',()=>{
+  const jid='123456@s.whatsapp.net';
+  assert.equal(Receipts.noteStatus({uid:UID,jid,id:'direct',status:1}).ack,0);
+  assert.equal(Receipts.noteStatus({uid:UID,jid,id:'direct',status:2}).ack,1);
+  assert.equal(Receipts.noteReceipt({uid:UID,jid,id:'direct',receipt:{userJid:jid}}),null);
+  assert.equal(Receipts.receiptFor(UID,jid,'direct').ack,1);
+  assert.equal(Receipts.noteStatus({uid:UID,jid,id:'direct',status:3}).ack,2);
+  assert.equal(Receipts.noteStatus({uid:UID,jid,id:'direct',status:4}).ack,3);
+  assert.equal(Receipts.receiptFor(UID,jid,'direct').ackVersion,2);
 });

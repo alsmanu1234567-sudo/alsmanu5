@@ -1,8 +1,9 @@
+import {publicAckFromWhatsApp} from "./wa-status.mjs";
 // dist/lib/receipts.mjs — [RECEIPTS v8.57.0] علامات صح حقيقية
 // ═══════════════════════════════════════════════════════════════════════════════
 // المشكلة: الواجهة كانت تعرض ✓/✓✓ من قيمة `ack` الابتدائية فقط (1 = أُرسلت)
 // فلا تتغيّر أبداً ⇒ علامات «مزيّفة». والمصدر الحقيقي لحالتين لم يكن مسموعاً أصلاً:
-//   • messages.update        ⇒ الحالة المجمّعة (1 أُرسلت، 2 وصلت، 3 قُرئت، 4 شُغّلت)
+//   • messages.update        ⇒ حالة واتساب الأصلية (1 انتظار، 2 خادم، 3 وصلت، 4 قُرئت، 5 شُغّلت)
 //   • message-receipt.update ⇒ إيصال لكل عضو (groups) ⇒ وصل/قرأ/شغّل
 // هذا الملف يسمع الاثنين ويحتفظ بإيصالات كل رسالة (بحدود صريحة)، ثم يبثّ
 // التحديث على chatEvents نفسها التي يستهلكها الويب آب ⇒ العلامة تتغيّر لحظياً
@@ -51,7 +52,7 @@ const ACK_LABEL = { 0: "pending", 1: "sent", 2: "delivered", 3: "read", 4: "play
 function publicEntry(entry) {
   const ack = Number(entry.ack) || 0;
   return {
-    ack,
+    ack, ackVersion: 2,
     label: ACK_LABEL[ack] || (ack > 4 ? "read" : "pending"),
     delivered: entry.delivered.size,
     read: entry.read.size,
@@ -74,8 +75,8 @@ function emit(uid, jid, id, entry, sourceNumberId = null) {
 
 /** الحالة المجمّعة من messages.update. لا تُنزل الحالة للأسفل أبداً. */
 export function noteStatus({ uid, jid, id, status, sourceNumberId = null } = {}) {
-  const n = Number(status);
-  if (!uid || !jid || !id || !Number.isFinite(n)) return null;
+  if (!uid || !jid || !id || typeof status!=="number" || !Number.isInteger(status) || status<1 || status>5) return null;
+  const n = publicAckFromWhatsApp(status);
   const entry = entryFor(k(uid, jid, id, sourceNumberId));
   stats.statusUpdates += 1;
   if (n >= entry.ack) entry.ack = n;
@@ -87,7 +88,7 @@ export function noteStatus({ uid, jid, id, status, sourceNumberId = null } = {})
 
 /**
  * إيصال عضو واحد. الشكل من Baileys: { userJid, receiptTimestamp, readTimestamp, playedTimestamp }
- * الوصول يُستنتج من وجود الإيصال، والقراءة من readTimestamp، والتشغيل من playedTimestamp.
+ * الوصول يتطلب توقيت إيصال فعلياً؛ وإيصال عضو لا يثبت وصول المجموعة كلها.
  */
 export function noteReceipt({ uid, jid, id, receipt, sourceNumberId = null } = {}) {
   if (!uid || !jid || !id || !receipt || typeof receipt !== "object") return null;
@@ -96,11 +97,14 @@ export function noteReceipt({ uid, jid, id, receipt, sourceNumberId = null } = {
   const entry = entryFor(k(uid, jid, id, sourceNumberId));
   stats.receipts += 1;
   const participant = String(receipt.userJid || receipt.participant || jid);
+  const delivered=Number(receipt.receiptTimestamp)>0 || Number(receipt.readTimestamp)>0 || Number(receipt.playedTimestamp)>0 || receipt.read===true || receipt.played===true;
+  if (!delivered) return null;
   entry.delivered.add(participant);
   let next = 2;
   if (Number(receipt.readTimestamp) > 0 || receipt.read === true) { entry.read.add(participant); next = 3; }
   if (Number(receipt.playedTimestamp) > 0 || receipt.played === true) { entry.played.add(participant); next = Math.max(next, 4); }
-  if (next > entry.ack) entry.ack = next;
+  // Group per-member receipts are not proof that all members received/read it.
+  if (!String(jid).endsWith("@g.us") && next > entry.ack) entry.ack = next;
   entry.updatedAt = Date.now();
   const out = publicEntry(entry);
   emit(uid, jid, id, entry, sourceNumberId);

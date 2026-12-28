@@ -1,0 +1,23 @@
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+const {pathToFileURL}=require('node:url'),{chromium}=require('/opt/playwright/node_modules/playwright');
+(async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'wa-receipts-'));process.env.BOT_EXTERNAL_DEPS_DIR=root;process.env.BOT_DATA_DIR=path.join(root,'data');process.env.BOT_BASE_DIR=root;process.env.DEVELOPER_ID='101';fs.mkdirSync(process.env.BOT_DATA_DIR,{recursive:true});
+ const bot=path.resolve(__dirname,'../..'),pages='/home/user/alsmanu-groups-web',uid='101',phone='249100000001',jid='249199999999@s.whatsapp.net';const load=p=>import(pathToFileURL(path.join(bot,p)).href);
+ const [{createWhatsAppNumberResolver},{registerWebApp},CL,auth]=await Promise.all([load('services/whatsapp-number-context.mjs'),load('dist/webapp.mjs'),load('dist/lib/chat-log.mjs'),load('dist/webapp-auth.mjs')]);
+ const express=require(path.join(bot,'node_modules/express'));const sock={user:{id:phone+'@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async()=>({key:{id:'sent'}}),groupFetchAllParticipating:async()=>({}),presenceSubscribe:async()=>{}};
+ const sessions=new Map([[uid,sock],[uid+'_+'+phone,sock]]),resolver=createWhatsAppNumberResolver({getUserNumbers:id=>id===uid?[{id:'one',number:'+'+phone}]:[],sessions});globalThis.__CHATLOG__=CL;
+ const app=express();app.get('/api/fw/overview',(_q,r)=>r.json({numbers:['+'+phone],rules:[],groups:[],channels:[],waConnected:true}));registerWebApp(app,{chatNumberResolver:resolver});app.use(express.static(pages));
+ const server=await new Promise(r=>{const s=app.listen(0,'127.0.0.1',()=>r(s))}),browser=await chromium.launch({headless:true,executablePath:'/opt/playwright/browsers/chromium-1247/chrome-linux64/chrome',args:['--no-sandbox']});
+ try{
+  const token=auth.tokenForUser(uid);CL._resetChatLog();CL.recordMessage(uid,jid,{key:{id:'M1',remoteJid:jid,fromMe:true},status:2,message:{conversation:'اختبار حالة'},messageTimestamp:Math.floor(Date.now()/1000)},{sourceNumberId:'one'});
+  const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript(t=>{sessionStorage.setItem('fw_token',t);window.BOT_API_URL=x=>x;window.MULTI_SERVER_ACTIVE=true;localStorage.setItem('bot_chat_design_v1','modern')},token);
+  await page.route('**/bridge-multi.js*',r=>r.fulfill({contentType:'application/javascript',body:''}));await page.route('**/bridge.js*',r=>r.fulfill({contentType:'application/javascript',body:''}));for(const name of ['nav-shell.js','chats-web.js','group-chat-web.js','settings-web.js','nav-shell.css','chat-design.css','theme.css'])await page.route('**/'+name+'*',r=>r.fulfill({contentType:name.endsWith('.css')?'text/css':'application/javascript',body:fs.readFileSync(path.join(pages,name))}));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html?section=groups');await page.waitForFunction(()=>!!window.SingleAccountContext?.snapshot());
+  await page.evaluate(async jid=>{const a=SingleAccountContext.snapshot();await LocalChatStore.saveMessages(a,jid,[{id:'M1',fromMe:true,text:'اختبار حالة',ack:3,ts:Date.now()}]);ChatUI.open({jid,name:'اختبار',sourceNumberId:'one'})},jid);
+  await page.locator('#hck-bg').waitFor();const tick=page.locator('.hck-ticks');await tick.waitFor();await page.waitForFunction(()=>document.querySelector('.hck-ticks')?.title==='أُرسلت');assert.equal(await tick.innerText(),'✓');
+  CL.setAck(uid,jid,'M1',3,{sourceNumberId:'one'});await page.waitForFunction(()=>document.querySelector('.hck-ticks')?.title==='وصلت');assert.equal(await tick.innerText(),'✓✓');
+  CL.setAck(uid,jid,'M1',4,{sourceNumberId:'one'});await page.waitForFunction(()=>document.querySelector('.hck-ticks')?.title==='قُرئت');assert.equal(await tick.evaluate(e=>getComputedStyle(e).color),'rgb(114, 214, 255)');
+  const seen=Date.now()-3600000;CL.chatEvents.emit('presence',{uid,sourceNumberId:'one',jid,participant:jid,status:'unavailable',lastSeen:seen});await page.waitForFunction(()=>document.querySelector('#hck-sub')?.textContent.startsWith('آخر ظهور '));const old=await page.locator('#hck-sub').innerText();await page.waitForTimeout(2200);const later=await page.locator('#hck-sub').innerText();assert.ok(!later.startsWith('آخر ظهور'));assert.equal(old.replace('آخر ظهور ',''),later);
+  assert.deepEqual(errors,[]);console.log('PASS simulated WhatsApp status events, legacy ack safety, blue read tick, two-second last-seen label');
+ }finally{await browser.close();server.closeAllConnections?.();await new Promise(r=>server.close(r));delete globalThis.__CHATLOG__;fs.rmSync(root,{recursive:true,force:true})}
+})().catch(e=>{console.error(e);process.exitCode=1});

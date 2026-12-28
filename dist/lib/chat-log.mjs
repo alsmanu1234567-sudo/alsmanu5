@@ -1,3 +1,4 @@
+import {publicAckFromWhatsApp} from "./wa-status.mjs";
 import {rememberGroupMessageName,bindGroupNameScope,persistGroupNameScope} from '../../services/group-member-names.mjs';
 import { richOf } from "./chat-rich.mjs";
 import {chatTimestamp,compareChatMessages} from '../../services/chat-message-order.mjs';
@@ -458,7 +459,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
-    ack: typeof msg?.status === "number" ? msg.status : msg?.key?.fromMe ? 1 : 0,
+    ack: publicAckFromWhatsApp(msg?.status), ackVersion: 2,
     raw: msg,
   };
 }
@@ -513,7 +514,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
     // [ACK-MERGE v8.94.1] كان ACK/التحديث يمرّ كـ entryFor جديد ⇒ فقاعة فارغة
     // إضافية. الآن: رسالة موجودة ⇒ نحدّث ack فقط ولا نضيف شيئاً.
     if (existing && msg?.status !== undefined && !msg?.message) {
-      const next = Number(msg.status) || 0;
+      const next = publicAckFromWhatsApp(msg.status);
       if (next > (Number(existing.ack) || 0)) {
         existing.ack = next;
         emitEntryUpdate(uid, chatJid, existing, sourceNumberId);
@@ -521,6 +522,8 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       return true;
     }
     if (existing) {
+      const priorAck=Number(existing.ack)||0, updateAck=publicAckFromWhatsApp(msg?.status);
+      if(updateAck>priorAck){existing.ack=updateAck;existing.ackVersion=2;emitEntryUpdate(uid,chatJid,existing,sourceNumberId)}
       const oldScore = messageScore(existing.raw);
       const nextScore = messageScore(msg, msg?.message);
       const upgraded = existing.type === "unicode-suppressed" && nextScore >= 2;
@@ -531,7 +534,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       if (contentUpgrade || timestampCorrection) {
         const keepTs=timestampCorrection?incomingTimestamp:existing.ts;
         const rebuilt = contentUpgrade?entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: keepTs }):{};
-        Object.assign(existing, rebuilt, { ts: keepTs, timestampSource:timestampCorrection?'wa':existing.timestampSource, messageOrder:existing.messageOrder, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
+        Object.assign(existing, rebuilt, { ack:Math.max(priorAck,updateAck,Number(rebuilt.ack)||0),ackVersion:2,ts: keepTs, timestampSource:timestampCorrection?'wa':existing.timestampSource, messageOrder:existing.messageOrder, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
         chat.msgs.sort(compareChatMessages);
         if(sourceNumberId != null)existing.sourceNumberId=sourceNumberId;
         try {
@@ -590,10 +593,10 @@ export function setAck(uid, jid, id, ack, {sourceNumberId = null} = {}) {
     if (!chat) return false;
     const e = chat.msgs.find((x) => x.id === String(id));
     if (!e) return false;
-    const n = Number(ack) || 0;
+    const n = publicAckFromWhatsApp(ack);
     if (n <= (Number(e.ack) || 0)) return false;
     e.ack = n;
-    try { chatEvents.emit("ack", { uid: canonUid(uid), sourceNumberId, jid: chatJid, id: e.id, ack: n }); } catch {}
+    try { chatEvents.emit("ack", { uid: canonUid(uid), sourceNumberId, jid: chatJid, id: e.id, ack: n, ackVersion: 2 }); } catch {}
     return true;
   } catch { return false; }
 }
