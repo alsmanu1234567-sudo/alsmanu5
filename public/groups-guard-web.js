@@ -1302,6 +1302,33 @@
     },
   };
 
+  // Copy only the exact displayed WhatsApp pairing code, never the phone or session.
+  async function copyPairingText(text) {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text); return true;
+      }
+    } catch { /* Try the legacy clipboard path after a permission failure. */ }
+    let field;
+    try {
+      field = document.createElement('textarea');
+      field.value = text; field.setAttribute('readonly', '');
+      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(field); field.focus(); field.select();
+      return document.execCommand('copy') === true;
+    } catch { return false; }
+    finally { if (field) field.remove(); }
+  }
+  function wirePairingCopy(container, code) {
+    const button = container.querySelector('[data-pairing-code]');
+    const status = container.querySelector('[data-pairing-copy-status]');
+    if (!button || !status) return;
+    button.addEventListener('click', async () => {
+      const copied = await copyPairingText(String(code));
+      status.textContent = copied ? '✅ تم نسخ الكود' : 'تعذّر النسخ؛ اضغط مطولاً على الكود وانسخه يدوياً';
+    });
+  }
+
   const SessionUI = {
     async render(container) {
       ensureStyle();
@@ -1370,7 +1397,11 @@
       };
       const showAndroidState = (data) => {
         if (data.state === "code" && data.code) {
-          androidResult.innerHTML = `✅ كود الربط للرقم <b dir="ltr">${esc(data.phone || androidPhone.value)}</b>: <code dir="ltr" style="font-size:20px;letter-spacing:2px;padding:5px 9px;background:#0005;border-radius:8px">${esc(data.code)}</code><br><span>في الهاتف: واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف، ثم أدخل الكود.</span>`;
+          const shownCode = androidResult.querySelector('[data-pairing-code]');
+          if (!shownCode || shownCode.textContent !== String(data.code)) {
+            androidResult.innerHTML = `✅ كود الربط للرقم <b dir="ltr">${esc(data.phone || androidPhone.value)}</b>: <button type="button" data-pairing-code dir="ltr" title="اضغط لنسخ الكود" aria-label="نسخ كود الربط ${esc(data.code)}" style="font:inherit;font-size:20px;letter-spacing:2px;padding:5px 9px;background:#0005;color:inherit;border:1px solid currentColor;border-radius:8px;cursor:pointer;user-select:text;-webkit-user-select:text">${esc(data.code)}</button><br><span data-pairing-copy-status role="status" aria-live="polite">اضغط على الكود لنسخه</span><br><span>في الهاتف: واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف، ثم أدخل الكود.</span>`;
+            wirePairingCopy(androidResult, data.code);
+          }
           androidCancel.disabled = false;
           return;
         }

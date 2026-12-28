@@ -3,6 +3,33 @@
   'use strict';
   if (window.MyMsgsUI) return;
 
+  // Copy only the exact displayed WhatsApp pairing code, never the phone or session.
+  async function copyPairingText(text) {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text); return true;
+      }
+    } catch { /* Try the legacy clipboard path after a permission failure. */ }
+    let field;
+    try {
+      field = document.createElement('textarea');
+      field.value = text; field.setAttribute('readonly', '');
+      field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(field); field.focus(); field.select();
+      return document.execCommand('copy') === true;
+    } catch { return false; }
+    finally { if (field) field.remove(); }
+  }
+  function wirePairingCopy(container, code) {
+    const button = container.querySelector('[data-pairing-code]');
+    const status = container.querySelector('[data-pairing-copy-status]');
+    if (!button || !status) return;
+    button.addEventListener('click', async () => {
+      const copied = await copyPairingText(String(code));
+      status.textContent = copied ? '✅ تم نسخ الكود' : 'تعذّر النسخ؛ اضغط مطولاً على الكود وانسخه يدوياً';
+    });
+  }
+
   let data = { numbers: [] };
   let phone = '';
   let root = null;
@@ -267,7 +294,13 @@
         const poll = async (attempt = 0) => {
           try {
             const state = await api('/api/session/pair-android/status?key=' + encodeURIComponent(key));
-            if (state.state === 'code') resultEl.textContent = '🔑 رمز الربط: ' + state.code;
+            if (state.state === 'code' && state.code) {
+              const shownCode = resultEl.querySelector('[data-pairing-code]');
+              if (!shownCode || shownCode.textContent !== String(state.code)) {
+                resultEl.innerHTML = `🔑 رمز الربط: <button type="button" data-pairing-code dir="ltr" title="اضغط لنسخ الكود" aria-label="نسخ كود الربط ${esc(state.code)}" style="font:inherit;font-size:20px;letter-spacing:2px;padding:5px 9px;background:#0005;color:inherit;border:1px solid currentColor;border-radius:8px;cursor:pointer;user-select:text;-webkit-user-select:text">${esc(state.code)}</button><br><span data-pairing-copy-status role="status" aria-live="polite">اضغط على الكود لنسخه</span>`;
+                wirePairingCopy(resultEl, state.code);
+              }
+            }
             else if (state.state === 'connected') { resultEl.textContent = '✅ تم الربط بنجاح'; return; }
             else if (state.state === 'failed' || state.state === 'cancelled') { resultEl.textContent = (state.state === 'failed' ? '❌ ' : '⛔ ') + (state.error || 'انتهت جلسة الربط'); return; }
             else if (attempt === 0) resultEl.textContent = '⏳ انتظر ظهور كود واتساب…';
