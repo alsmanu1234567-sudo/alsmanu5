@@ -25,7 +25,7 @@ import { createZip } from "../services/zip-lite.mjs";
 // تعمل داخل نفس خادم البوت — لا تحتاج أي شيء خارجي
 // كل مستخدم يرى بياناته فقط عبر token خاص به
 // ═══════════════════════════════════════════════════════════════════
-import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl, pagesPasswordLogin } from "./webapp-auth.mjs";
+import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl, pagesPasswordLogin, pagesAccountDetails, pagesAccountSetName, pagesAccountChangePassword } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
 import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-JOIN v8.56.0] محرّك الانضمام + سوكت حيّ
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
@@ -2461,6 +2461,21 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if (!out.ok) throw new Error(out.error || "تعذّر جلب معاينة الدعوة");
     return { ok: true, metadata: out.metadata, skip: AutoJoinRT.engine.joinSkipReason(AutoJoinRT.engine.getAutoJoinSettings(uid), out.metadata) };
   }));
+
+  // Account management always requires an explicit owner token, even in open-webapp mode.
+  const pagesAccountGuard = (handler) => async (req,res) => {
+    res.setHeader('Cache-Control','no-store');
+    try {
+      const token=String(req.headers?.['x-webapp-token'] || '');
+      const uid=token && userForToken(token);
+      if (!uid || String(uid)!==String(ownerUid())) return res.status(401).json({ok:false,error:'يجب تسجيل الدخول بحساب المالك'});
+      const result=await handler(req);
+      return res.status(result?.ok===false ? (result.status||400) : 200).json(result);
+    } catch (error) { return res.status(400).json({ok:false,error:error?.message||'تعذر تعديل الحساب'}); }
+  };
+  app.get('/api/webapp/account', pagesAccountGuard(() => pagesAccountDetails()));
+  app.post('/api/webapp/account/name', parseJson, pagesAccountGuard(req => pagesAccountSetName(req.body?.name)));
+  app.post('/api/webapp/account/password', parseJson, pagesAccountGuard(req => pagesAccountChangePassword(req.body?.currentPassword,req.body?.newPassword)));
 
   // Password remains server-side in bol; the browser receives a revocable device credential.
   app.post('/api/webapp/password-login', parseJson, (req,res) => {

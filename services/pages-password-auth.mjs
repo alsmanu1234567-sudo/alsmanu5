@@ -23,18 +23,32 @@ export function createPagesPasswordAuth({dir, now=Date.now} = {}) {
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return false;
     return verifyHash(hash(token));
   }
-  function login(input) {
+  function checkPassword(input) {
     const n=now(); failures=failures.filter(t=>n-t < 5*60_000);
     if (failures.length>=10) return {ok:false,status:429,error:'محاولات كثيرة؛ انتظر خمس دقائق'};
     const p=password();
     if (p.length<12) return {ok:false,status:503,error:'ضع كلمة مرور قوية لا تقل عن 12 حرفاً في bol/باسوورد.txt'};
     if (typeof input !== 'string' || input.length>1024 || !equal(input,p)) { failures.push(n); return {ok:false,status:401,error:'كلمة المرور غير صحيحة'}; }
-    failures=[];
+    failures=[]; return {ok:true,password:p};
+  }
+  function login(input) {
+    const checked=checkPassword(input); if(!checked.ok)return checked;
+    const p=checked.password,n=now();
     const token=randomBytes(32).toString('hex');
     const items=read().filter(x=>x.passwordHash===hash(p)).slice(-49);
     items.push({tokenHash:hash(token), passwordHash:hash(p), createdAt:n});
     write(items);
     return {ok:true,token};
   }
-  return {login,verify,verifyHash,passwordFile};
+  function changePassword(current, next) {
+    const checked=checkPassword(current); if(!checked.ok)return checked;
+    if(typeof next!=='string'||next.length<12||next.length>1024||next.trim()!==next||/[\r\n]/.test(next))
+      return {ok:false,status:400,error:'كلمة المرور الجديدة يجب أن تكون سطراً واحداً من 12 إلى 1024 حرفاً بلا مسافات في الأطراف'};
+    const tmp=`${passwordFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try { writeFileSync(tmp,next+'\n',{mode:0o600,flag:'wx'});renameSync(tmp,passwordFile); }
+    finally { try { unlinkSync(tmp); } catch {} }
+    // Existing device tokens stop validating as soon as the password changes.
+    return {ok:true};
+  }
+  return {login,verify,verifyHash,changePassword,passwordFile};
 }

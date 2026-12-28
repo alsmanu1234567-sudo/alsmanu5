@@ -100,6 +100,7 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
  function renderHome(){
   section='home';generation++;const current=generation;
   view.innerHTML=`<div class="settings-home"><div class="settings-intro"><span class="eyebrow">مساحتك الشخصية</span><h2>⚙️ الإعدادات</h2><p>اختَر المظهر المناسب، وأدر النسخ الاحتياطية من مكان واحد.</p></div>
+   <button type="button" class="settings-link" id="settings-open-account"><span class="settings-link-icon">👤</span><span class="settings-link-copy"><strong>الحساب والسيرفرات</strong><small>اسم المستخدم، كلمة المرور والتبديل بين السيرفرات</small></span><span class="arrow" aria-hidden="true">‹</span></button>
    <section class="settings-section"><div class="section-head"><span class="section-icon">◐</span><div><h3>مظهر الموقع</h3><p>يُحفظ اختيارك على هذا الجهاز والمتصفح. في الثيم الفاتح تبقى بعض الأقسام داكنة لحماية وضوح النصوص.</p></div></div>
     <div class="theme-options">${(window.AppTheme?.list?.()||[{id:'dark',label:'الداكن',preview:['#18142e','#433659','#b8a1ff']}]).map(t=>`<button type="button" class="theme-option" data-theme-choice="${esc(t.id)}"><span class="theme-preview dynamic" style="--preview-bg:${esc(t.preview[0])};--preview-panel:${esc(t.preview[1])};--preview-accent:${esc(t.preview[2])}"></span><span class="theme-label">${esc(t.label)} <span class="theme-state"></span></span></button>`).join('')}</div>
    </section><section class="settings-section" aria-labelledby="settings-chat-design-title"><div class="section-head"><span class="section-icon">💬</span><div><h3 id="settings-chat-design-title">شكل الشات</h3><p>اختر شكل المحادثات والرسائل؛ يمكنك الرجوع للشكل القديم في أي وقت. الاختيار محفوظ على هذا الجهاز ولا يغيّر مظهر بقية الموقع.</p></div></div><div class="theme-options">${(window.ChatDesign?.list?.()||[]).map(t=>`<button type="button" class="theme-option" data-chat-design-choice="${esc(t.id)}"><span class="theme-preview dynamic" style="--preview-bg:${esc(t.preview[0])};--preview-panel:${esc(t.preview[1])};--preview-accent:${esc(t.preview[2])}"></span><span class="theme-label">${esc(t.label)} <span class="theme-state"></span></span></button>`).join('')}</div>
@@ -110,7 +111,37 @@ function style(){if(el('settings-style'))return;const s=document.createElement('
   view.querySelectorAll('[data-chat-design-choice]').forEach(button=>button.onclick=()=>{window.ChatDesign?.set?.(button.dataset.chatDesignChoice);updateChat()});updateChat();
   const updateFont=()=>view.querySelectorAll('[data-font-choice]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.fontChoice===(window.AppFonts?.get?.()||'system'))));
   view.querySelectorAll('[data-font-choice]').forEach(button=>button.onclick=()=>{window.AppFonts?.set?.(button.dataset.fontChoice);updateFont()});updateFont();
-  update();el('settings-open-backup').onclick=()=>backupPage();el('settings-open-chat-archive').onclick=()=>archivePage();wireNotificationSettings(current);
+  update();el('settings-open-account').onclick=()=>accountPage();el('settings-open-backup').onclick=()=>backupPage();el('settings-open-chat-archive').onclick=()=>archivePage();wireNotificationSettings(current);
+ }
+ const accountApi=async(path='',body)=>{
+  const headers={'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||window.TOKEN||'',...(body?{'content-type':'application/json'}:{})};
+  const r=await fetch('/api/webapp/account'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  let data={};try{data=await r.json()}catch{}if(!r.ok||data.ok===false)throw Error(data.error||'تعذر تحميل الحساب؛ حدّث البوت وأعد تشغيله');return data;
+ };
+ async function accountPage(){
+  section='account';const current=++generation;
+  const alive=()=>section==='account'&&generation===current&&view?.isConnected;
+  view.innerHTML=`<div class="settings-page">${backButton}<section class="card"><h2>👤 الحساب والسيرفرات</h2><p class="note" id="account-status" role="status" aria-live="polite">جارٍ تحميل بيانات الحساب…</p>
+   <form id="account-name-form"><label for="account-name">اسم المستخدم الظاهر في قائمة السيرفرات</label><input id="account-name" maxlength="80" required autocomplete="off"><button type="submit" class="primary">حفظ الاسم</button></form>
+   <hr><h3>🔒 تغيير كلمة المرور</h3><p class="note">ستحتاج إلى تسجيل الدخول بكلمة المرور الجديدة، وتنتهي جلسات الأجهزة المسجلة بكلمة المرور القديمة.</p>
+   <form id="account-password-form"><label for="account-current">كلمة المرور الحالية</label><input id="account-current" type="password" autocomplete="current-password" required><label for="account-new">كلمة المرور الجديدة (12 حرفاً على الأقل)</label><input id="account-new" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required><label for="account-confirm">تأكيد كلمة المرور الجديدة</label><input id="account-confirm" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required><button type="submit" class="primary">تغيير كلمة المرور</button></form>
+   <hr><h3>🔄 السيرفرات والحسابات</h3><p class="note">اختر السيرفر أولاً ثم أدخل كلمة مروره. لا يتم التبديل تلقائياً عند توقف السيرفر الحالي.</p><div id="account-servers" class="note">جارٍ تحميل السيرفرات…</div><p class="note">تنبيه: إشعارات الشات المفعّلة سابقاً قد تستمر من الحساب الآخر؛ أوقفها قبل التبديل إن لم ترغب باستلامها.</p><button id="account-switch" type="button">عرض السيرفرات / تبديل الحساب</button></section></div>`;
+  el('settings-back').onclick=renderHome;
+  const status=(msg)=>{if(alive())el('account-status').textContent=msg};
+  const switchButton=el('account-switch');
+  if(window.MultiServers){
+   switchButton.onclick=()=>window.MultiServers.open({message:'اختر الحساب الذي تريد فتحه، ثم أدخل كلمة مروره.'});
+   window.MultiServers.list().then(rows=>{if(!alive())return;const host=el('account-servers');host.textContent='';if(!rows.length){host.textContent='لا توجد سيرفرات منشورة بعد؛ حدّث البوت وشغّله على كل سيرفر.';return}for(const row of rows){const line=document.createElement('div');line.textContent=row.name+(row.id===window.MultiServers.selected?' — الحساب الحالي':'')+(row.available?' — متاح':' — غير متاح');host.appendChild(line)}}).catch(()=>{if(alive())el('account-servers').textContent='تعذر تحميل قائمة السيرفرات.'});
+  }else{switchButton.disabled=true;el('account-servers').textContent='للتبديل بين السيرفرات افتح موقع Pages.';}
+  try{const info=await accountApi();if(!alive())return;el('account-name').value=info.name||'';status('اسم المستخدم الحالي: '+(info.name||'غير محدد'));}catch(e){status(e.message+' — قد تحتاج لتحديث البوت وإعادة تشغيله.');}
+  if(!alive())return;
+  el('account-name-form').onsubmit=async e=>{e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;try{const d=await accountApi('/name',{name:el('account-name').value});status('✅ تم حفظ اسم المستخدم: '+d.name);el('account-name').value=d.name}catch(err){status('❌ '+err.message)}finally{button.disabled=false}};
+  el('account-password-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');const currentPassword=el('account-current').value,newPassword=el('account-new').value;
+   if(newPassword!==el('account-confirm').value){status('❌ تأكيد كلمة المرور غير مطابق');return}button.disabled=true;
+   try{await accountApi('/password',{currentPassword,newPassword});form.reset();status('✅ تغيرت كلمة المرور. افتح الحساب بكلمة المرور الجديدة.');
+    if(window.MultiServers){window.MultiServers.forgetCurrentToken();setTimeout(()=>location.reload(),1200)}
+   }catch(err){status('❌ '+err.message)}finally{button.disabled=false}
+  };
  }
  const archiveApi=async(path='',body)=>{const r=await fetch('/api/settings/chat-archive'+path,{method:body?'POST':'GET',headers:{'x-webapp-token':sessionStorage.getItem('fw_token')||localStorage.getItem('fw_token')||'',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||'تعذر تنفيذ الطلب');return d};
  async function archivePage(){

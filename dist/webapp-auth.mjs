@@ -1,3 +1,4 @@
+import { createPagesServerIdentity } from "../services/pages-server-identity.mjs";
 import { createPagesPasswordAuth } from "../services/pages-password-auth.mjs";
 // ═══════════════════════════════════════════════════════════════════
 // webapp-auth.mjs — توثيق الويب آب: رمز دخول ثابت لكل مستخدم تيليجرام
@@ -90,6 +91,11 @@ export function tokenForUser(uid) {
 
 const pagesPasswordAuth = createPagesPasswordAuth({dir: process.env.BOT_EXTERNAL_DEPS_DIR || join(__dirname, "..", "..", "bol")});
 export function pagesPasswordLogin(password) { return pagesPasswordAuth.login(password); }
+let pagesIdentity;
+function pagesAccountIdentity() { return pagesIdentity ||= createPagesServerIdentity({dir: process.env.BOT_EXTERNAL_DEPS_DIR || join(__dirname, "..", "..", "bol")}); }
+export function pagesAccountDetails() { const identity=pagesAccountIdentity(); return {ok:true,id:identity.id,name:identity.name()}; }
+export function pagesAccountSetName(name) { const identity=pagesAccountIdentity(); identity.setName(name); return {ok:true,id:identity.id,name:identity.name()}; }
+export function pagesAccountChangePassword(current,next) { return pagesPasswordAuth.changePassword(current,next); }
 export function userForToken(token) {
   if (!token) return null;
   if (pagesPasswordAuth.verify(String(token))) return ownerUid();

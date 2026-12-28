@@ -336180,7 +336180,13 @@ async function main() {
   // Public discovery publishes an origin only; all credentials stay in bol.
   const { createPagesAddressPublisher } = await import("../services/pages-address-publisher.mjs");
   const pagesPublisher = createPagesAddressPublisher({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR || join(BOT_ROOT, "..", "bol"), log:msg => logger.info(msg)});
-  pagesPublisher.setOrigin(null);
+  // A damaged or unwritable discovery identity must never stop WhatsApp startup.
+  let pagesDirectoryPublisher = {setOrigin() {}};
+  try {
+    const { createPagesDirectoryPublisher } = await import("../services/pages-directory-publisher.mjs");
+    pagesDirectoryPublisher = createPagesDirectoryPublisher({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR || join(BOT_ROOT, "..", "bol"), log:msg => logger.info(msg)});
+  } catch (e) { logger.warn({err:e?.message}, "[PAGES] تعذر تهيئة قائمة السيرفرات؛ يستمر البوت بدونها"); }
+  pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null);
   // Do not leave a previous, dead URL in the file during boot.
   const { ownerLinkPath, createOwnerLinkPublisher } = await import("../services/owner-web-link.mjs");
   const linkFile = ownerLinkPath({externalDir:process.env.BOT_EXTERNAL_DEPS_DIR, projectDir:BOT_ROOT});
@@ -336195,10 +336201,10 @@ async function main() {
   import("./tunnel.mjs")
     .then((t) => {
       try {
-        t.setTunnelClearHook(() => { ownerLink.unavailable(); pagesPublisher.setOrigin(null); });
+        t.setTunnelClearHook(() => { ownerLink.unavailable(); pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null); });
         t.setTunnelUrlHook((url, provider) => {
           if (!/^https:\/\//i.test(String(url || ""))) return;
-          pagesPublisher.setOrigin(url);
+          pagesPublisher.setOrigin(url); pagesDirectoryPublisher.setOrigin(url);
           try { ownerLink.publish(url); } catch (e) { logger.error({err:e?.message}, "[WEBAPP] تعذر حفظ رابط المالك"); }
           const text = `🌐 *رابط HTTPS العام الحالي*\n\n${url}/webapp\n\n` +
             `✅ تم فحص الرابط فعلياً عبر ${provider} وسيُستخدم نفسه للوحة المطوّر ولوحة السيرفر والويب آب والألعاب.`;
