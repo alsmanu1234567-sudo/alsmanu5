@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createTunnelDiagnostics } from "../services/tunnel-diagnostics.mjs";
 import { createTunnelRetryState } from "../services/tunnel-retry-state.mjs";
+import { probeTunnelViaDoh } from "../services/tunnel-dns-probe.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان data/bin داخل المشروع ═══
@@ -36,6 +37,8 @@ const MAX_RECREATES_PER_HOUR = 40;   // حماية من الإنشاء المت�
 // Give cloudflared time to recover after a modem/network interruption before
 // destroying its current Quick Tunnel and forcing all clients onto a new URL.
 const HEALTH_FAILURES_TO_RECREATE = 6;
+const DNS_STARTUP_WAIT_MS = 4 * 60_000;
+const REGULAR_STARTUP_WAIT_MS = 50_000;
 
 
 
@@ -193,30 +196,47 @@ async function ensureCloudflared(log) {
   }
 }
 
-async function probeTunnel(base, timeoutMs = 15_000) {
+async function probeTunnelDetailed(base, timeoutMs = 15_000) {
   const safeBase = validProviderUrl(base);
-  if (!safeBase) return false;
+  if (!safeBase) return {ok:false, reason:'invalid'};
   try {
     const response = await fetch(`${safeBase}/healthz`, {
-      method: "GET",
-      redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      method: "GET", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
       headers: { "user-agent": "whatsapp-bot-pro/public-link-check" },
     });
-    if (!response.ok) { diagnostic.write('probe',`فشل فحص الصحة: HTTP ${response.status}`); return false; }
+    if (!response.ok) { diagnostic.write('probe',`فشل فحص الصحة: HTTP ${response.status}`); return {ok:false,reason:'http'}; }
     const body = await response.json().catch(() => null);
     if (body?.ok !== true) diagnostic.write('probe','رد فحص الصحة ليس الرد المتوقع');
-    return body?.ok === true;
+    return {ok:body?.ok === true,reason:'response'};
   } catch (error) {
-    diagnostic.write('probe',`تعذّر فحص الصحة: ${error?.name || 'Error'} ${error?.cause?.code || error?.code || ''} ${error?.message || ''}`);
-    return false;
+    const code=error?.cause?.code || error?.code || '';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      // A public DNS lookup may recover from a broken/negative local cache.
+      // The real HTTPS response and certificate must still be checked.
+      const ok=await probeTunnelViaDoh(safeBase,{timeoutMs:Math.min(timeoutMs,4000)});
+      if(ok) diagnostic.write('probe','نجح فحص HTTPS بعد استعلام DNS البديل');
+      return {ok,reason:ok?'ok':'dns'};
+    }
+    diagnostic.write('probe',`تعذّر فحص الصحة: ${error?.name || 'Error'} ${code} ${error?.message || ''}`);
+    return {ok:false,reason:'network'};
   }
 }
 
-async function verifyUntilReady(base, deadline) {
-  while (Date.now() < deadline) {
-    if (await probeTunnel(base, Math.min(4_000, Math.max(1_000, deadline - Date.now())))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+async function probeTunnel(base, timeoutMs = 15_000) {
+  return (await probeTunnelDetailed(base,timeoutMs)).ok;
+}
+
+async function verifyUntilReady(base, deadline, isActive = () => true) {
+  const started=Date.now();let attempts=0,lastDnsLog=0;
+  while (Date.now() < deadline && !stopped && isActive()) {
+    const result=await probeTunnelDetailed(base, Math.min(4_000, Math.max(1_000, deadline - Date.now())));
+    if (stopped || !isActive()) return false;
+    if (result.ok) return true;
+    if (result.reason==='dns') {
+      if(!lastDnsLog || Date.now()-lastDnsLog>=30_000){diagnostic.write('probe','تعذّر حل اسم النفق؛ نحتفظ به ونواصل التحقق بدلاً من إنشاء نفق جديد');lastDnsLog=Date.now()}
+    } else if(Date.now()-started>=REGULAR_STARTUP_WAIT_MS) return false;
+    attempts++;
+    await new Promise((resolve) => setTimeout(resolve, attempts<10?1000:5000));
   }
   return false;
 }
@@ -267,7 +287,12 @@ function spawnCloudflared(port, log, generation) {
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
       verifying = true;
-      const ok = await verifyUntilReady(url, Date.now() + 50_000);
+      // DNS propagation or a local resolver problem can outlive 50 seconds.
+      clearTimeout(timer);
+      timer = setTimeout(() => { diagnostic.write('process','انتهت مهلة التحقق الطويلة للنفق'); finish(null); }, DNS_STARTUP_WAIT_MS + 15_000);
+      timer.unref?.();
+      const ok = await verifyUntilReady(url, Date.now() + DNS_STARTUP_WAIT_MS, () => !done && lifecycle === generation);
+      if (done) return;
       if (ok) { diagnostic.write('probe','نجح فحص النفق قبل النشر'); finish(url); }
       else {
         diagnostic.write('probe','انتهت مهلة التحقق من النفق دون نجاح');
@@ -295,7 +320,7 @@ function spawnCloudflared(port, log, generation) {
     proc.once("exit", (code,signal) => { diagnostic.write('process',`انتهى cloudflared؛ code=${code} signal=${signal}`); });
     // 'close' waits for stdout/stderr to drain; 429 may be the last line.
     proc.once("close", () => finish(null));
-    const timer = setTimeout(() => {diagnostic.write('process','انتهت مهلة تشغيل cloudflared');finish(null)}, 65_000);
+    let timer = setTimeout(() => {diagnostic.write('process','انتهت مهلة تشغيل cloudflared');finish(null)}, 65_000);
     timer.unref?.();
   });
 }
@@ -348,7 +373,7 @@ function startHealthWatch() {
     // الآن: إن لم يوجد رابط، نُنشئ واحداً فوراً (هذا هو الإصلاح الجوهري).
     if (healthBusy || stopped) return;
     if (!currentUrl) {
-      if (!lastArgs || retryTimer) return;
+      if (!lastArgs || retryTimer || starting) return;
       healthBusy = true;
       try {
         logOf(lastArgs.logger)("[PUBLIC-LINK] لا رابط — إنشاء تلقائي الآن…");
@@ -359,11 +384,16 @@ function startHealthWatch() {
     healthBusy = true;
     const checkedUrl = currentUrl, checkedProcess = cloudflared, generation = lifecycle;
     try {
-      const healthy = await probeTunnel(checkedUrl, 5_000);
+      const probe = await probeTunnelDetailed(checkedUrl, 5_000);
       // A late result for a replaced process must not clear the new tunnel.
       if (stopped || lifecycle !== generation || currentUrl !== checkedUrl || cloudflared !== checkedProcess) return;
-      if (healthy) {
+      if (probe.ok) {
         if (healthFails) diagnostic.write('health',`عاد فحص الصحة للعمل بعد ${healthFails} إخفاقات`);
+        healthFails = 0;
+        return;
+      }
+      if (probe.reason === 'dns') {
+        diagnostic.write('health','تعذر حل DNS محلياً؛ النفق ما زال يعمل، لن نعيد إنشاءه لهذا السبب وحده');
         healthFails = 0;
         return;
       }

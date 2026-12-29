@@ -99,3 +99,37 @@ test('after cooldown, a successful simulated tunnel clears the 429 state',async(
   assert.deepEqual(JSON.parse(readFileSync(join(tmp,'tunnel-retry.json'),'utf8')),{until:0,failures:0});
  }finally{manager?.stopTunnel();Date.now=oldNow;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;if(oldStarts===undefined)delete process.env.FAKE_TUNNEL_STARTS;else process.env.FAKE_TUNNEL_STARTS=oldStarts;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
 });
+
+test('DNS failure keeps the same candidate until HTTPS becomes reachable',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-dns-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR;
+ mkdirSync(join(tmp,'bin'));process.env.BOT_EXTERNAL_DEPS_DIR=tmp;const starts=join(tmp,'starts');process.env.FAKE_TUNNEL_STARTS=starts;
+ const script="#!/usr/bin/env node\nrequire('fs').appendFileSync(process.env.FAKE_TUNNEL_STARTS,'1');process.stderr.write('https://dns-test.trycloudflare.com\\n');setInterval(()=>{},1000);\n//";
+ writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});
+ let manager,probes=0;
+ try{
+  globalThis.fetch=async(url)=>{
+   if(String(url).startsWith('https://cloudflare-dns.com/'))return {ok:true,text:async()=>'{"Status":3}'};
+   if(++probes===1){const e=new TypeError('fetch failed');e.cause={code:'ENOTFOUND'};throw e}
+   return {ok:true,json:async()=>({ok:true})};
+  };
+  manager=await import('../../dist/tunnel.mjs?dns-delayed');
+  assert.equal(await manager.startTunnel(8011,()=>{}),'https://dns-test.trycloudflare.com');
+  assert.equal(readFileSync(starts,'utf8'),'1');assert.equal(probes,2);
+  assert.match(readFileSync(join(tmp,'tunnel.log'),'utf8'),/نحتفظ به/);
+ }finally{manager?.stopTunnel();globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;delete process.env.FAKE_TUNNEL_STARTS;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('DNS failure alone does not kill an already verified running tunnel',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-dns-health-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldInterval=globalThis.setInterval,oldClearInterval=globalThis.clearInterval;
+ mkdirSync(join(tmp,'bin'));process.env.BOT_EXTERNAL_DEPS_DIR=tmp;
+ writeFileSync(join(tmp,'bin','cloudflared'),"#!/usr/bin/env node\nprocess.stderr.write('https://dns-health.trycloudflare.com\\n');setInterval(()=>{},1000);\n//"+' '.repeat(10_000_001),{mode:0o755});
+ let manager,callback,dnsFail=false,cleared=0;
+ try{
+  globalThis.fetch=async(url)=>{if(String(url).startsWith('https://cloudflare-dns.com/'))return {ok:true,text:async()=>'{"Status":3}'};if(dnsFail){const e=new TypeError('fetch failed');e.cause={code:'ENOTFOUND'};throw e}return {ok:true,json:async()=>({ok:true})}};
+  globalThis.setInterval=(fn,ms)=>{if(ms===15000){callback=fn;return {unref(){}}}return oldInterval(fn,ms)};
+  globalThis.clearInterval=(timer)=>{if(timer&&typeof timer==='object'&&timer.unref&&timer.refresh===undefined)return;return oldClearInterval(timer)};
+  manager=await import('../../dist/tunnel.mjs?dns-health');manager.setTunnelClearHook(()=>cleared++);
+  assert.equal(await manager.startTunnel(8011,()=>{}),'https://dns-health.trycloudflare.com');dnsFail=true;
+  for(let i=0;i<8;i++)await callback();assert.equal(manager.tunnelUrl(),'https://dns-health.trycloudflare.com');assert.equal(cleared,0);
+ }finally{manager?.stopTunnel();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClearInterval;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});
