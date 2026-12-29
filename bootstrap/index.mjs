@@ -14,6 +14,7 @@ import { ensure as ensurePackages, missingDeclaredPackages } from "../infrastruc
 import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manager.mjs";
 import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { createRuntimeLog, prepareRuntimeLog } from "./runtime-log.mjs";
+import { createTunnelDiagnostics } from "../services/tunnel-diagnostics.mjs";
 import { migrateAccessFiles } from "./access-migrate.mjs";
 import { prepareTelegramTokenEnvironment, promptMissingTelegramToken } from "./telegram-token.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
@@ -292,6 +293,12 @@ async function shutdown(signal, code = 0) {
 
 async function main() {
   acquireLock();
+  // Created on the first bootstrap, even if the tunnel never gets as far as
+  // starting. The service is best-effort and must not prevent bot startup.
+  try {
+    const tunnelLog=createTunnelDiagnostics({dir:EXTERNAL_DEPS_DIR,onError:()=>console.error('[TUNNEL-LOG] تعذّر حفظ سجل النفق؛ تحقق من صلاحيات bol والمساحة.')});
+    tunnelLog.write('bootstrap',`بدء تشغيل البوت؛ Node ${process.version}؛ النظام ${process.platform}/${process.arch}؛ سجل Cloudflare جاهز`);
+  } catch { console.error('[TUNNEL-LOG] تعذّر إنشاء سجل النفق.'); }
   const logPath = join(EXTERNAL_DEPS_DIR, 'bot.log');
   const controlPath = join(EXTERNAL_DEPS_DIR, 'log.txt');
   prepareRuntimeLog({path: logPath, legacyPath: join(EXTERNAL_DEPS_DIR, 'server-control', 'bot.log'), controlPath});

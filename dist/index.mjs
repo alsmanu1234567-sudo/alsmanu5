@@ -336173,13 +336173,16 @@ async function main() {
   // Public discovery publishes an origin only; all credentials stay in bol.
   const { createPagesAddressPublisher } = await import("../services/pages-address-publisher.mjs");
   const pagesStorageDir = pagesAccountStorageDir();
-  const pagesPublisher = createPagesAddressPublisher({externalDir:pagesStorageDir, log:msg => logger.info(msg)});
+  const { createTunnelDiagnostics } = await import("../services/tunnel-diagnostics.mjs");
+  const tunnelDiagnostic = createTunnelDiagnostics({dir:pagesStorageDir,onError:()=>logger.warn('[TUNNEL-LOG] تعذر حفظ سجل النفق')});
+  const pagesLog = msg => { logger.info(msg); tunnelDiagnostic.write('pages',msg); };
+  const pagesPublisher = createPagesAddressPublisher({externalDir:pagesStorageDir, log:pagesLog});
   // A damaged or unwritable discovery identity must never stop WhatsApp startup.
   let pagesDirectoryPublisher = {setOrigin() {}};
   try {
     const { createPagesDirectoryPublisher } = await import("../services/pages-directory-publisher.mjs");
-    pagesDirectoryPublisher = createPagesDirectoryPublisher({externalDir:pagesStorageDir, log:msg => logger.info(msg)});
-  } catch (e) { logger.warn({err:e?.message}, "[PAGES] تعذر تهيئة قائمة السيرفرات؛ يستمر البوت بدونها"); }
+    pagesDirectoryPublisher = createPagesDirectoryPublisher({externalDir:pagesStorageDir, log:pagesLog});
+  } catch (e) { tunnelDiagnostic.write('pages',`تعذّر تهيئة قائمة السيرفرات: ${e?.message || 'unknown'}`); logger.warn({err:e?.message}, "[PAGES] تعذر تهيئة قائمة السيرفرات؛ يستمر البوت بدونها"); }
   pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null);
   // Do not leave a previous, dead URL in the file during boot.
   const { ownerLinkPath, createOwnerLinkPublisher } = await import("../services/owner-web-link.mjs");
@@ -336195,11 +336198,12 @@ async function main() {
   import("./tunnel.mjs")
     .then((t) => {
       try {
-        t.setTunnelClearHook(() => { ownerLink.unavailable(); pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null); });
+        t.setTunnelClearHook(() => { tunnelDiagnostic.write('publish','إلغاء الرابط القديم وإعلان عدم توفر السيرفر'); ownerLink.unavailable(); pagesPublisher.setOrigin(null); pagesDirectoryPublisher.setOrigin(null); });
         t.setTunnelUrlHook((url, provider) => {
           if (!/^https:\/\//i.test(String(url || ""))) return;
+          tunnelDiagnostic.write('publish','بدء تحديث الرابط الموثّق في ملفات GitHub وملف المالك');
           pagesPublisher.setOrigin(url); pagesDirectoryPublisher.setOrigin(url);
-          try { ownerLink.publish(url); } catch (e) { logger.error({err:e?.message}, "[WEBAPP] تعذر حفظ رابط المالك"); }
+          try { ownerLink.publish(url); } catch (e) { tunnelDiagnostic.write('publish',`تعذّر حفظ رابط المالك: ${e?.message || 'unknown'}`); logger.error({err:e?.message}, "[WEBAPP] تعذر حفظ رابط المالك"); }
           const text = `🌐 *رابط HTTPS العام الحالي*\n\n${url}/webapp\n\n` +
             `✅ تم فحص الرابط فعلياً عبر ${provider} وسيُستخدم نفسه للوحة المطوّر ولوحة السيرفر والويب آب والألعاب.`;
           const targets = new Set();

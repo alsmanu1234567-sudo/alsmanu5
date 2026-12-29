@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
@@ -10,7 +10,7 @@ async function waitFor(fn,timeout=9000){const end=Date.now()+timeout;while(Date.
 test('simulated cloudflared exit is cleared, regenerated and verified automatically',async()=>{
  const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR;
  mkdirSync(join(tmp,'bin'));const starts=join(tmp,'starts');process.env.BOT_EXTERNAL_DEPS_DIR=tmp;process.env.FAKE_TUNNEL_STARTS=starts;
- const script=`#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{};fs.writeFileSync(f,String(++n));fs.writeFileSync(f+'.args',JSON.stringify(process.argv.slice(2)));process.stderr.write('https://fa');setTimeout(()=>process.stderr.write('ke'+n+'.trycloudflare.com\\n'),20);if(n===1)setTimeout(()=>process.exit(0),250);else setInterval(()=>{},1000);\n//`;
+ const script=`#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{};fs.writeFileSync(f,String(++n));fs.writeFileSync(f+'.args',JSON.stringify(process.argv.slice(2)));process.stderr.write('token=secretpart');process.stderr.write('tail\\n');process.stderr.write('https://fa');setTimeout(()=>process.stderr.write('ke'+n+'.trycloudflare.com\\n'),20);if(n===1)setTimeout(()=>process.exit(0),250);else setInterval(()=>{},1000);\n//`;
  writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});
  let manager;const events=[],probes=[];
  try{
@@ -19,6 +19,8 @@ test('simulated cloudflared exit is cleared, regenerated and verified automatica
   assert.equal(await manager.startTunnel(8011,()=>{}),'https://fake1.trycloudflare.com');
   const args=JSON.parse((await import('node:fs')).readFileSync(starts+'.args','utf8'));
   assert.equal(args[args.indexOf('--protocol')+1],'http2');
+  await waitFor(()=>readFileSync(join(tmp,'tunnel.log'),'utf8').includes('secretpart')===false);
+  const initialLog=readFileSync(join(tmp,'tunnel.log'),'utf8');assert.match(initialLog,/cloudflared-err/);assert.match(initialLog,/protocol=http2/);assert.doesNotMatch(initialLog,/secretparttail/);
   await waitFor(()=>events.some(e=>e[0]==='clear'));
   await waitFor(()=>manager.tunnelUrl()==='https://fake2.trycloudflare.com');
   await waitFor(()=>events.some(e=>e[1]==='https://fake2.trycloudflare.com'));

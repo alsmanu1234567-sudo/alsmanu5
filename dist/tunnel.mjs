@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createTunnelDiagnostics } from "../services/tunnel-diagnostics.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان data/bin داخل المشروع ═══
@@ -20,6 +21,9 @@ const BIN_PATH = join(BIN_DIR, "cloudflared");
 // مسار احتياطي قديم (data/bin) — نستخدمه لو كان موجوداً بلا إعادة تنزيل
 const LEGACY_BIN = join(HERE, "..", "data", "bin", "cloudflared");
 const PROVIDER = "cloudflare-quick-tunnel";
+const DIAG_DIR = _extDeps || (process.env.BOT_BASE_DIR ? join(process.env.BOT_BASE_DIR, '..', 'bol') : join(HERE, '..', '..', 'bol'));
+const diagnostic = createTunnelDiagnostics({dir:DIAG_DIR,onError:()=>console.error('[TUNNEL-LOG] تعذّر حفظ سجل النفق؛ تحقق من صلاحيات bol والمساحة.')});
+export function writeTunnelDiagnostic(source,message) { return diagnostic.write(source,message); }
 const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان 10 دقائق و3 محاولات/ساعة ═══
 // النتيجة: النفق يسقط ⇒ البوت ينتظر 10 دقائق ⇒ يفشل ⇒ ينتظر 20 ⇒ ...
@@ -72,6 +76,7 @@ export function tunnelHealth() {
 
 function logOf(logger) {
   return (message) => {
+    diagnostic.write('manager',message);
     try {
       if (typeof logger === "function") logger(message);
       else if (logger?.info) logger.info(message);
@@ -111,6 +116,7 @@ function retryDelay(failures = consecutiveStartFailures) {
 
 function scheduleRetry(port, logger, onUrl, delay = RETRY_MS) {
   if (stopped || retryTimer || currentUrl) return;
+  diagnostic.write('retry',`المحاولة التالية بعد ${Math.max(5000,delay)}ms؛ حالات فشل بدء متتالية=${consecutiveStartFailures}`);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     if (!stopped && !currentUrl) startTunnel(port, logger, onUrl).catch(() => {});
@@ -155,6 +161,7 @@ async function ensureCloudflared(log) {
     }
   } catch {}
   mkdirSync(BIN_DIR, { recursive: true, mode: 0o700 });
+  log(`[PUBLIC-LINK] تنزيل cloudflared لأول مرة؛ المعمارية ${process.arch}`);
   const asset = process.arch === "x64" ? "cloudflared-linux-amd64"
     : process.arch === "arm64" ? "cloudflared-linux-arm64"
     : process.arch === "arm" ? "cloudflared-linux-arm"
@@ -190,10 +197,12 @@ async function probeTunnel(base, timeoutMs = 15_000) {
       signal: AbortSignal.timeout(timeoutMs),
       headers: { "user-agent": "whatsapp-bot-pro/public-link-check" },
     });
-    if (!response.ok) return false;
+    if (!response.ok) { diagnostic.write('probe',`فشل فحص الصحة: HTTP ${response.status}`); return false; }
     const body = await response.json().catch(() => null);
+    if (body?.ok !== true) diagnostic.write('probe','رد فحص الصحة ليس الرد المتوقع');
     return body?.ok === true;
-  } catch {
+  } catch (error) {
+    diagnostic.write('probe',`تعذّر فحص الصحة: ${error?.name || 'Error'} ${error?.cause?.code || error?.code || ''} ${error?.message || ''}`);
     return false;
   }
 }
@@ -224,6 +233,7 @@ function spawnCloudflared(port, log, generation) {
         env: { ...process.env, TUNNEL_ORIGIN_CERT: "" },
       });
       pendingProcess = proc;
+      diagnostic.write('process',`بدأ cloudflared؛ pid=${proc.pid || 'unknown'}؛ المنفذ المحلي=${port}؛ protocol=${protocol}`);
     } catch (error) {
       log(`[PUBLIC-LINK] تعذر تشغيل ${PROVIDER}: ${error?.message || error}`);
       resolve(null);
@@ -247,8 +257,9 @@ function spawnCloudflared(port, log, generation) {
       if (verifying || done) return;
       verifying = true;
       const ok = await verifyUntilReady(url, Date.now() + 50_000);
-      if (ok) finish(url);
+      if (ok) { diagnostic.write('probe','نجح فحص النفق قبل النشر'); finish(url); }
       else {
+        diagnostic.write('probe','انتهت مهلة التحقق من النفق دون نجاح');
         verifying = false;
         if (!done) finish(null);
       }
@@ -264,11 +275,13 @@ function spawnCloudflared(port, log, generation) {
         void verifyCandidate(url);
       }
     };
-    proc.stdout?.on("data", onData);
-    proc.stderr?.on("data", onData);
-    proc.once("error", () => finish(null));
-    proc.once("exit", () => finish(null));
-    const timer = setTimeout(() => finish(null), 65_000);
+    const stdoutLog=diagnostic.capture('cloudflared-out'),stderrLog=diagnostic.capture('cloudflared-err');
+    proc.stdout?.on("data", chunk=>{stdoutLog.write(chunk);onData(chunk)});
+    proc.stderr?.on("data", chunk=>{stderrLog.write(chunk);onData(chunk)});
+    proc.stdout?.once('end',()=>stdoutLog.end());proc.stderr?.once('end',()=>stderrLog.end());
+    proc.once("error", error => { diagnostic.write('process',`خطأ تشغيل: ${error?.code || ''} ${error?.message || ''}`); finish(null); });
+    proc.once("exit", (code,signal) => { diagnostic.write('process',`انتهى cloudflared؛ code=${code} signal=${signal}`); finish(null); });
+    const timer = setTimeout(() => {diagnostic.write('process','انتهت مهلة تشغيل cloudflared');finish(null)}, 65_000);
     timer.unref?.();
   });
 }
@@ -304,7 +317,7 @@ function publishVerified(url, proc, logger, onUrl) {
   try {
     if (urlHook && safe !== lastNotifiedUrl) {
       lastNotifiedUrl = safe;
-      Promise.resolve().then(() => urlHook(safe, PROVIDER)).catch(() => {});
+      Promise.resolve().then(() => urlHook(safe, PROVIDER)).catch(error => { diagnostic.write('publish',`فشل إشعار الرابط: ${error?.message || 'unknown'}`); });
     }
   } catch {}
   return safe;
@@ -334,11 +347,14 @@ function startHealthWatch() {
       // A late result for a replaced process must not clear the new tunnel.
       if (stopped || lifecycle !== generation || currentUrl !== checkedUrl || cloudflared !== checkedProcess) return;
       if (healthy) {
+        if (healthFails) diagnostic.write('health',`عاد فحص الصحة للعمل بعد ${healthFails} إخفاقات`);
         healthFails = 0;
         return;
       }
       healthFails += 1;
+      diagnostic.write('health',`فشل متتالٍ ${healthFails}/${HEALTH_FAILURES_TO_RECREATE}`);
       if (healthFails < HEALTH_FAILURES_TO_RECREATE) return; // لا نبدّل النفق لفشل عابر
+      diagnostic.write('health','بلغت الإخفاقات الحد؛ إعادة إنشاء النفق');
       const old = cloudflared;
       cloudflared = null;
       clearPublicLink();
@@ -355,6 +371,7 @@ function startHealthWatch() {
 }
 
 export function stopTunnel() {
+  if (!stopped) diagnostic.write('manager','إيقاف النفق وعمليات إعادة المحاولة');
   stopped = true;
   lifecycle += 1;
   starting = false;
