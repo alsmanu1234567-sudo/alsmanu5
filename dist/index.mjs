@@ -336225,8 +336225,10 @@ async function main() {
         });
       } catch { }
       try {
-        t.setTunnelFailHook(() => {
-          const text = "⚠️ *الرابط العام غير متاح مؤقتاً*\n\nلن أرسل رابطاً محلياً أو غير موثّق. سيُعاد إنشاء رابط HTTPS تلقائياً عند عودة المزوّد.";
+        t.setTunnelFailHook((reason) => {
+          const text = reason === 'rate-limited'
+            ? "⚠️ *Cloudflare رفض إنشاء الرابط مؤقتاً (429)*\n\nسيقلّل البوت المحاولات تلقائياً ويعيدها بعد فترة انتظار. راجع bol/tunnel.log للتفاصيل."
+            : "⚠️ *الرابط العام غير متاح مؤقتاً*\n\nلن أرسل رابطاً محلياً أو غير موثّق. سيُعاد إنشاء رابط HTTPS تلقائياً عند عودة المزوّد.";
           try { if (botRef && DEVELOPER_ID) botRef.sendMessage(String(DEVELOPER_ID), text, { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => { }); } catch { }
         });
       } catch { }

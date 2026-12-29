@@ -63,3 +63,39 @@ test('five temporary probe failures keep the old tunnel; sixth triggers recovery
   await callback();assert.equal(manager.tunnelUrl(),null);assert.equal(cleared,1);
  }finally{manager?.stopTunnel();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClearInterval;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
 });
+
+test('429 on split stderr is persisted and prevents launches even across restart',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-429-')),oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldFetch=globalThis.fetch,oldStarts=process.env.FAKE_TUNNEL_STARTS;
+ mkdirSync(join(tmp,'bin'));const starts=join(tmp,'starts');process.env.BOT_EXTERNAL_DEPS_DIR=tmp;process.env.FAKE_TUNNEL_STARTS=starts;
+ const script="#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{}fs.writeFileSync(f,String(n+1));process.stderr.write('quick tunnel provisioning failed with stat');setTimeout(()=>{process.stderr.write('us 429\\n');process.exit(1)},30);\n//";
+ writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});
+ let a,b;const failures=[];
+ try{
+  globalThis.fetch=()=>{throw Error('unexpected network')};
+  a=await import('../../dist/tunnel.mjs?429-first');a.setTunnelFailHook(reason=>failures.push(reason));
+  assert.equal(await a.startTunnel(8011,()=>{}),null);await waitFor(()=>failures.length>0,1000);
+  assert.deepEqual(failures,['rate-limited']);assert.equal(readFileSync(starts,'utf8'),'1');
+  const state=JSON.parse(readFileSync(join(tmp,'tunnel-retry.json'),'utf8'));assert.equal(state.failures,1);assert.ok(state.until-Date.now()>115000);
+  assert.equal(await a.startTunnel(8011,()=>{}),null);assert.equal(readFileSync(starts,'utf8'),'1');
+  a.stopTunnel();b=await import('../../dist/tunnel.mjs?429-restarted');
+  assert.equal(await b.startTunnel(8011,()=>{}),null);assert.equal(readFileSync(starts,'utf8'),'1');
+  assert.equal(b._test.isProvisionRateLimit('quick tunnel provisioning failed with status 429'),true);
+  assert.equal(b._test.isProvisionRateLimit('HTTP 429 on an established request'),false);
+  assert.equal(b._test.validProviderUrl('https://api.trycloudflare.com'),null);
+ }finally{a?.stopTunnel();b?.stopTunnel();globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;if(oldStarts===undefined)delete process.env.FAKE_TUNNEL_STARTS;else process.env.FAKE_TUNNEL_STARTS=oldStarts;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('after cooldown, a successful simulated tunnel clears the 429 state',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-recover429-')),oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldStarts=process.env.FAKE_TUNNEL_STARTS,oldFetch=globalThis.fetch,oldNow=Date.now;
+ mkdirSync(join(tmp,'bin'));const starts=join(tmp,'starts');process.env.BOT_EXTERNAL_DEPS_DIR=tmp;process.env.FAKE_TUNNEL_STARTS=starts;
+ const script="#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{};fs.writeFileSync(f,String(++n));if(n===1){process.stderr.write('quick tunnel provisioning failed with status 429\\n');process.exit(1)}else{process.stderr.write('https://recovered.trycloudflare.com\\n');setInterval(()=>{},1000)}\n//";
+ writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});
+ let manager,offset=0;
+ try{
+  Date.now=()=>oldNow()+offset;globalThis.fetch=async()=>({ok:true,json:async()=>({ok:true})});
+  manager=await import('../../dist/tunnel.mjs?429-recovery');assert.equal(await manager.startTunnel(8011,()=>{}),null);
+  assert.equal(JSON.parse(readFileSync(join(tmp,'tunnel-retry.json'),'utf8')).failures,1);
+  offset=140000;assert.equal(await manager.startTunnel(8011,()=>{}),'https://recovered.trycloudflare.com');
+  assert.deepEqual(JSON.parse(readFileSync(join(tmp,'tunnel-retry.json'),'utf8')),{until:0,failures:0});
+ }finally{manager?.stopTunnel();Date.now=oldNow;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;if(oldStarts===undefined)delete process.env.FAKE_TUNNEL_STARTS;else process.env.FAKE_TUNNEL_STARTS=oldStarts;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});

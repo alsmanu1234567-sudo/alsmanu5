@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createTunnelDiagnostics } from "../services/tunnel-diagnostics.mjs";
+import { createTunnelRetryState } from "../services/tunnel-retry-state.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان data/bin داخل المشروع ═══
@@ -23,6 +24,7 @@ const LEGACY_BIN = join(HERE, "..", "data", "bin", "cloudflared");
 const PROVIDER = "cloudflare-quick-tunnel";
 const DIAG_DIR = _extDeps || (process.env.BOT_BASE_DIR ? join(process.env.BOT_BASE_DIR, '..', 'bol') : join(HERE, '..', '..', 'bol'));
 const diagnostic = createTunnelDiagnostics({dir:DIAG_DIR,onError:()=>console.error('[TUNNEL-LOG] تعذّر حفظ سجل النفق؛ تحقق من صلاحيات bol والمساحة.')});
+const retryState = createTunnelRetryState({dir:DIAG_DIR,onError:()=>diagnostic.write('retry','تعذّر قراءة أو حفظ فترة الانتظار؛ ستُحترم داخل العملية الحالية')});
 export function writeTunnelDiagnostic(source,message) { return diagnostic.write(source,message); }
 const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 // ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان 10 دقائق و3 محاولات/ساعة ═══
@@ -49,6 +51,7 @@ let healthBusy = false;
 let healthFails = 0;
 let recreateAt = [];
 let lastFailAt = 0;
+let lastFailReason = null;
 let urlHook = null;
 let failHook = null;
 let clearHook = null;
@@ -104,6 +107,8 @@ function validProviderUrl(value) {
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash || url.pathname !== "/") return null;
+    // This is Cloudflare's provisioning API, never a user tunnel address.
+    if (url.hostname.toLowerCase() === 'api.trycloudflare.com') return null;
     return url.origin;
   } catch {
     return null;
@@ -126,8 +131,9 @@ function scheduleRetry(port, logger, onUrl, delay = RETRY_MS) {
 
 function notifyFailure(reason, logger) {
   const now = Date.now();
-  if (!failHook || now - lastFailAt < 30 * 60 * 1000) return;
+  if (!failHook || (reason === lastFailReason && now - lastFailAt < 30 * 60 * 1000)) return;
   lastFailAt = now;
+  lastFailReason = reason;
   Promise.resolve().then(() => failHook(reason)).catch(() => {});
   logOf(logger)("[PUBLIC-LINK] لا يوجد رابط HTTPS موثّق الآن؛ لن يُرسل رابط محلي أو قديم");
 }
@@ -220,6 +226,10 @@ function tunnelProtocol(value = process.env.BOT_TUNNEL_PROTOCOL) {
   return ['http2', 'quic', 'auto'].includes(protocol) ? protocol : 'http2';
 }
 
+function isProvisionRateLimit(text) {
+  return /(?:quick[ -]?tunnel|tunnelstore)[^\r\n]{0,250}(?:\b429\b|\b1015\b)/i.test(String(text || ''));
+}
+
 function spawnCloudflared(port, log, generation) {
   return new Promise(async (resolve) => {
     let proc;
@@ -243,6 +253,7 @@ function spawnCloudflared(port, log, generation) {
     let done = false;
     let candidate = null;
     let verifying = false;
+    let rateLimited = false;
     const finish = (result) => {
       if (done) return;
       done = true;
@@ -251,7 +262,7 @@ function spawnCloudflared(port, log, generation) {
       if (!result) {
         try { proc.kill("SIGTERM"); } catch {}
       }
-      resolve(result ? { url: result, proc } : null);
+      resolve(result ? { url: result, proc } : { url: null, reason: rateLimited ? 'rate-limited' : 'unavailable' });
     };
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
@@ -268,8 +279,9 @@ function spawnCloudflared(port, log, generation) {
     const onData = (chunk) => {
       // Cloudflared output can split an address across stream chunks.
       outputTail = (outputTail + chunk.toString()).slice(-2048);
-      const match = outputTail.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-      const url = validProviderUrl(match?.[0]);
+      if (isProvisionRateLimit(outputTail)) rateLimited = true;
+      const url = [...outputTail.matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/ig)]
+        .map(match => validProviderUrl(match[0])).find(Boolean);
       if (url && !candidate) {
         candidate = url;
         void verifyCandidate(url);
@@ -280,7 +292,9 @@ function spawnCloudflared(port, log, generation) {
     proc.stderr?.on("data", chunk=>{stderrLog.write(chunk);onData(chunk)});
     proc.stdout?.once('end',()=>stdoutLog.end());proc.stderr?.once('end',()=>stderrLog.end());
     proc.once("error", error => { diagnostic.write('process',`خطأ تشغيل: ${error?.code || ''} ${error?.message || ''}`); finish(null); });
-    proc.once("exit", (code,signal) => { diagnostic.write('process',`انتهى cloudflared؛ code=${code} signal=${signal}`); finish(null); });
+    proc.once("exit", (code,signal) => { diagnostic.write('process',`انتهى cloudflared؛ code=${code} signal=${signal}`); });
+    // 'close' waits for stdout/stderr to drain; 429 may be the last line.
+    proc.once("close", () => finish(null));
     const timer = setTimeout(() => {diagnostic.write('process','انتهت مهلة تشغيل cloudflared');finish(null)}, 65_000);
     timer.unref?.();
   });
@@ -302,11 +316,13 @@ function attachProcess(proc, port, logger, onUrl) {
 function publishVerified(url, proc, logger, onUrl) {
   const safe = validProviderUrl(url);
   if (!safe || !proc) return null;
+  if (retryState.snapshot().failures) retryState.clear();
   currentUrl = safe;
   currentProvider = PROVIDER;
   healthFails = 0;
   consecutiveStartFailures = 0;
   lastFailAt = 0;
+  lastFailReason = null;
   try {
     globalThis.__FW_PUBLIC_URL = safe;
     globalThis.__FW_PUBLIC_TRUSTED = true;
@@ -402,6 +418,12 @@ export async function startTunnel(port, logger, onUrl) {
   if (starting) return null;
   lastArgs = { port: Number(port), logger, onUrl };
   startHealthWatch();
+  const cooldown = retryState.remaining();
+  if (cooldown > 0) {
+    logOf(logger)(`[PUBLIC-LINK] انتظار انتهاء مهلة Cloudflare 429 قبل إعادة المحاولة؛ المتبقي ${Math.ceil(cooldown/1000)} ثانية`);
+    scheduleRetry(Number(port), logger, onUrl, cooldown);
+    return null;
+  }
   if (!markRecreate()) {
     logOf(logger)('[PUBLIC-LINK] تأجيل محاولة النفق مؤقتاً لتجنّب تجاوز حد المحاولات');
     scheduleRetry(Number(port), logger, onUrl, RETRY_MS);
@@ -417,11 +439,18 @@ export async function startTunnel(port, logger, onUrl) {
       try { result?.proc?.kill("SIGTERM"); } catch {}
       return null;
     }
-    if (!result) {
+    if (!result?.url || !result?.proc) {
       consecutiveStartFailures += 1;
       clearPublicLink();
-      notifyFailure("unavailable", logger);
-      scheduleRetry(Number(port), logger, onUrl, retryDelay());
+      if (result?.reason === 'rate-limited') {
+        const cooldown = retryState.limited();
+        log(`[PUBLIC-LINK] Cloudflare رفض إنشاء النفق برمز 429؛ محاولة جديدة بعد ${Math.ceil(cooldown.delay/1000)} ثانية${cooldown.persisted ? ' (تستمر المهلة بعد إعادة التشغيل)' : ' (تعذّر حفظ المهلة على القرص)'}`);
+        notifyFailure('rate-limited', logger);
+        scheduleRetry(Number(port), logger, onUrl, cooldown.delay);
+      } else {
+        notifyFailure("unavailable", logger);
+        scheduleRetry(Number(port), logger, onUrl, retryDelay());
+      }
       return null;
     }
     if (result.proc.exitCode !== null || result.proc.signalCode !== null) {
@@ -444,4 +473,4 @@ export async function startTunnel(port, logger, onUrl) {
   }
 }
 
-export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol });
+export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol, isProvisionRateLimit });
