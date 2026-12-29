@@ -27,7 +27,9 @@ const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 const RETRY_MS = 60 * 1000;          // سقف الانتظار بين محاولات الإنشاء
 const HEALTH_MS = 15 * 1000;         // كشف أسرع من دون قتل النفق عند أول خطأ
 const MAX_RECREATES_PER_HOUR = 40;   // حماية من الإنشاء المتكرر بلا حد
-const HEALTH_FAILURES_TO_RECREATE = 3;
+// Give cloudflared time to recover after a modem/network interruption before
+// destroying its current Quick Tunnel and forcing all clients onto a new URL.
+const HEALTH_FAILURES_TO_RECREATE = 6;
 
 
 
@@ -204,13 +206,20 @@ async function verifyUntilReady(base, deadline) {
   return false;
 }
 
+function tunnelProtocol(value = process.env.BOT_TUNNEL_PROTOCOL) {
+  const protocol = String(value || 'http2').toLowerCase().trim();
+  return ['http2', 'quic', 'auto'].includes(protocol) ? protocol : 'http2';
+}
+
 function spawnCloudflared(port, log, generation) {
   return new Promise(async (resolve) => {
     let proc;
     try {
       await ensureCloudflared(log);
       if (stopped || lifecycle !== generation) { resolve(null); return; }
-      proc = spawn(BIN_PATH, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
+      const protocol = tunnelProtocol();
+      log(`[PUBLIC-LINK] بدء اتصال Cloudflare عبر ${protocol}`);
+      proc = spawn(BIN_PATH, ["tunnel", "--no-autoupdate", "--protocol", protocol, "--url", `http://127.0.0.1:${port}`], {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, TUNNEL_ORIGIN_CERT: "" },
       });
@@ -418,4 +427,4 @@ export async function startTunnel(port, logger, onUrl) {
   }
 }
 
-export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay });
+export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol });

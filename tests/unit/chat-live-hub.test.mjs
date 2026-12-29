@@ -111,3 +111,21 @@ test('حدث لرسالة عضو يُسلَّم للمشترك رغم اختلا
   assert.equal(out.timedOut, false, 'كانت هذه هي الحالة التي تُسقِط رسائل الأعضاء بصمت');
   assert.equal(out.events[0].message.text, 'رسالة عضو');
 });
+
+test('long-poll pagination never skips buffered events past the batch limit', async () => {
+  const hub=createLiveHub({max:200});
+  for(let i=1;i<=120;i++)hub.push({kind:'message',uid:'u',jid:JID,message:entry(String(i),'x')});
+  const first=await hub.wait({after:0,maxEvents:50});
+  const second=await hub.wait({after:first.seq,maxEvents:50});
+  const third=await hub.wait({after:second.seq,maxEvents:50});
+  assert.deepEqual([first.events.length,second.events.length,third.events.length],[50,50,20]);
+  assert.deepEqual([first.seq,second.seq,third.seq],[50,100,120]);
+});
+
+test('long-poll pagination retains burst events queued before waiter finishes',async()=>{
+ const hub=createLiveHub();const pending=hub.wait({after:0,maxEvents:2,timeoutMs:2000});
+ for(let i=1;i<=5;i++)hub.push({kind:'message',uid:'u',jid:JID,message:entry(String(i),'x')});
+ const first=await pending,second=await hub.wait({after:first.seq,maxEvents:2});
+ assert.deepEqual(first.events.map(e=>e.seq),[1,2]);assert.equal(first.seq,2);
+ assert.deepEqual(second.events.map(e=>e.seq),[3,4]);assert.equal(second.seq,4);
+});

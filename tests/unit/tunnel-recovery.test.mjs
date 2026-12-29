@@ -10,19 +10,25 @@ async function waitFor(fn,timeout=9000){const end=Date.now()+timeout;while(Date.
 test('simulated cloudflared exit is cleared, regenerated and verified automatically',async()=>{
  const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR;
  mkdirSync(join(tmp,'bin'));const starts=join(tmp,'starts');process.env.BOT_EXTERNAL_DEPS_DIR=tmp;process.env.FAKE_TUNNEL_STARTS=starts;
- const script=`#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{};fs.writeFileSync(f,String(++n));process.stderr.write('https://fa');setTimeout(()=>process.stderr.write('ke'+n+'.trycloudflare.com\\n'),20);if(n===1)setTimeout(()=>process.exit(0),250);else setInterval(()=>{},1000);\n//`;
+ const script=`#!/usr/bin/env node\nconst fs=require('fs');const f=process.env.FAKE_TUNNEL_STARTS;let n=0;try{n=+fs.readFileSync(f)}catch{};fs.writeFileSync(f,String(++n));fs.writeFileSync(f+'.args',JSON.stringify(process.argv.slice(2)));process.stderr.write('https://fa');setTimeout(()=>process.stderr.write('ke'+n+'.trycloudflare.com\\n'),20);if(n===1)setTimeout(()=>process.exit(0),250);else setInterval(()=>{},1000);\n//`;
  writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});
  let manager;const events=[],probes=[];
  try{
   globalThis.fetch=async(url,opts)=>{probes.push({url:String(url),redirect:opts.redirect,headers:opts.headers});return {ok:true,json:async()=>({ok:true})}};
   manager=await import('../../dist/tunnel.mjs?recovery-test');manager.setTunnelUrlHook(url=>events.push(['ready',url]));manager.setTunnelClearHook(()=>events.push(['clear']));
   assert.equal(await manager.startTunnel(8011,()=>{}),'https://fake1.trycloudflare.com');
+  const args=JSON.parse((await import('node:fs')).readFileSync(starts+'.args','utf8'));
+  assert.equal(args[args.indexOf('--protocol')+1],'http2');
   await waitFor(()=>events.some(e=>e[0]==='clear'));
   await waitFor(()=>manager.tunnelUrl()==='https://fake2.trycloudflare.com');
   await waitFor(()=>events.some(e=>e[1]==='https://fake2.trycloudflare.com'));
   assert.deepEqual(events.slice(0,3),[['ready','https://fake1.trycloudflare.com'],['clear'],['ready','https://fake2.trycloudflare.com']]);
   assert.ok(probes.every(p=>p.redirect==='error'&&!JSON.stringify(p).includes('token')));
   assert.deepEqual([1,2,3,4,5,6].map(manager._test.retryDelay),[5000,10000,20000,40000,60000,60000]);
+  assert.equal(manager._test.tunnelProtocol(undefined),'http2');
+  assert.equal(manager._test.tunnelProtocol('quic'),'quic');
+  assert.equal(manager._test.tunnelProtocol('auto'),'auto');
+  assert.equal(manager._test.tunnelProtocol('nonsense'),'http2');
  }finally{manager?.stopTunnel();await sleep(100);globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;delete process.env.FAKE_TUNNEL_STARTS;rmSync(tmp,{recursive:true,force:true})}
 });
 
@@ -38,4 +44,20 @@ test('stopping during an in-flight verification never publishes its candidate',a
   const launch=manager.startTunnel(8011,()=>{});await waitFor(()=>finishProbe);manager.stopTunnel();finishProbe();
   assert.equal(await launch,null);await sleep(30);assert.equal(manager.tunnelUrl(),null);assert.equal(publications,0);
  }finally{manager?.stopTunnel();await sleep(100);globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('five temporary probe failures keep the old tunnel; sixth triggers recovery',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-health-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldInterval=globalThis.setInterval,oldClearInterval=globalThis.clearInterval;
+ mkdirSync(join(tmp,'bin'));process.env.BOT_EXTERNAL_DEPS_DIR=tmp;
+ writeFileSync(join(tmp,'bin','cloudflared'),"#!/usr/bin/env node\nprocess.stderr.write('https://healthy.trycloudflare.com\\n');setInterval(()=>{},1000);\n//"+' '.repeat(10_000_001),{mode:0o755});
+ let manager,callback,healthy=true,cleared=0;
+ try{
+  globalThis.fetch=async()=>({ok:healthy,json:async()=>({ok:true})});
+  globalThis.setInterval=(fn,ms)=>{if(ms===15000){callback=fn;return {unref(){}}}return oldInterval(fn,ms)};
+  globalThis.clearInterval=(timer)=>{if(timer&&typeof timer==='object'&&timer.unref&&timer.refresh===undefined)return;return oldClearInterval(timer)};
+  manager=await import('../../dist/tunnel.mjs?health-test');manager.setTunnelClearHook(()=>cleared++);
+  assert.equal(await manager.startTunnel(8011,()=>{}),'https://healthy.trycloudflare.com');assert.ok(callback);
+  healthy=false;for(let i=0;i<5;i++){await callback();assert.equal(manager.tunnelUrl(),'https://healthy.trycloudflare.com');assert.equal(cleared,0)}
+  await callback();assert.equal(manager.tunnelUrl(),null);assert.equal(cleared,1);
+ }finally{manager?.stopTunnel();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClearInterval;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
 });

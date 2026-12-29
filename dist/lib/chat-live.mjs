@@ -79,7 +79,10 @@ export function createLiveHub(options = {}) {
   function wait({ after = 0, match = () => true, timeoutMs = 20_000, maxEvents = 50 } = {}) {
     const from = Number(after) || 0;
     const ready = since(from, match);
-    if (ready.length) return Promise.resolve({ events: ready.slice(0, maxEvents), seq: ready[ready.length - 1].seq, timedOut: false });
+    if (ready.length) {
+      const batch = ready.slice(0, maxEvents);
+      return Promise.resolve({ events: batch, seq: batch[batch.length - 1].seq, timedOut: false });
+    }
 
     return new Promise((resolve) => {
       const collected = [];
@@ -92,9 +95,10 @@ export function createLiveHub(options = {}) {
         waiters.delete(waiter);
         stats.waiters = waiters.size;
         if (timedOut) stats.timedOut += 1;
+        const batch = collected.slice(0, maxEvents);
         resolve({
-          events: collected.slice(0, maxEvents),
-          seq: collected.length ? collected[collected.length - 1].seq : from,
+          events: batch,
+          seq: batch.length ? batch[batch.length - 1].seq : from,
           timedOut,
         });
       };
