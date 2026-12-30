@@ -53,6 +53,11 @@ export function createStatusService({getUser,saveUser,inMemoryDB,getContacts=()=
  function overview(uid){uid=uidOf(uid);let connected=false,active='',audience=[];try{const s=sockOf(uid);connected=true;active=account(s);const a=getUser(uid).statusAudience;if(a?.account===active)audience=a.jids||[]}catch{}const contacts=waContacts(uid,{fresh:true}).map(c=>({jid:c.jid,name:String(c.name||'').slice(0,100),source:c.source}));
   const bySource={phone:0,events:0,chat:0};for(const c of contacts)bySource[c.source]=(bySource[c.source]||0)+1;
   return {connected,active,audience,contacts,contactsMeta:{total:contacts.length,...bySource},history:(getUser(uid).statusHistory||[]).slice(-50).reverse()};}
+ function noteSelected(uid,{phone,type,text,caption,messageId,recipients}={}){
+  uid=uidOf(uid);if(!/^\d{6,20}$/.test(String(phone||'')))return;
+  const user=getUser(uid),history=[...(user.statusHistory||[]),{type,text:String(type==='text'?text||'':caption||'').slice(0,700),date:new Date().toISOString(),messageId:messageId||null,account:phone,recipients:Number(recipients)||0,scope:'selected',visibilityConfirmed:false}].slice(-50);
+  saveUser(uid,{statusHistory:history});
+ }
  function saveAudience(uid,input){uid=uidOf(uid);const s=sockOf(uid);if(!Array.isArray(input)||input.length>500)throw Error('اختر من 1 إلى 500 رقم');const jids=[...new Set(input.map(normalJid))];if(!jids.length||jids.includes(''))throw Error('أرقام الجمهور غير صالحة');saveUser(uid,{statusAudience:{account:account(s),jids}});return {count:jids.length}}
  async function publish(uid,{type,text='',caption='',buffer,color}={}){
   uid=uidOf(uid);const {sock,jids}=selection(uid);
@@ -226,5 +231,5 @@ export function createStatusService({getUser,saveUser,inMemoryDB,getContacts=()=
   return {ok:true, mode, excluded:users.length, label:STATUS_MODES[mode].label};
  }
 
- return {overview,saveAudience,publish,publishWeb,receive,downloadReceived,downloadImage:safeImageDownload,privacy,setPrivacy,STATUS_MODES,verifyPublish,waContacts,invalidateContacts};
+ return {overview,noteSelected,saveAudience,publish,publishWeb,receive,downloadReceived,downloadImage:safeImageDownload,privacy,setPrivacy,STATUS_MODES,verifyPublish,waContacts,invalidateContacts};
 }

@@ -1,3 +1,4 @@
+import {publishSelectedStatus} from '../services/status-selected-publish.mjs';
 import {groupMembershipEpoch,groupMembershipChanges,reconcileGroupMembership} from '../services/group-membership-events.mjs';
 import {createGroupListDelta} from '../services/group-list-delta.mjs';
 import {resolveGroupMemberName,bindGroupNameScope,persistGroupNameScope} from '../services/group-member-names.mjs';
@@ -185,7 +186,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
       let raw = "";
-      req.on("data", (c) => { raw += c; if (raw.length > 26e6) req.destroy(); });
+      req.on("data", (c) => { raw += c; if (raw.length > (req.path === "/api/status/publish-selected" ? 29e6 : 26e6)) req.destroy(); });
       req.on("end", () => {
         try { req.body = raw ? JSON.parse(raw) : {}; } catch { req.body = {}; }
         next();
@@ -330,17 +331,37 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   // [STATUS-UI v8.95.3] 🐞 كان الملف نفسه مفقوداً من المستودع ⇒ readFileSync يرمي
   // داخل المعالج ⇒ 404/بلا استجابة ⇒ window.StatusUI غير معرّف ⇒ «جارٍ تحميل الحالات…» للأبد.
   app.get('/status-web.js',(_req,res)=>{ servePublicJs(res, 'status-web.js'); });
-  app.get('/api/status/overview',guard(async uid=>statusWeb().overview(uid)));
+  app.get('/api/status/overview',guard(async(uid,req)=>{
+    if(chatNumberResolver?.singleAccountVerified?.(uid)!==true)throw Error('تعذر التحقق من جميع جلسات واتساب');
+    const rows=chatNumberResolver.list(uid).filter(r=>r.connected===true),source=String(req.query?.sourceNumberId||'');
+    if(rows.length!==1||rows[0].id!==source)throw Error('يجب اتصال الرقم المحدد وحده');
+    const ctx=chatContext(uid,source,true),phone=String(ctx.phone||'').replace(/^\+/,'');
+    const data=statusWeb().overview(uid);
+    if(String(data?.active||'').replace(/^\+/,'')!==phone||chatContext(uid,source,true).socket!==ctx.socket)throw Error('رقم الحالات لا يطابق الرقم المتحقق');
+    // Legacy contact caches and unbound status records may contain other numbers.
+    return {connected:true,active:phone,contacts:[],audience:[],contactsMeta:{total:0},history:(data.history||[]).filter(h=>String(h.account||'')===phone)};
+  }));
   // [STATUS-PRIVACY v8.95.4] 🌍 واتساب لا يسمح باختيار أفراد لكل حالة — المتغيّر هو
   // خصوصية الحالة في الحساب. نقرأها ونغيّرها من هنا بدل واجهة «جمهور» وهمية.
-  app.get('/api/status/privacy',guard(async uid=>statusWeb().privacy(uid)));
-  app.post('/api/status/privacy',parseJson,guard(async(uid,req)=>{
-    const svc = statusWeb();
-    if (typeof svc.setPrivacy !== 'function') throw Error('قسم الحالات لا يدعم تغيير الخصوصية في هذه النسخة');
-    return svc.setPrivacy(uid, { mode: req.body?.mode, excludeJids: req.body?.excludeJids });
+  app.get('/api/status/privacy',guard(async()=>{throw Error('لا يمكن تأكيد خصوصية الحالة من هذا القسم؛ تحقق منها في واتساب');}));
+  app.post('/api/status/privacy',parseJson,guard(async()=>{throw Error('تعديل جمهور الحالة من هنا متوقف مؤقتاً؛ غيّره من واتساب نفسه');}));
+  app.post('/api/status/audience',parseJson,guard(async()=>{throw Error('تعديل جمهور الحالة من هنا متوقف مؤقتاً');}));
+  app.post('/api/status/publish',parseJson,guard(async()=>{throw Error('حدّث التطبيق وحدد أرقام المستلمين قبل النشر؛ لم تُرسل الحالة');}));
+  // Explicit per-post recipients only; no legacy cached list or automatic fallback.
+  app.post('/api/status/publish-selected',parseJson,guard(async(uid,req)=>{
+    const source=String(req.body?.sourceNumberId||'');
+    const check=()=>{
+      if(chatNumberResolver?.singleAccountVerified?.(uid)!==true)throw Error('تعذر التحقق من جميع جلسات واتساب');
+      const rows=chatNumberResolver.list(uid).filter(r=>r.connected===true);
+      if(rows.length!==1 || rows[0].id!==source)throw Error('يجب اتصال الرقم المحدد وحده؛ لم تُستخدم جلسة أخرى');
+      return chatContext(uid,source,true);
+    };
+    const ctx=check(),phone=String(ctx.phone||'').replace(/^\+/,'');
+    const result=await publishSelectedStatus({socket:ctx.socket,phone,input:req.body,verifyIdentity:()=>{const now=check();if(now.socket!==ctx.socket||now.phone!==ctx.phone)throw Error('اتصال الرقم تغيّر؛ لم تُرسل الحالة')}});
+    // History failure after a send must not turn an ambiguous success into a retry.
+    try{statusService?.noteSelected?.(uid,{phone,type:req.body?.type,text:req.body?.text,caption:req.body?.caption,messageId:result.messageId,recipients:result.requestedRecipients})}catch{}
+    return result;
   }));
-  app.post('/api/status/audience',parseJson,guard(async(uid,req)=>statusWeb().saveAudience(uid,req.body?.jids)));
-  app.post('/api/status/publish',parseJson,guard(async(uid,req)=>statusWeb().publishWeb(uid,req.body)));
 
   const membersWeb=()=>{if(!memberService)throw Error('مركز الأعضاء غير جاهز');return memberService;};
   app.get('/member-manager.js',(_req,res)=>{ servePublicJs(res, 'member-manager.js'); });
