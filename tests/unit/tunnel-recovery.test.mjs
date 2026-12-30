@@ -147,3 +147,32 @@ test('explicit transport overrides reach the simulated cloudflared command',asyn
   assert.deepEqual(JSON.parse(readFileSync(argsFile,'utf8')),['tunnel','--no-autoupdate','--protocol','http2','--url','http://127.0.0.1:8011']);
  }finally{manager?.stopTunnel();globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;if(oldProtocol===undefined)delete process.env.BOT_TUNNEL_PROTOCOL;else process.env.BOT_TUNNEL_PROTOCOL=oldProtocol;if(oldStarts===undefined)delete process.env.FAKE_TUNNEL_STARTS;else process.env.FAKE_TUNNEL_STARTS=oldStarts;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
 });
+
+test('a large buffered cloudflared output batch cannot hide the candidate URL',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-batched-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR;
+ mkdirSync(join(tmp,'bin'));process.env.BOT_EXTERNAL_DEPS_DIR=tmp;
+ const script="#!/usr/bin/env node\nprocess.stderr.write('https://batched.trycloudflare.com\\n'+ 'x'.repeat(4096)+'\\n');setInterval(()=>{},1000);\n//";
+ writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});let manager,timer;
+ try{
+  globalThis.fetch=async()=>({ok:true,json:async()=>({ok:true})});manager=await import('../../dist/tunnel.mjs?large-batch');
+  const launch=manager.startTunnel(8011,()=>{});const result=await Promise.race([launch,new Promise(resolve=>{timer=setTimeout(()=>{manager.stopTunnel();resolve('timed out')},3000)})]);
+  assert.equal(result,'https://batched.trycloudflare.com');
+ }finally{clearTimeout(timer);manager?.stopTunnel();globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('one timeout after DNS failures does not end the longer verification early',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-mixed-')),oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldFetch=globalThis.fetch,oldNow=Date.now,oldSetTimeout=globalThis.setTimeout;process.env.BOT_EXTERNAL_DEPS_DIR=tmp;
+ let time=oldNow(),attempts=0,manager;
+ try{
+  Date.now=()=>time;
+  globalThis.setTimeout=(fn,ms,...args)=>oldSetTimeout(fn,0,...args);
+  globalThis.fetch=async(url)=>{
+   if(String(url).startsWith('https://cloudflare-dns.com/'))return {ok:true,text:async()=>'{"Status":3}'};
+   attempts++;if(attempts===1){const e=Error('dns');e.cause={code:'ENOTFOUND'};throw e}
+   if(attempts===2){time+=60000;throw Error('network timeout')}
+   return {ok:true,json:async()=>({ok:true})};
+  };
+  manager=await import('../../dist/tunnel.mjs?mixed-dns-timeout');
+  assert.equal(await manager._test.verifyUntilReady('https://mixed.trycloudflare.com',time+240000),true);assert.equal(attempts,3);
+ }finally{manager?.stopTunnel();globalThis.fetch=oldFetch;Date.now=oldNow;globalThis.setTimeout=oldSetTimeout;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;rmSync(tmp,{recursive:true,force:true})}
+});

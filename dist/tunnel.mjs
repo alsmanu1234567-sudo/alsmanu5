@@ -227,14 +227,15 @@ async function probeTunnel(base, timeoutMs = 15_000) {
 }
 
 async function verifyUntilReady(base, deadline, isActive = () => true) {
-  const started=Date.now();let attempts=0,lastDnsLog=0;
+  const started=Date.now();let attempts=0,lastDnsLog=0,sawDnsFailure=false;
   while (Date.now() < deadline && !stopped && isActive()) {
     const result=await probeTunnelDetailed(base, Math.min(4_000, Math.max(1_000, deadline - Date.now())));
     if (stopped || !isActive()) return false;
     if (result.ok) return true;
     if (result.reason==='dns') {
+      sawDnsFailure=true;
       if(!lastDnsLog || Date.now()-lastDnsLog>=30_000){diagnostic.write('probe','تعذّر حل اسم النفق؛ نحتفظ به ونواصل التحقق بدلاً من إنشاء نفق جديد');lastDnsLog=Date.now()}
-    } else if(Date.now()-started>=REGULAR_STARTUP_WAIT_MS) return false;
+    } else if(!sawDnsFailure && Date.now()-started>=REGULAR_STARTUP_WAIT_MS) return false;
     attempts++;
     await new Promise((resolve) => setTimeout(resolve, attempts<10?1000:5000));
   }
@@ -309,12 +310,17 @@ function spawnCloudflared(port, log, generation) {
     let outputTail = '';
     const onData = (chunk) => {
       // Cloudflared output can split an address across stream chunks.
-      outputTail = (outputTail + chunk.toString()).slice(-2048);
-      if (isProvisionRateLimit(outputTail)) rateLimited = true;
-      const url = [...outputTail.matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/ig)]
+      // Search the whole incoming chunk BEFORE truncating the carry-over.
+      // A busy event loop can deliver a large batch whose URL is far from its
+      // end; trimming first loses that valid URL and kills a connected tunnel.
+      const text = outputTail + chunk.toString();
+      if (isProvisionRateLimit(text)) rateLimited = true;
+      const url = [...text.matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/ig)]
         .map(match => validProviderUrl(match[0])).find(Boolean);
+      outputTail = text.slice(-2048);
       if (url && !candidate) {
         candidate = url;
+        diagnostic.write('process','عُثر على عنوان النفق في المخرجات؛ جارٍ التحقق قبل النشر');
         void verifyCandidate(url);
       }
     };
@@ -509,4 +515,4 @@ export async function startTunnel(port, logger, onUrl) {
   }
 }
 
-export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol, tunnelSpawnArgs, isProvisionRateLimit });
+export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol, tunnelSpawnArgs, isProvisionRateLimit, verifyUntilReady });
