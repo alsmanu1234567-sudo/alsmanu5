@@ -238,21 +238,22 @@ function mediaPayload({ buffer, kind = "image", caption = "", fileName = "", mim
   return { document: buffer, mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || undefined };
 }
 
-export async function sendDirectMedia({ uid, jid, buffer, kind, caption, fileName, mime, sock = null, quoted = null, sourceNumberId = null, resolveSocket = null } = {}) {
+export async function sendDirectMedia({ uid, jid, buffer, stream = null, streamBytes = null, streamVerified = null, kind, caption, fileName, mime, sock = null, quoted = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   if (!isDirectJid(chatJid)) throw new Error("المحادثة ليست فردية");
-  if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
-  const maxBytes=(kind === "video" ? 64 : 16)*1024*1024;
-  if (buffer.length > maxBytes) throw new Error(`الحجم أكبر من ${maxBytes/1024/1024} ميجابايت`);
+  const streamingVideo=kind === "video" && stream;
+  if (!streamingVideo && !buffer?.length) throw new Error("لم يُرسل أي ملف");
+  if (!streamingVideo && buffer.length > 16*1024*1024) throw new Error("الحجم أكبر من 16 ميجابايت");
   const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
-  const payload = mediaPayload({ buffer, kind, caption, fileName, mime });
+  const payload = mediaPayload({ buffer:streamingVideo?{stream}:buffer, kind, caption, fileName, mime });
   const key = guardCooldown(uid, chatJid, sourceNumberId);
   try {
     if (sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع؛ لم يُستخدم رقم آخر');
     const sent = await socket.sendMessage(chatJid, payload, quoted ? {quoted} : undefined);
+    if(streamingVideo&&typeof streamVerified==='function'&&!streamVerified())throw Error('تعذّر تأكيد رفع الفيديو كاملاً؛ راجع المحادثة');
     const field=payload.audio ? 'audioMessage' : payload.video ? 'videoMessage' : payload.image ? 'imageMessage' : 'documentMessage';
-    const fallback={ [field]: {mimetype:payload.mimetype,caption:payload.caption,fileName:payload.fileName,ptt:payload.ptt,fileLength:buffer.length} };
+    const fallback={ [field]: {mimetype:payload.mimetype,caption:payload.caption,fileName:payload.fileName,ptt:payload.ptt,fileLength:streamingVideo?Number(streamBytes?.())||0:buffer.length} };
     await record(uid, chatJid, sent, sent?.message || fallback, socket, sourceNumberId);
     return { ok: true, jid: chatJid, id: sent?.key?.id || null };
   } catch (error) {
