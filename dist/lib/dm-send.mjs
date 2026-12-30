@@ -242,7 +242,8 @@ export async function sendDirectMedia({ uid, jid, buffer, kind, caption, fileNam
   const chatJid = String(jid || "").trim();
   if (!isDirectJid(chatJid)) throw new Error("المحادثة ليست فردية");
   if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
-  if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
+  const maxBytes=(kind === "video" ? 64 : 16)*1024*1024;
+  if (buffer.length > maxBytes) throw new Error(`الحجم أكبر من ${maxBytes/1024/1024} ميجابايت`);
   const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
   const payload = mediaPayload({ buffer, kind, caption, fileName, mime });

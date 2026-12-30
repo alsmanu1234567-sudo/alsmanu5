@@ -2075,7 +2075,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       if(stickerUploadActive)return res.status(429).json({error:'يوجد ملصق قيد الرفع أو التحويل؛ انتظر قليلاً'});
       stickerUploadActive=true;let released=false;
       const release=()=>{if(!released){released=true;stickerUploadActive=false}};
-      res.once('finish',release);res.once('close',release);req.once('aborted',release);
+      req._chatUploadRelease=release;res.once('close',()=>{if(!ended)release()});req.once('aborted',()=>{if(!ended)release()});
       next();
     } catch(e){res.status(e.status||400).json({error:e.message});}
   },expressRaw,guard(async(uid,req)=>{
@@ -2191,7 +2191,25 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     return {sent:true,id};
   }));
 
-  app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
+  // Bound memory before buffering chat media. Video can be up to 64 MiB;
+  // other media retains its existing limit. Never retry an uncertain send.
+  let chatUploadBusy=false;
+  function chatMediaRaw(req,res,next){
+    const uid=authUid(req);if(!uid){req.resume();return res.status(401).json({error:'غير مصرح'});}
+    try{if(!isChatJid(canonChatJid(req.query?.jid)))throw Error('معرّف المحادثة غير صالح');chatContext(uid,req.query?.sourceNumberId,true)}
+    catch(error){req.resume();return res.status(Number(error.status)||400).json({error:error.message||'تعذّر التحقق من الرقم'})}
+    const limit=(String(req.query?.kind||'').toLowerCase()==='video'?64:16)*1024*1024,declared=Number(req.headers['content-length']);
+    if(Number.isFinite(declared)&&declared>limit){req.resume();return res.status(413).json({error:`حجم الملف أكبر من ${limit/1024/1024} ميجابايت`});}
+    if(chatUploadBusy){req.resume();return res.status(429).json({error:'يوجد ملف آخر قيد الإرسال؛ انتظر انتهاءه'});}
+    chatUploadBusy=true;let released=false,size=0,chunks=[],ended=false;
+    const release=()=>{if(!released){released=true;chatUploadBusy=false;chunks=[]}};
+    req._chatUploadRelease=release;res.once('close',()=>{if(!ended)release()});req.once('aborted',()=>{if(!ended)release()});
+    req.on('data',chunk=>{if(ended)return;size+=chunk.length;if(size>limit){ended=true;chunks=[];release();req.resume();if(!res.headersSent)res.status(413).json({error:`حجم الملف أكبر من ${limit/1024/1024} ميجابايت`});return;}chunks.push(chunk)});
+    req.once('end',()=>{if(ended)return;ended=true;req.body=Buffer.concat(chunks,size);chunks=[];next()});
+    req.once('error',()=>{if(ended)return;ended=true;release();if(!res.headersSent)res.status(400).json({error:'انقطع رفع الملف'})});
+  }
+  const chatMediaGuard=handler=>{const handle=guard(handler);return async(req,res)=>{try{await handle(req,res)}finally{req._chatUploadRelease?.()}}};
+  app.post("/api/wa/chat/send-media", chatMediaRaw, chatMediaGuard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const kind = String(req.query?.kind || "image").toLowerCase();
     const caption = String(req.query?.caption || "").slice(0, 900);
@@ -2201,15 +2219,17 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
     const buffer = req.body;
     if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
-    if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
+    const maxBytes=(kind === "video" ? 64 : 16)*1024*1024;
+    if (buffer.length > maxBytes) throw new Error(`الحجم أكبر من ${maxBytes/1024/1024} ميجابايت`);
     // [CHATS v8.58.0] وسائط المحادثة الفردية
     if (chatKind(jid) === "direct") {
       const {numberId:sourceNumberId,socket}=chatContext(uid,req.query?.sourceNumberId,true);
+      if(!singleStreamSafe(req,uid,sourceNumberId))throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
       const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, {sourceNumberId}) : null;
       if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
       const out = await DmSend.sendDirectMedia({ uid, jid, buffer, kind, caption, fileName,
         mime: String(req.headers["x-mime"] || ""), sourceNumberId, sock:socket,
-        quoted:quotedEntry?.raw || null, resolveSocket:()=>chatContext(uid,sourceNumberId,true).socket,
+        quoted:quotedEntry?.raw || null, resolveSocket:()=>singleStreamSafe(req,uid,sourceNumberId)?chatContext(uid,sourceNumberId,true).socket:null,
       });
       if(out.id)ChatMedia.putChatMedia(uid,sourceNumberId,jid,out.id,buffer);
       return { sent: true, jid, sourceNumberId, kind: "direct", id: out.id || null };
