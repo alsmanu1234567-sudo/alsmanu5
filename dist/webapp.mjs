@@ -144,16 +144,17 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
     const list=Object.values(groups||{}).map(g=>({id:String(g?.id||''),subject:String(g?.subject||'').slice(0,200)})).filter(g=>g.id.endsWith('@g.us'));
     groupMemberships.set(groupMembershipKey(uid,context.numberId),{socket:context.socket,until:Date.now()+60000,metadataUntil:Date.now()+30000,groups:list,ids:new Set(list.map(g=>g.id)),membershipEpoch:groupMembershipEpoch(uid,context.numberId)});
   };
-  const chatGroupSocket=async(uid,jid,sourceNumberId)=>{
+  const chatGroupSocket=async(uid,jid,sourceNumberId,{requireLive=false}={})=>{
     const context=chatContext(uid,sourceNumberId,true);
     if(groupMembershipChanges(uid,context.numberId)[jid])throw Error('لم تعد ضمن هذه المجموعة وفق آخر حدث عضوية');
     let valid=false;
-    try{const selected=await webResolveGroupSocket(uid,jid,context.phone);valid=selected.sock===context.socket}catch{}
+    if(!requireLive)try{const selected=await webResolveGroupSocket(uid,jid,context.phone);valid=selected.sock===context.socket}catch{}
     if(!valid){
       let membership=groupMemberships.get(groupMembershipKey(uid,context.numberId));
       if((!membership||membership.socket!==context.socket||membership.until<Date.now()||membership.membershipEpoch!==groupMembershipEpoch(uid,context.numberId))&&typeof context.socket.groupFetchAllParticipating==='function'){
+        const epoch=groupMembershipEpoch(uid,context.numberId);
         const groups=await context.socket.groupFetchAllParticipating();
-        if(chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+        if(!groups||typeof groups!=='object'||groupMembershipEpoch(uid,context.numberId)!==epoch||chatContext(uid,context.numberId,true).socket!==context.socket)throw Error('اتصال الرقم أو عضوية المجموعة تغيّرت');
         rememberGroups(uid,context,groups);membership=groupMemberships.get(groupMembershipKey(uid,context.numberId));
       }
       valid=!!membership&&membership.socket===context.socket&&membership.until>=Date.now()&&membership.membershipEpoch===groupMembershipEpoch(uid,context.numberId)&&membership.ids.has(jid);
@@ -1993,14 +1994,23 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
         message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
       };
     }
-    const context=chatContext(uid,req.body?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const context=await chatGroupSocket(uid,jid,req.body?.sourceNumberId,{requireLive:true}),sourceNumberId=context.numberId,scope={sourceNumberId};
     const quotedEntry=replyTo?CL().getMessage(uid,jid,replyTo,scope):null;
     if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
     const mentions=await validateGroupMentions(context.socket,jid,req.body?.mentions,text);
     if(chatContext(uid,sourceNumberId,true).socket!==context.socket)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     const out=await webSendGroupMessage(uid,jid,text,context.phone,{
       quoted:quotedEntry?.raw || null,mentions,chat:true,expectedSocket:context.socket,
-      validateSelected:()=>chatContext(uid,sourceNumberId,true).socket,
+      resolveChatGroup:async()=>{
+        const verified=await chatGroupSocket(uid,jid,sourceNumberId,{requireLive:true});
+        if(verified.socket!==context.socket||!singleStreamSafe(req,uid,sourceNumberId))throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+        const row=groupMemberships.get(groupMembershipKey(uid,sourceNumberId))?.groups?.find(g=>g.id===jid);
+        return {sock:context.socket,group:{id:jid,name:row?.subject||jid},phoneNumber:context.phone};
+      },
+      validateSelected:()=>{
+        if(groupMembershipChanges(uid,sourceNumberId)[jid]||!singleStreamSafe(req,uid,sourceNumberId))return null;
+        return chatContext(uid,sourceNumberId,true).socket;
+      },
     });
     CL().recordMessage(uid,jid,{key:out?.key || {id:`local-${Date.now()}`,remoteJid:jid,fromMe:true},
       message:mentions.length?{extendedTextMessage:{text,contextInfo:{mentionedJid:mentions}}}:{conversation:text},messageTimestamp:Math.floor(Date.now()/1000),pushName:'أنت'},
@@ -2183,10 +2193,9 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       if(out.id)ChatMedia.putChatMedia(uid,sourceNumberId,jid,out.id,buffer);
       return { sent: true, jid, sourceNumberId, kind: "direct", id: out.id || null };
     }
-    const context=chatContext(uid,req.query?.sourceNumberId,true),sourceNumberId=context.numberId,scope={sourceNumberId};
-    const selected = await webResolveGroupSocket(uid, jid, context.phone);
-    const sock = selected.sock;
-    if(sock!==context.socket || chatContext(uid,sourceNumberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    const context=await chatGroupSocket(uid,jid,req.query?.sourceNumberId,{requireLive:true}),sourceNumberId=context.numberId,scope={sourceNumberId};
+    const sock=context.socket;
+    if(chatContext(uid,sourceNumberId,true).socket!==sock||!singleStreamSafe(req,uid,sourceNumberId))throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo, scope) : null;
     if(replyTo && !quotedEntry)throw Error('الرسالة المقتبسة غير موجودة ضمن سجل هذا الرقم');
     const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
@@ -2203,7 +2212,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
         : isDocument
           ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
           : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
-    if(chatContext(uid,sourceNumberId,true).socket!==sock)throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
+    if(groupMembershipChanges(uid,sourceNumberId)[jid]||chatContext(uid,sourceNumberId,true).socket!==sock||!singleStreamSafe(req,uid,sourceNumberId))throw Error('اتصال الرقم أو عضوية المجموعة تغيّرت');
     const out = await sock.sendMessage(jid, payload, quoted);
     const id = out?.key?.id || null;
     if (id) {
@@ -2222,14 +2231,14 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
           message,
           messageTimestamp: Math.floor(Date.now() / 1000),
           pushName: "أنت",
-        }, { sock, sourceNumberId, groupName: selected.group?.name || null });
+        }, { sock, sourceNumberId, groupName: groupMemberships.get(groupMembershipKey(uid,sourceNumberId))?.groups?.find(g=>g.id===jid)?.subject || null });
       } catch {}
       const saved = CL().getMessage(uid, jid, id, scope);
       const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
+      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: context.phone, message: pubSaved });
       return;
     }
-    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: null });
+    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: context.phone, message: null });
   }));
 
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب

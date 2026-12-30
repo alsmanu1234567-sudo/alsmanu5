@@ -5,13 +5,14 @@ const uid='101',A='249100000001',B='249100000002',group='120363000000000001@g.us
 writeFileSync(join(dir,'bot-data','forward-chats.json'),JSON.stringify({groups:[{id:group,name:'A group',ownerUid:uid,phoneNumber:A},{id:group,name:'B group',ownerUid:uid,phoneNumber:B},{id:old,name:'Old unbound',ownerUid:uid}],channels:[]}));writeFileSync(join(dir,'bot-data','forward-rules.json'),'[]');
 const express=createRequire(import.meta.url)('express'),fw=await import('../../dist/forward.mjs'),CL=await import('../../dist/lib/chat-log.mjs');const {createWhatsAppNumberResolver}=await import('../../services/whatsapp-number-context.mjs'),{registerWebApp}=await import('../../dist/webapp.mjs'),{tokenForUser}=await import('../../dist/webapp-auth.mjs');
 const sent=[];const make=phone=>({user:{id:phone+'@s.whatsapp.net'},ws:{isOpen:true},sendMessage:async(jid,payload,options)=>{sent.push({phone,jid,payload,options});return {key:{id:payload.image?'MEDIA_ID':'TEXT_'+phone,remoteJid:jid,fromMe:true}}}});const a=make(A),b=make(B);fw.registerForwardSock('+'+A,a,uid);fw.registerForwardSock('+'+B,b,uid);
+a.groupFetchAllParticipating=b.groupFetchAllParticipating=async()=>({[group]:{id:group,subject:'verified'}});
 const sessions=new Map([[uid,a],[uid+'_+'+A,a],[uid+'_+'+B,b]]),numbers={[uid]:[{id:'num_A',number:'+'+A},{id:'num_B',number:'+'+B}]};const resolver=createWhatsAppNumberResolver({getUserNumbers:id=>numbers[id] || [],sessions});const app=express();registerWebApp(app,{chatNumberResolver:resolver});globalThis.__CHATLOG__=CL;
 const server=await new Promise(done=>{const s=app.listen(0,'127.0.0.1',()=>done(s))});const base='http://127.0.0.1:'+server.address().port;
 async function post(user,path,body){const r=await fetch(base+path,{method:'POST',headers:{'x-webapp-token':tokenForUser(user),'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,body:await r.json()}}
 async function media(id){const r=await fetch(base+'/api/wa/chat/send-media?jid='+encodeURIComponent(group)+'&sourceNumberId='+id+'&kind=image',{method:'POST',headers:{'x-webapp-token':tokenForUser(uid),'content-type':'application/octet-stream','x-mime':'image/jpeg'},body:Buffer.from('group B image')});return {status:r.status,body:await r.json()}}
 test.after(async()=>{delete globalThis.__CHATLOG__;await new Promise(done=>{server.close(done);server.closeAllConnections?.()});fw.unregisterForwardSock('+'+A,uid);fw.unregisterForwardSock('+'+B,uid);rmSync(dir,{recursive:true,force:true})});
 test('group HTTP text A, media B, scoped history, no fallback and no unbound legacy evidence',async()=>{
- const first=await post(uid,'/api/wa/chat/send',{jid:group,text:'hello A',sourceNumberId:'num_A'});assert.equal(first.status,200);assert.equal(sent[0].phone,A);
+ const first=await post(uid,'/api/wa/chat/send',{jid:group,text:'hello A',sourceNumberId:'num_A'});assert.equal(first.status,200,JSON.stringify(first.body));assert.equal(sent[0].phone,A);
  const second=await media('num_B');assert.equal(second.status,200);assert.equal(sent[1].phone,B);
  assert.equal(CL.listMessages(uid,group,10,{sourceNumberId:'num_A'})[0].text,'hello A');assert.equal(CL.listMessages(uid,group,10,{sourceNumberId:'num_B'})[0].id,'MEDIA_ID');assert.equal(CL.listMessages(uid,group).length,0);
  const img=await fetch(base+'/api/wa/chat/media?jid='+encodeURIComponent(group)+'&sourceNumberId=num_B&id=MEDIA_ID',{headers:{'x-webapp-token':tokenForUser(uid)}});assert.equal(await img.text(),'group B image');
@@ -53,7 +54,7 @@ test('single-account group list is scoped, and refuses multiple, unknown or chan
  const headers={'x-webapp-token':tokenForUser(uid)},url=base+'/api/wa/chat/groups-list?sourceNumberId=num_A';
  a.groupFetchAllParticipating=async()=>({[group]:{id:group,subject:'A only'}});const original=b.ws;b.ws={readyState:3};
  try{
-  let r=await fetch(url,{headers});assert.equal(r.status,200);let data=await r.json();assert.deepEqual(data.groups.map(x=>x.name),['A only']);assert.equal(data.groups[0].preview,'hello A');
+  let r=await fetch(url+'&refresh=1',{headers});assert.equal(r.status,200);let data=await r.json();assert.deepEqual(data.groups.map(x=>x.name),['A only']);assert.equal(data.groups[0].preview,'hello A');
   b.ws=original;r=await fetch(url,{headers});assert.notEqual(r.status,200);
   b.ws={readyState:3};sessions.set(uid+'_unknown',{user:{id:'opaque@lid'},ws:{isOpen:true},sendMessage(){}});r=await fetch(url,{headers});assert.notEqual(r.status,200);sessions.delete(uid+'_unknown');
   a.groupFetchAllParticipating=async()=>{b.ws=original;return {[group]:{id:group,subject:'A only'}}};r=await fetch(url+'&refresh=1',{headers});assert.notEqual(r.status,200);

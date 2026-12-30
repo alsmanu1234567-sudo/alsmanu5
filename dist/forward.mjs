@@ -4044,8 +4044,14 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
   if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
   if (!text || text.length > 3500) throw new Error("اكتب رسالة من 1 إلى 3500 حرف");
 
-  const selected = await webResolveGroupSocket(uid, groupId, phoneNumber, opts);
+  // The chat route can supply its own server-side membership resolver. It
+  // verifies the selected socket and live per-number group membership; never
+  // accept a membership claim from the request body or a browser cache.
+  const selected = opts.chat && opts.expectedSocket && typeof opts.validateSelected === 'function' && typeof opts.resolveChatGroup === 'function'
+    ? await opts.resolveChatGroup()
+    : await webResolveGroupSocket(uid, groupId, phoneNumber, opts);
   const { sock, group, phoneNumber: actualPhone } = selected;
+  if (opts.resolveChatGroup && (!sock || !group || !actualPhone)) throw new Error('المجموعة أو الرقم المحدد غير مؤكد');
   const key = `${uid}:${_normalizePhone(actualPhone || "")}:${groupId}`;
   const now = Date.now();
   const lastSent = _webGroupSendAt.get(key) || 0;
