@@ -242,8 +242,14 @@ async function verifyUntilReady(base, deadline, isActive = () => true) {
 }
 
 function tunnelProtocol(value = process.env.BOT_TUNNEL_PROTOCOL) {
-  const protocol = String(value || 'http2').toLowerCase().trim();
-  return ['http2', 'quic', 'auto'].includes(protocol) ? protocol : 'http2';
+  const protocol = String(value || '').toLowerCase().trim();
+  return ['http2', 'quic', 'auto'].includes(protocol) ? protocol : 'auto';
+}
+
+function tunnelSpawnArgs(port, protocol) {
+  // Like alsmanu6, leave the protocol flag out entirely for the automatic
+  // mode. cloudflared chooses QUIC and may fall back to HTTP/2 itself.
+  return ["tunnel", "--no-autoupdate", ...(protocol === 'auto' ? [] : ["--protocol", protocol]), "--url", `http://127.0.0.1:${port}`];
 }
 
 function isProvisionRateLimit(text) {
@@ -258,7 +264,7 @@ function spawnCloudflared(port, log, generation) {
       if (stopped || lifecycle !== generation) { resolve(null); return; }
       const protocol = tunnelProtocol();
       log(`[PUBLIC-LINK] بدء اتصال Cloudflare عبر ${protocol}`);
-      proc = spawn(BIN_PATH, ["tunnel", "--no-autoupdate", "--protocol", protocol, "--url", `http://127.0.0.1:${port}`], {
+      proc = spawn(BIN_PATH, tunnelSpawnArgs(port, protocol), {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, TUNNEL_ORIGIN_CERT: "" },
       });
@@ -503,4 +509,4 @@ export async function startTunnel(port, logger, onUrl) {
   }
 }
 
-export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol, isProvisionRateLimit });
+export const _test = Object.freeze({ validProviderUrl, probeTunnel, retryDelay, tunnelProtocol, tunnelSpawnArgs, isProvisionRateLimit });

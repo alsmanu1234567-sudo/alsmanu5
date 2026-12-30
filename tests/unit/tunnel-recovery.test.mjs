@@ -18,19 +18,21 @@ test('simulated cloudflared exit is cleared, regenerated and verified automatica
   manager=await import('../../dist/tunnel.mjs?recovery-test');manager.setTunnelUrlHook(url=>events.push(['ready',url]));manager.setTunnelClearHook(()=>events.push(['clear']));
   assert.equal(await manager.startTunnel(8011,()=>{}),'https://fake1.trycloudflare.com');
   const args=JSON.parse((await import('node:fs')).readFileSync(starts+'.args','utf8'));
-  assert.equal(args[args.indexOf('--protocol')+1],'http2');
+  assert.deepEqual(args,['tunnel','--no-autoupdate','--url','http://127.0.0.1:8011']);
   await waitFor(()=>readFileSync(join(tmp,'tunnel.log'),'utf8').includes('secretpart')===false);
-  const initialLog=readFileSync(join(tmp,'tunnel.log'),'utf8');assert.match(initialLog,/cloudflared-err/);assert.match(initialLog,/protocol=http2/);assert.doesNotMatch(initialLog,/secretparttail/);
+  const initialLog=readFileSync(join(tmp,'tunnel.log'),'utf8');assert.match(initialLog,/cloudflared-err/);assert.match(initialLog,/protocol=auto/);assert.doesNotMatch(initialLog,/secretparttail/);
   await waitFor(()=>events.some(e=>e[0]==='clear'));
   await waitFor(()=>manager.tunnelUrl()==='https://fake2.trycloudflare.com');
   await waitFor(()=>events.some(e=>e[1]==='https://fake2.trycloudflare.com'));
   assert.deepEqual(events.slice(0,3),[['ready','https://fake1.trycloudflare.com'],['clear'],['ready','https://fake2.trycloudflare.com']]);
   assert.ok(probes.every(p=>p.redirect==='error'&&!JSON.stringify(p).includes('token')));
   assert.deepEqual([1,2,3,4,5,6].map(manager._test.retryDelay),[5000,10000,20000,40000,60000,60000]);
-  assert.equal(manager._test.tunnelProtocol(undefined),'http2');
+  assert.equal(manager._test.tunnelProtocol(''),'auto');
   assert.equal(manager._test.tunnelProtocol('quic'),'quic');
   assert.equal(manager._test.tunnelProtocol('auto'),'auto');
-  assert.equal(manager._test.tunnelProtocol('nonsense'),'http2');
+  assert.equal(manager._test.tunnelProtocol('nonsense'),'auto');
+  assert.deepEqual(manager._test.tunnelSpawnArgs(8011,'http2'),['tunnel','--no-autoupdate','--protocol','http2','--url','http://127.0.0.1:8011']);
+  assert.deepEqual(manager._test.tunnelSpawnArgs(8011,'quic'),['tunnel','--no-autoupdate','--protocol','quic','--url','http://127.0.0.1:8011']);
  }finally{manager?.stopTunnel();await sleep(100);globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;delete process.env.FAKE_TUNNEL_STARTS;rmSync(tmp,{recursive:true,force:true})}
 });
 
@@ -132,4 +134,16 @@ test('DNS failure alone does not kill an already verified running tunnel',async(
   assert.equal(await manager.startTunnel(8011,()=>{}),'https://dns-health.trycloudflare.com');dnsFail=true;
   for(let i=0;i<8;i++)await callback();assert.equal(manager.tunnelUrl(),'https://dns-health.trycloudflare.com');assert.equal(cleared,0);
  }finally{manager?.stopTunnel();globalThis.setInterval=oldInterval;globalThis.clearInterval=oldClearInterval;globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('explicit transport overrides reach the simulated cloudflared command',async()=>{
+ const tmp=mkdtempSync(join(tmpdir(),'fake-tunnel-protocol-')),oldFetch=globalThis.fetch,oldDir=process.env.BOT_EXTERNAL_DEPS_DIR,oldProtocol=process.env.BOT_TUNNEL_PROTOCOL,oldStarts=process.env.FAKE_TUNNEL_STARTS;
+ mkdirSync(join(tmp,'bin'));process.env.BOT_EXTERNAL_DEPS_DIR=tmp;const argsFile=join(tmp,'args');process.env.FAKE_TUNNEL_STARTS=argsFile;
+ const script="#!/usr/bin/env node\nrequire('fs').writeFileSync(process.env.FAKE_TUNNEL_STARTS,JSON.stringify(process.argv.slice(2)));process.stderr.write('https://protocol.trycloudflare.com\\n');setInterval(()=>{},1000);\n//";
+ writeFileSync(join(tmp,'bin','cloudflared'),script+' '.repeat(10_000_001),{mode:0o755});let manager;
+ try{
+  process.env.BOT_TUNNEL_PROTOCOL='http2';globalThis.fetch=async()=>({ok:true,json:async()=>({ok:true})});
+  manager=await import('../../dist/tunnel.mjs?explicit-protocol');assert.equal(await manager.startTunnel(8011,()=>{}),'https://protocol.trycloudflare.com');
+  assert.deepEqual(JSON.parse(readFileSync(argsFile,'utf8')),['tunnel','--no-autoupdate','--protocol','http2','--url','http://127.0.0.1:8011']);
+ }finally{manager?.stopTunnel();globalThis.fetch=oldFetch;if(oldDir===undefined)delete process.env.BOT_EXTERNAL_DEPS_DIR;else process.env.BOT_EXTERNAL_DEPS_DIR=oldDir;if(oldProtocol===undefined)delete process.env.BOT_TUNNEL_PROTOCOL;else process.env.BOT_TUNNEL_PROTOCOL=oldProtocol;if(oldStarts===undefined)delete process.env.FAKE_TUNNEL_STARTS;else process.env.FAKE_TUNNEL_STARTS=oldStarts;await sleep(100);rmSync(tmp,{recursive:true,force:true})}
 });
