@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
 const root=mkdtempSync(join(tmpdir(),'transcript-test-'));process.env.BOT_EXTERNAL_DEPS_DIR=root;process.env.BOT_DATA_DIR=root;process.env.DEVELOPER_ID='111';process.env.WEBAPP_OPEN='false';
 const {default:express}=await import('express');const log=await import('../../dist/lib/chat-log.mjs');const media=await import('../../dist/lib/chat-media-scope.mjs');const {tokenForUser}=await import('../../dist/webapp-auth.mjs');const {registerWebApp}=await import('../../dist/webapp.mjs');const {createPrivateChatArchive}=await import('../../services/private-chat-archive.mjs');
 const docs=new Map();let ver=0,failPut=false,uploads=0;const realFetch=globalThis.fetch;
@@ -20,6 +20,14 @@ test('transcription is authenticated, scoped, locally persisted, synced and reco
  assert.equal(log.getMessage('111',jid,'same',{sourceNumberId:'a'}).transcript,'هذا نص صوتي');
  const group='123@g.us';voice(group,'group');r=await req('/api/wa/chat/transcript',owner,{jid:group,id:'group',sourceNumberId:'a'});assert.equal(r.data.savedToGithub,true);assert.equal(uploads,2);
  voice(jid,'once','a',true);assert.notEqual((await req('/api/wa/chat/transcript',owner,{jid,id:'once',sourceNumberId:'a'})).status,200);assert.equal(uploads,2);
+ // Display duration is untrusted metadata; inspect the actual file before exceeding the limit.
+ const fixture=readFileSync(new URL('../fixtures/voice-5-seconds.ogg',import.meta.url));
+ function withDuration(id,buffer,seconds){log.recordMessage('111',jid,{key:{remoteJid:jid,id},message:{audioMessage:{mimetype:'audio/ogg',fileLength:buffer.length,seconds,ptt:true}}},{sourceNumberId:'a'});media.putChatMedia('111','a',jid,id,buffer)}
+ withDuration('display300',fixture,300);r=await req('/api/wa/chat/transcript',owner,{jid,id:'display300',sourceNumberId:'a'});assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(uploads,3);
+ withDuration('unknown300',Buffer.from('not audio'),300);r=await req('/api/wa/chat/transcript',owner,{jid,id:'unknown300',sourceNumberId:'a'});assert.notEqual(r.status,200);assert.equal(uploads,3);
+ const size=281*8000*2,wav=Buffer.alloc(size+44);wav.write('RIFF',0);wav.writeUInt32LE(size+36,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(size,40);
+ withDuration('long300',wav,300);r=await req('/api/wa/chat/transcript',owner,{jid,id:'long300',sourceNumberId:'a'});assert.notEqual(r.status,200);assert.equal(uploads,3);
+
  await archive.clearLocal();log._resetChatLog();
  const restored=await req('/api/wa/chat/messages?jid=123%40s.whatsapp.net&sourceNumberId=a');assert.equal(restored.data.messages.find(x=>x.id==='same').transcript,'هذا نص صوتي');
  const restoredGroup=await req('/api/wa/chat/messages?jid=123%40g.us&sourceNumberId=a');assert.equal(restoredGroup.data.messages.find(x=>x.id==='group').transcript,'هذا نص صوتي');

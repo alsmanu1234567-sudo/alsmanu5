@@ -228,32 +228,33 @@ export async function sendDirectText({ uid, jid, text, quoted = null, sock = nul
   }
 }
 
-function mediaPayload({ buffer, kind = "image", caption = "", fileName = "", mime = "" }) {
+function mediaPayload({ buffer, kind = "image", caption = "", fileName = "", mime = "", voiceDisplaySeconds = null }) {
   const isVoice = kind !== "document" && (kind === "ptt" || kind === "voice" || String(mime).startsWith("audio/"));
   const isVideo = kind !== "document" && (kind === "video" || String(mime).startsWith("video/"));
   const isImage = kind !== "document" && (kind === "image" || String(mime).startsWith("image/"));
-  if (isVoice) return { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: true, caption: caption || undefined };
+  if (isVoice) return { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: true, caption: caption || undefined, ...(voiceDisplaySeconds!==null?{seconds:voiceDisplaySeconds}:{}) };
   if (isVideo) return { video: buffer, mimetype: mime || "video/mp4", caption: caption || undefined };
   if (isImage) return { image: buffer, mimetype: mime || "image/jpeg", caption: caption || undefined };
   return { document: buffer, mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || undefined };
 }
 
-export async function sendDirectMedia({ uid, jid, buffer, stream = null, streamBytes = null, streamVerified = null, kind, caption, fileName, mime, sock = null, quoted = null, sourceNumberId = null, resolveSocket = null } = {}) {
+export async function sendDirectMedia({ uid, jid, buffer, stream = null, streamBytes = null, streamVerified = null, kind, caption, fileName, mime, voiceDisplaySeconds = null, sock = null, quoted = null, sourceNumberId = null, resolveSocket = null } = {}) {
   const chatJid = String(jid || "").trim();
   if (!isDirectJid(chatJid)) throw new Error("المحادثة ليست فردية");
+  if(voiceDisplaySeconds!==null && (kind!=='ptt'||!Number.isSafeInteger(voiceDisplaySeconds)||voiceDisplaySeconds<1||voiceDisplaySeconds>4294967295))throw Error('مدة عرض الصوت غير صالحة');
   const streamingVideo=kind === "video" && stream;
   if (!streamingVideo && !buffer?.length) throw new Error("لم يُرسل أي ملف");
   if (!streamingVideo && buffer.length > 16*1024*1024) throw new Error("الحجم أكبر من 16 ميجابايت");
   const socket = sourceNumberId == null ? (sock || resolveDirectSock(uid, chatJid)) : sock;
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
-  const payload = mediaPayload({ buffer:streamingVideo?{stream}:buffer, kind, caption, fileName, mime });
+  const payload = mediaPayload({ buffer:streamingVideo?{stream}:buffer, kind, caption, fileName, mime, voiceDisplaySeconds });
   const key = guardCooldown(uid, chatJid, sourceNumberId);
   try {
     if (sourceNumberId != null && (!socketConnected(socket) || typeof resolveSocket !== 'function' || resolveSocket() !== socket)) throw new Error('اتصال الرقم المحدد تغيّر أو انقطع؛ لم يُستخدم رقم آخر');
     const sent = await socket.sendMessage(chatJid, payload, quoted ? {quoted} : undefined);
     if(streamingVideo&&typeof streamVerified==='function'&&!streamVerified())throw Error('تعذّر تأكيد رفع الفيديو كاملاً؛ راجع المحادثة');
     const field=payload.audio ? 'audioMessage' : payload.video ? 'videoMessage' : payload.image ? 'imageMessage' : 'documentMessage';
-    const fallback={ [field]: {mimetype:payload.mimetype,caption:payload.caption,fileName:payload.fileName,ptt:payload.ptt,fileLength:streamingVideo?Number(streamBytes?.())||0:buffer.length} };
+    const fallback={ [field]: {mimetype:payload.mimetype,caption:payload.caption,fileName:payload.fileName,ptt:payload.ptt,seconds:payload.seconds,fileLength:streamingVideo?Number(streamBytes?.())||0:buffer.length} };
     await record(uid, chatJid, sent, sent?.message || fallback, socket, sourceNumberId);
     return { ok: true, jid: chatJid, id: sent?.key?.id || null };
   } catch (error) {

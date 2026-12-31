@@ -2228,6 +2228,14 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
   app.post("/api/wa/chat/send-media", chatMediaRaw, chatMediaGuard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const kind = String(req.query?.kind || "image").toLowerCase();
+    // Optional display metadata only: never alter or pad the encoded audio.
+    const rawVoiceSeconds=req.query?.voiceDisplaySeconds;
+    let voiceDisplaySeconds=null;
+    if(rawVoiceSeconds!==undefined){
+      if(kind!=='ptt'||typeof rawVoiceSeconds!=='string'||!/^\d{1,10}$/.test(rawVoiceSeconds))throw Error('مدة عرض الصوت يجب أن تكون عدداً صحيحاً بالثواني');
+      voiceDisplaySeconds=Number(rawVoiceSeconds);
+      if(!Number.isSafeInteger(voiceDisplaySeconds)||voiceDisplaySeconds<1||voiceDisplaySeconds>4294967295)throw Error('مدة عرض الصوت خارج النطاق المسموح');
+    }
     const caption = String(req.query?.caption || "").slice(0, 900);
     const replyTo = String(req.query?.replyTo || "").trim();
     const phoneNumber = String(req.query?.phoneNumber || "").trim();
@@ -2246,12 +2254,12 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       const upload=streamingVideo?guardedVideoStream(req,()=>{if(!valid())throw Error('اتصال الرقم المحدد تغيّر أو انقطع')}):null;
       try{
         const out = await DmSend.sendDirectMedia({ uid, jid, buffer, stream:upload?.stream,streamBytes:upload?.bytes,streamVerified:upload?.verified,kind, caption, fileName,
-          mime: String(req.headers["x-mime"] || ""), sourceNumberId, sock:socket,
+          mime: String(req.headers["x-mime"] || ""), sourceNumberId, sock:socket, voiceDisplaySeconds,
           quoted:quotedEntry?.raw || null, resolveSocket:()=>valid()?socket:null,
         });
         if(upload&&!upload.verified())throw Error('تعذّر تأكيد رفع الفيديو كاملاً؛ راجع المحادثة');
         if(out.id && !streamingVideo && !String(req.headers['x-mime']||'').startsWith('video/'))ChatMedia.putChatMedia(uid,sourceNumberId,jid,out.id,buffer);
-        return { sent: true, jid, sourceNumberId, kind: "direct", id: out.id || null };
+        return { sent: true, jid, sourceNumberId, kind: "direct", id: out.id || null, ...(voiceDisplaySeconds!==null?{voiceDisplaySeconds}: {}) };
       }finally{upload?.close()}
     }
     const context=await chatGroupSocket(uid,jid,req.query?.sourceNumberId,{requireLive:true}),sourceNumberId=context.numberId,scope={sourceNumberId};
@@ -2273,7 +2281,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       if(verified.socket!==sock||!singleStreamSafe(req,uid,sourceNumberId))throw Error('اتصال الرقم المحدد تغيّر أو انقطع');
     }):null;
     const payload = isVoice
-      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" }
+      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt", ...(voiceDisplaySeconds!==null?{seconds:voiceDisplaySeconds}:{}) }
       : isVideo
         ? { video: upload?{stream:upload.stream}:buffer, caption: caption || undefined, mimetype: mime || "video/mp4" }
         : isDocument
@@ -2286,7 +2294,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       if(!isVideo)try { ChatMedia.putChatMedia(uid,sourceNumberId,jid,id,buffer); } catch {}
       try {
         const message = out?.message || (isVoice
-          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
+          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt", fileLength:buffer.length, ...(voiceDisplaySeconds!==null?{seconds:voiceDisplaySeconds}:{}) } }
           : isVideo
             ? { videoMessage: { mimetype: mime || "video/mp4", caption: caption || null, fileLength: mediaBytes } }
             : isDocument
@@ -2302,7 +2310,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       } catch {}
       const saved = CL().getMessage(uid, jid, id, scope);
       const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-      res.json({ sent: true, jid, id, kind: actualKind, bytes: mediaBytes, phoneNumber: context.phone, message: pubSaved });
+      res.json({ sent: true, jid, id, kind: actualKind, bytes: mediaBytes, phoneNumber: context.phone, message: pubSaved, ...(voiceDisplaySeconds!==null?{voiceDisplaySeconds}:{}) });
       return;
     }
     res.json({ sent: true, jid, id: null, kind: actualKind, bytes: mediaBytes, phoneNumber: context.phone, message: null });
@@ -2356,11 +2364,16 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       if(!text){
         const bytes=Number(entry.fileLength),seconds=Number(entry.seconds);
         if(!Number.isFinite(bytes)||bytes<=0||bytes>15*1024*1024)throw Error('يجب أن يكون حجم الصوت معروفاً ولا يتجاوز 15 ميغابايت');
-        if(Number.isFinite(seconds)&&seconds>280)throw Error('الحد الأقصى حالياً 4 دقائق و40 ثانية للصوت الواحد');
         const out=await fetchChatMedia(uid,jid,id,sourceNumberId,req);
         if(out.error)throw Error(out.error);
         if(out.buffer.length>15*1024*1024)throw Error('حجم الصوت يتجاوز 15 ميغابايت');
         if(out.entry?.viewOnce||out.entry?.revoked||!['audio','ptt'].includes(out.entry?.type))throw Error('الرسالة غير متاحة للتحويل');
+        if(Number.isFinite(seconds)&&seconds>280){
+          // Display metadata can be deliberately different. Fail closed if the
+          // actual file duration cannot be checked or exceeds the same limit.
+          let actual;try{const {getAudioDuration}=await import('@whiskeysockets/baileys/lib/Utils/messages-media.js');actual=await getAudioDuration(out.buffer)}catch{}
+          if(!Number.isFinite(actual)||actual<=0||actual>280)throw Error('الحد الأقصى حالياً 4 دقائق و40 ثانية للصوت الواحد، أو تعذّر التحقق من مدته');
+        }
         const {speechToText}=await import('./services/media/freetts-stt-client.mjs');
         const result=await speechToText(out.buffer,{mimetype:out.entry.mimetype||'audio/ogg'});
         if(!result.ok)throw Error(result.error||'تعذر تحويل الصوت');
