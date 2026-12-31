@@ -398,6 +398,19 @@ function emitEntryUpdate(uid, jid, entry, sourceNumberId = null) {
   } catch { }
 }
 
+// Match only verified socket identities or a locally known quoted message.
+const personalCanon = value => String(value||'').toLowerCase().replace(/:\d+(?=@)/,'').replace(/@c\.us$/,'@s.whatsapp.net');
+function personalFlags(entry, sock, chat) {
+  if(entry.fromMe)return {replyToMe:false,mentionedMe:false};
+  const self=new Set([sock?.user?.id,sock?.user?.lid,sock?.user?.pn,sock?.user?.phoneNumber].map(personalCanon).filter(x=>/^\d+@(lid|s\.whatsapp\.net)$/.test(x)));
+  const mentionedMe=(entry.mentions||[]).some(id=>self.has(personalCanon(id)));
+  const quoted=entry.replyTo&&chat?.msgs?.find(m=>String(m.id)===String(entry.replyTo));
+  // If the quoted entry exists it is authoritative even when a spoofed
+  // participant claims the quote belongs to the current account.
+  const replyToMe=Boolean(entry.replyTo && (quoted ? quoted.fromMe===true : self.has(personalCanon(entry.replyParticipant))));
+  return {replyToMe,mentionedMe};
+}
+
 function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null } = {}) {
   const id = String(msg?.key?.id || "");
   const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
@@ -457,6 +470,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     translatedAt: null,
     mentions: [...new Set((Array.isArray(ctx?.mentionedJid)?ctx.mentionedJid:[]).map(x=>String(x||'').toLowerCase().replace(/:\d+@/,'@').replace(/@c\.us$/,'@s.whatsapp.net')).filter(x=>/^\d{1,30}@(lid|s\.whatsapp\.net)$/.test(x)))].slice(0,100),
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
+    replyParticipant: ctx?.participant || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
     ack: publicAckFromWhatsApp(msg?.status), ackVersion: 2,
@@ -534,6 +548,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       if (contentUpgrade || timestampCorrection) {
         const keepTs=timestampCorrection?incomingTimestamp:existing.ts;
         const rebuilt = contentUpgrade?entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: keepTs }):{};
+        if(contentUpgrade)Object.assign(rebuilt,personalFlags(rebuilt,sock||chat.sock,chat));
         Object.assign(existing, rebuilt, { ack:Math.max(priorAck,updateAck,Number(rebuilt.ack)||0),ackVersion:2,ts: keepTs, timestampSource:timestampCorrection?'wa':existing.timestampSource, messageOrder:existing.messageOrder, transcript: existing.transcript || null, transcriptAt: existing.transcriptAt || null });
         chat.msgs.sort(compareChatMessages);
         if(sourceNumberId != null)existing.sourceNumberId=sourceNumberId;
@@ -545,7 +560,8 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null, so
       return true;
     }
 
-    const entry = entryFor(chatJid, msg, { sock, groupName });
+    const entry = entryFor(chatJid, msg, { sock: sock||chat.sock, groupName });
+    Object.assign(entry,personalFlags(entry,sock||chat.sock,chat));
     entry.messageOrder=nextMessageOrder();
     if(sourceNumberId != null)entry.sourceNumberId=sourceNumberId;
     chat.msgs.push(entry);
@@ -571,7 +587,7 @@ export function listMessages(uid, jid, limit = 80, {sourceNumberId = null} = {})
   try {
     const chat = bucket(canonUid(uid), sourceNumberId).get(canonJid(jid));
     if (!chat) return [];
-    return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
+    return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, ...personalFlags(rest,chat.sock,chat), time: fmtTime(rest.ts) }));
   } catch { return []; }
 }
 

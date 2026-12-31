@@ -78,7 +78,7 @@ export function validateWebReply(uid, input, existing = {}, {sourceNumberId=null
   if(!['exact','contains','starts','ends','regex'].includes(triggerType)) throw Error('نوع التطابق غير صالح');
   if(triggerType==='regex') { try { new RegExp(trigger); } catch { throw Error('التعبير المنتظم غير صالح'); } }
   const replyType=String(input.replyType||'text'); if(!TYPES.has(replyType)) throw Error('نوع الرد غير مدعوم');
-  const target=String(input.target||'all'); if(!['all','self','specific','multiple'].includes(target)) throw Error('الهدف غير صالح');
+  const target=String(input.target||'all'); if(!['all','not_me','self','specific','multiple'].includes(target)) throw Error('الهدف غير صالح');
   const targetNumbers=(Array.isArray(input.targetNumbers)?input.targetNumbers:String(input.targetNumbers||'').split(/[\s,،]+/)).map(x=>String(x).replace(/\D/g,'')).filter(Boolean);
   if (targetNumbers.length>100 || targetNumbers.some(n=>n.length<7||n.length>15) || (['specific','multiple'].includes(target)&&!targetNumbers.length) || (target==='specific' && targetNumbers.length!==1)) throw Error('أدخل أرقاماً دولية صالحة للهدف');
   const scope=String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');

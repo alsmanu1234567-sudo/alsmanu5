@@ -1367,7 +1367,7 @@ export function registerWebApp(app, { privateChatArchive, privatePushNotificatio
       const jid=canonChatJid(group?.id);if(!/^[A-Za-z0-9._-]{1,100}@g\.us$/i.test(jid))throw Error('قائمة المجموعات غير مكتملة؛ احتُفظ بالمحفوظ محلياً');
       if(membershipChanges[jid])continue;
       const recent=log.listMessages(uid,jid,log.CHAT_LOG_LIMITS?.perChat||60,scope),last=recent[recent.length-1]||null;
-      const observed=recent.filter(m=>m?.id).map(m=>({id:String(m.id),fromMe:!!m.fromMe,silent:!!m.silent,mentioned:!m.fromMe&&(m.mentions||[]).some(id=>selfIds.has(canonSelf(id)))}));
+      const observed=recent.filter(m=>m?.id).map(m=>({id:String(m.id),fromMe:!!m.fromMe,silent:!!m.silent,mentioned:!m.fromMe&&(m.mentionedMe||(m.mentions||[]).some(id=>selfIds.has(canonSelf(id)))),replied:!m.fromMe&&Boolean(m.replyToMe)}));
       rows.push({jid,name:String(group.subject||'مجموعة').slice(0,200),lastTs:Number(last?.ts)||0,observed,
         preview:last?.revoked?'حُذفت هذه الرسالة':last?.viewOnce?'رسالة عرض مرة':String(last?.text||last?.type||'').slice(0,250),
         fromMe:!!last?.fromMe});

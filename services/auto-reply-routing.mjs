@@ -116,6 +116,7 @@ export function matchesReplyTarget(rule, msg) {
   // «الجميع» يعني كل الرسائل التي تمر في مسار الرد، بما فيها رسائل صاحب
   // الرقم نفسه. منع الحلقة يتم عبر isGeneratedAutoReply لا عبر استثناء fromMe.
   if (target === 'all') return true;
+  if (target === 'not_me') return msg?.key?.fromMe === false;
   if (target === 'unknown' || target === 'unknown-person' || target === 'unknown_person') {
     if (msg?.unknownPersonPolicy?.blockUnknownAutoReplies === true) return false;
     return !msg?.key?.fromMe && isPrivateMessage(msg) && !isKnownPersonMessage(msg);
