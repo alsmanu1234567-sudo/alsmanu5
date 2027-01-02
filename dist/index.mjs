@@ -298442,6 +298442,18 @@ ${nameLine}${statusLine}`;
             return;
           }
         }
+        // Public Instagram reel and visible comments; never use another number's socket.
+        if (trimmed === (myS.instagramCommentsCmd || "/تعليقات") || trimmed.startsWith((myS.instagramCommentsCmd || "/تعليقات") + " ")) {
+          if (myS.instagramCommentsEnabled === false) return;
+          try {
+            const { handleInstagramCommentsCommand } = await import("../services/instagram-public-comments.mjs");
+            await handleInstagramCommentsCommand({text:trimmed,settings:myS,sock:activeSock,jid,number:_selfNumForSettings,uid:userId});
+          } catch (err) {
+            logger.warn({error:String(err?.message||err).slice(0,120)}, "[MyMsgs] Instagram comments failed");
+            try { await activeSock.sendMessage(jid,{text:"تعذّر تنفيذ طلب إنستغرام؛ حاول لاحقاً."}); } catch {}
+          }
+          return;
+        }
         if (trimmed === "/تعيين_مجموعة_الفيديو") {
           if (!isGroup) {
             try { await activeSock.sendMessage(jid, { text: "أرسل هذا الأمر داخل المجموعة الخاصة التي تريد تخصيصها لتنزيل الفيديوهات." }); } catch {}
