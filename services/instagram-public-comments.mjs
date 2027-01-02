@@ -11,9 +11,30 @@ const busy=new Set();
 export function instagramPublicUrl(input){
   let u;try{u=new URL(String(input||'').trim())}catch{throw Error('أرسل رابط فيديو إنستغرام عاماً صالحاً')}
   if(u.protocol!=='https:'||u.username||u.password||u.port||!['instagram.com','www.instagram.com'].includes(u.hostname.toLowerCase()))throw Error('الرابط يجب أن يكون من instagram.com فقط');
+  // Share links contain an opaque token, not the post shortcode. Keep the
+  // path but drop tracking query parameters and resolve them on Instagram.
+  const share=u.pathname.match(/^\/share\/(?:(reel|p)\/)?([A-Za-z0-9_-]{5,100})\/?$/i);
+  if(share)return {url:`https://www.instagram.com/share/${share[1]?share[1].toLowerCase()+'/':''}${share[2]}/`,code:null};
   const match=u.pathname.match(/^\/(?:[A-Za-z0-9._]{1,30}\/)?(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,30})\/?$/i);
-  if(!match)throw Error('أرسل رابط فيديو أو ريل إنستغرام كاملاً');
+  if(!match)throw Error('أرسل رابط فيديو أو ريل أو مشاركة إنستغرام صالحاً');
   return {url:`https://www.instagram.com/${match[1].toLowerCase()==='reels'?'reel':match[1].toLowerCase()}/${match[2]}/`,code:match[2]};
+}
+
+export async function resolveInstagramPublicUrl(input,{fetchImpl=fetch}={}){
+  let item=instagramPublicUrl(input);if(item.code)return item;
+  const seen=new Set();
+  for(let hops=0;hops<5;hops++){
+    if(seen.has(item.url))break;seen.add(item.url);
+    let response;
+    try{response=await fetchImpl(item.url,{headers:{'user-agent':UA,accept:'text/html'},redirect:'manual',signal:AbortSignal.timeout(12000)})}
+    catch{const e=Error('تعذّر فتح رابط المشاركة من إنستغرام');e.code='IG_SHARE_UNRESOLVED';throw e}
+    const location=response.headers.get('location');
+    try{await response.body?.cancel()}catch{}
+    if(![301,302,303,307,308].includes(response.status)||!location||location.length>2048)break;
+    try{item=instagramPublicUrl(new URL(location,item.url).href)}catch{break}
+    if(item.code)return item;
+  }
+  const e=Error('تعذّر تحديد الفيديو من رابط المشاركة؛ قد يحتاج تسجيل دخول. افتح الفيديو وانسخ رابط الريل المباشر.');e.code='IG_SHARE_UNRESOLVED';throw e;
 }
 function safeVideoUrl(value){
   let u;try{u=new URL(value)}catch{return null}
@@ -58,7 +79,7 @@ export function parsePublicInstagram(html,code){
   return {mediaId:typeof media.pk==='string'?media.pk:(Number.isSafeInteger(media.pk)?String(media.pk):''),videoUrl:video,isVideo:Number(media.media_type)===2,reportedCount:media.comment_count!=null&&Number.isFinite(Number(media.comment_count))?Number(media.comment_count):null,connection,token};
 }
 export async function collectPublicInstagram(input,{fetchImpl=fetch,onProgress=()=>{}}={}){
-  const {url,code}=instagramPublicUrl(input);const h={'user-agent':UA,accept:'text/html'};
+  const {url,code}=await resolveInstagramPublicUrl(input,{fetchImpl});const h={'user-agent':UA,accept:'text/html'};
   const page=await get(fetchImpl,url,{headers:h}),parsed=parsePublicInstagram(page.bytes.toString('utf8'),code);
   if(!parsed.isVideo)throw Error('الرابط لا يشير إلى فيديو واحد متاح للعامة');
   const comments=[],seen=new Set();let next=parsed.connection,partialReason='';
@@ -109,5 +130,5 @@ export async function handleInstagramCommentsCommand({text,settings={},sock,jid,
     else await sock.sendMessage(jid,{text:'⚠️ لم تظهر تعليقات قابلة للجلب. قد يمنع إنستغرام الوصول أو لا توجد تعليقات عامة.'});
     if(result.partialReason)await sock.sendMessage(jid,{text:'⚠️ '+result.partialReason+' الملف، إن أُرسل، يحتوي فقط على التعليقات التي ظهرت.'});
     return true;
-  }catch(e){await sock.sendMessage(jid,{text:attemptedDelivery?'⚠️ لم يكتمل الطلب أو تأكيد الإرسال؛ ربما وصل الفيديو أو الملف. راجع المحادثة قبل إعادة المحاولة.':'❌ تعذّر جلب الفيديو والتعليقات العامة من إنستغرام. قد يكون الرابط محذوفاً أو خاصاً أو يتطلب تسجيل الدخول.'});return true}finally{busy.delete(key)}
+  }catch(e){await sock.sendMessage(jid,{text:attemptedDelivery?'⚠️ لم يكتمل الطلب أو تأكيد الإرسال؛ ربما وصل الفيديو أو الملف. راجع المحادثة قبل إعادة المحاولة.':e?.code==='IG_SHARE_UNRESOLVED'?'⚠️ تعذّر فتح رابط المشاركة أو تحديد الفيديو؛ افتح الفيديو وانسخ رابط الريل المباشر، أو تأكد أنه عام.':'❌ تعذّر جلب الفيديو والتعليقات العامة من إنستغرام. قد يكون الرابط محذوفاً أو خاصاً أو يتطلب تسجيل الدخول.'});return true}finally{busy.delete(key)}
 }

@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
-import {instagramPublicUrl,parsePublicInstagram,collectPublicInstagram,downloadPublicInstagramVideo,handleInstagramCommentsCommand} from '../../services/instagram-public-comments.mjs';
+import {instagramPublicUrl,resolveInstagramPublicUrl,parsePublicInstagram,collectPublicInstagram,downloadPublicInstagramVideo,handleInstagramCommentsCommand} from '../../services/instagram-public-comments.mjs';
 import {getMyMsgsSettingsForNumber,COMMAND_CONTROL_FEATURES} from '../../dist/my-msgs.mjs';
 const code='AbCd1234',url=`https://www.instagram.com/reel/${code}/`,cdn='https://scontent.cdninstagram.com/test.mp4',first={id:'1',__typename:'XIGComment',text:'أهلاً',user:{username:'tester'}},second={id:'2',__typename:'XIGComment',text:'تعليق ثانٍ',user:{username:'someone'}};
 const connection=(items,more,cursor='next')=>({edges:items.map(node=>({node})),page_info:{has_next_page:more,end_cursor:more?cursor:null}});
@@ -12,3 +12,31 @@ test('command is per-number, configurable, disabled, validates inputs, and avoid
  let release;const waiting=new Promise(r=>release=r);const base=fake();let started;const startedP=new Promise(r=>started=r);const slow=async(u,o)=>{if(String(u)===url){started();await waiting}return base(u,o)};const run=handleInstagramCommentsCommand({text:'/ig '+url,settings:{instagramCommentsCmd:'/ig'},sock,jid:'a',uid:'1',number:'1',fetchImpl:slow});await startedP;await handleInstagramCommentsCommand({text:'/ig '+url,settings:{instagramCommentsCmd:'/ig'},sock,jid:'a',uid:'1',number:'1',fetchImpl:fake()});assert.match(sent.at(-1).text,/انتظر/);release();await run;
  const source=readFileSync(new URL('../../dist/index.mjs',import.meta.url),'utf8');assert.match(source,/if \(msg\.key\.fromMe\)/);assert.match(source,/handleInstagramCommentsCommand\(\{text:trimmed,settings:myS,sock:activeSock,jid,number:_selfNumForSettings,uid:userId\}\)/)});
 test('oversized or non-video response is rejected before sending',async()=>{await assert.rejects(downloadPublicInstagramVideo(cdn,{fetchImpl:async()=>new Response('x',{headers:{'content-length':String(41*1024*1024),'content-type':'video/mp4'}})}),/الحد/);await assert.rejects(downloadPublicInstagramVideo(cdn,{fetchImpl:async()=>new Response('fake html content',{headers:{'content-type':'text/html'}})}),/فيديو/)});
+
+
+test('share link resolves via Instagram only, removes tracking, and completes video and comments path',async()=>{
+ const share='https://www.instagram.com/share/G6i2jOk6X/',calls=[];const normal=fake();
+ const mock=async(input,opts={})=>{calls.push({url:String(input),redirect:opts.redirect});if(String(input)===share)return new Response(null,{status:302,headers:{location:'/reel/'+code+'/?igsh=tracking'}});return normal(input,opts)};
+ const resolved=await resolveInstagramPublicUrl(share+'?igsh=tracking',{fetchImpl:mock});assert.equal(resolved.url,url);assert.equal(resolved.code,code);assert.equal(calls[0].redirect,'manual');assert.equal(calls[0].url,share);
+ const sent=[],sock={sendMessage:async(jid,msg)=>sent.push({jid,msg})};await handleInstagramCommentsCommand({text:'/تعليقات '+share+'?igsh=tracking',settings:{},sock,jid:'j@g.us',number:'249123',uid:'1',fetchImpl:mock});assert.ok(sent.some(x=>x.msg.video));assert.ok(sent.some(x=>x.msg.document));assert.ok(sent.some(x=>x.msg.text?.includes('فقط على التعليقات')));assert.ok(calls.every(x=>!x.url.includes('tracking')));
+ const shareReel=instagramPublicUrl('https://instagram.com/share/reel/Abcdef123?igsh=track');assert.equal(shareReel.url,'https://www.instagram.com/share/reel/Abcdef123/');assert.equal(shareReel.code,null);
+});
+
+test('share redirects cannot reach external hosts, localhost, credentials, HTTP, login pages or redirect loops',async()=>{
+ const source='https://www.instagram.com/share/Abcd1234/';
+ for(const location of ['http://www.instagram.com/reel/AbCd1234','https://evil.test/reel/AbCd1234','http://127.0.0.1/admin','//instagram.com.evil.test/reel/AbCd1234','https://u:p@www.instagram.com/reel/AbCd1234','/accounts/login/','/share/Abcd1234/']){
+  const calls=[];const mock=async u=>{calls.push(String(u));return new Response(null,{status:302,headers:{location}})};
+  await assert.rejects(resolveInstagramPublicUrl(source,{fetchImpl:mock}),e=>e.code==='IG_SHARE_UNRESOLVED');assert.deepEqual(calls,[source],location);
+ }
+ const sent=[],sock={sendMessage:async(_jid,m)=>sent.push(m)};await handleInstagramCommentsCommand({text:'/تعليقات '+source,settings:{},sock,jid:'j',number:'249',uid:'u',fetchImpl:async()=>new Response(null,{status:302,headers:{location:'https://evil.test'}})});assert.match(sent.at(-1).text,/رابط المشاركة/);
+});
+
+test('share resolution follows bounded manual redirects and reports failures without visiting other destinations',async()=>{
+ const source='https://www.instagram.com/share/Token1/';
+ const routes=new Map([[source,'https://instagram.com/share/p/Token2?ref=tracked'],['https://www.instagram.com/share/p/Token2/','/share/reel/Token3/'],['https://www.instagram.com/share/reel/Token3/','https://instagram.com/p/AbCd1234/?foo=bar']]);
+ const calls=[];const resolved=await resolveInstagramPublicUrl(source,{fetchImpl:async(u,o)=>{calls.push(String(u));assert.equal(o.redirect,'manual');assert.ok(routes.has(String(u)));return new Response(null,{status:307,headers:{location:routes.get(String(u))}})}});
+ assert.equal(resolved.url,'https://www.instagram.com/p/AbCd1234/');assert.deepEqual(calls,[...routes.keys()]);
+ const loop=[];await assert.rejects(resolveInstagramPublicUrl(source,{fetchImpl:async u=>{loop.push(String(u));return new Response(null,{status:302,headers:{location:String(u)===source?'/share/Token2/':'/share/Token1/'}})}}),{code:'IG_SHARE_UNRESOLVED'});assert.equal(loop.length,2);
+ const many=[];await assert.rejects(resolveInstagramPublicUrl(source,{fetchImpl:async u=>{many.push(String(u));return new Response(null,{status:302,headers:{location:`/share/Token${many.length+1}/`}})}}),{code:'IG_SHARE_UNRESOLVED'});assert.equal(many.length,5);
+ for(const mock of [async()=>{throw Error('offline')},async()=>new Response('not a redirect',{status:200}),async()=>new Response(null,{status:302})])await assert.rejects(resolveInstagramPublicUrl(source,{fetchImpl:mock}),{code:'IG_SHARE_UNRESOLVED'});
+});
